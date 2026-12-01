@@ -12,6 +12,7 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 - Save right after every change and, for a synced file, commit right after the save; only rtmapp holds changes made during one of its sync jobs, then writes them in one commit.
 - Every process writing a todo file, a pull included, holds `todotxt::WriteLock` on `rtmsync::lock_target(file)` from before the repository check until after the push.
 - Every frontend refuses a todo file that is itself a symlink (`todotxt::refuse_symlink`), before locking, syncing or creating it.
+- A todo path that is a directory or has no file name is an error, not an edge case; directories matter only for repository detection.
 - rtm's own commits are `rtm: <verb> <description>` (`add`, `complete`, `delete`, `archive`, …), the same in every frontend.
 - The `update-check` feature of rtmcli and rtmapp is on by default and off in the Nix packages; test both builds (`--no-default-features`).
 - **Branches:** `issues/RTM-NN/<slug>` from `main`, or from `releases/vYY.M` for a PR against a release branch; a cherry-pick to a release branch goes on `cherry/RTM-NN/<slug>`.
@@ -35,6 +36,8 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 
 - AGENTS.md files hold one-line conventions and constraints only; detailed reference goes to `doc/`.
 - Run cargo in the dev shell (`nix develop`) on NixOS.
+- Verify Nix changes with the flake (`nix build .#…`, `nix develop`, `nix flake check`), not `nix-build` or `nix-shell`, which use the caller's channel.
+- Never run an installed `rtmapp` or `rtmcli`, not even `--version`; build from the checkout and use scratch todo files and a scratch config.
 - **Jira** (https://brcha.atlassian.net, space RTM): Open → In Progress → Code Review when the PR opens → Done after the merge; To Verify is for manual checks, never review.
 - Jira work types Epic, Story, Task, Bug, Spike; an epic is the parent field; links "depends on", "blocks", "relates to"; access through the Atlassian MCP or `~/.config/rtm-jira/env`.
 - Bug examples in rtm: a label misspelt "Ldoa" for "Load"; a deviation from the todo.txt specification.
