@@ -1,7 +1,7 @@
-# The packages, built with nix-build or through flake.nix, which imports them from here.
+# The packages, built through flake.nix, which imports them from here.
 # Usage:
-#   nix-build -A rtmcli
-#   nix-build -A rtmapp   # desktop app
+#   nix build .#rtmcli
+#   nix build .#rtmapp   # desktop app
 
 { pkgs ? import <nixpkgs> {}
   # flake.nix passes crane's library; without it, the revision locked in flake.lock is used.
