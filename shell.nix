@@ -1,12 +1,9 @@
-# The development shell, used by `nix-shell` (and direnv's `use_nix`) and by `nix develop`, which
-# imports it from flake.nix with the flake's pinned nixpkgs.
+# The development shell, used by `nix develop` and direnv (`use flake` in .envrc), which import it
+# from flake.nix with the flake's pinned nixpkgs, and by `nix-shell`.
 #
 # Called without `pkgs`, it uses the nixpkgs revision locked in flake.lock rather than the
-# caller's channel, so `nix-shell` and direnv get the same packages as `nix develop` and the Nix
-# builds in CI.
-#
-# If you use nix-direnv ≥ 2.30, change .envrc from `use_nix` to `use flake` to get a
-# faster, cached dev shell from the flake instead.
+# caller's channel, so `nix-shell` gets the same packages as `nix develop` and the Nix builds in
+# CI.
 
 { pkgs ? import (
     let

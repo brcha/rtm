@@ -1,6 +1,7 @@
 # Nix Packaging
 
-- **`default.nix`** — the packages, defined once: `nix-build -A rtmcli`, `nix-build -A rtmapp`.
+- **`default.nix`** — the packages, defined once, built through the flake: `nix build .#rtmcli`,
+  `nix build .#rtmapp`.
 - **`flake.nix`** — the flake entry point: `nix build .#rtmcli`, `nix build .#rtmapp`. It imports
   the packages from `default.nix` and the dev shell from `shell.nix`, both with its pinned nixpkgs,
   and defines only the apps itself. It covers flake-utils' default systems: `x86_64-linux`,
@@ -63,26 +64,28 @@
   installed packages themselves: they differ from the checks only in the cargo profile, and
   `release.yml` covers the LTO link of both binaries on every pull request that changes the
   crates.
-  `nix-build` is not run in CI (it takes the caller's `<nixpkgs>`), but the flake builds the same
-  definitions from `default.nix` with its pin.
+  CI builds `default.nix` only through the flake, with its pin; it never runs `nix-build`, which
+  takes the caller's `<nixpkgs>`.
 - **crane:** a flake input (`github:ipetkov/crane`, no inputs of its own), so it is locked in
   `flake.lock` with nixpkgs and moves with `nix flake update`; consumers can override it with
-  `inputs.rtm.inputs.crane.follows`. `default.nix` called without `craneLib` (`nix-build`) reads
-  crane's locked revision from `flake.lock`, as `shell.nix` does for nixpkgs. crane needs Nix ≥
-  2.31.2 and a nixpkgs newer than 25.11.
+  `inputs.rtm.inputs.crane.follows`. Outside the flake (`nix-build`), `default.nix` is called
+  without `craneLib` and reads crane's locked revision from `flake.lock`, as `shell.nix` does for
+  nixpkgs. crane needs Nix ≥ 2.31.2 and a nixpkgs newer than 25.11.
 - **nixpkgs pin:** the flake follows the stable `nixos-26.05` (rustc 1.95, the minimum egui 0.37
   needs); consumers can override it with `inputs.rtm.inputs.nixpkgs.follows`. Move to
-  `nixos-26.11` when it is released (RTM-45). Called directly (`nix-build`), `default.nix` uses
+  `nixos-26.11` when it is released (RTM-45). Outside the flake (`nix-build`), `default.nix` uses
   the caller's `<nixpkgs>`, which must also have rustc ≥ 1.95. `shell.nix` called without `pkgs`
   uses the revision locked in `flake.lock` instead (RTM-88). After a bump, run
   `scripts/site/sync-zola-version.sh`: Vercel installs its own Zola for the website (pinned in
   `vercel.json`, RTM-90), and the script moves it to the version the new pin has.
-- **Dev shell:** `nix develop`, `nix-shell` and direnv's `use_nix` all use `shell.nix` with the
-  nixpkgs pinned in `flake.lock`: the flake passes its `pkgs`, and called without one `shell.nix`
-  reads the lock file itself (finding the node through `nodes.root.inputs.nixpkgs`), so every entry
-  point gets the same nixpkgs as `nix develop` and the Nix builds in CI (`rust.yml` uses the
-  runner's rustup toolchain instead). `.envrc` uses `use_nix`; change to `use flake` if
-  using nix-direnv ≥ 2.30 for a cached shell. It has `rustfmt`, `clippy`, `rust-analyzer`,
+- **Dev shell:** `nix develop`, direnv (`use flake` in `.envrc`) and, outside the flake,
+  `nix-shell` all use `shell.nix` with the nixpkgs pinned in `flake.lock`: the flake passes its
+  `pkgs`, and called without one `shell.nix` reads the lock file itself (finding the node through
+  `nodes.root.inputs.nixpkgs`), so every entry point gets the same nixpkgs as `nix develop` and
+  the Nix builds in CI (`rust.yml` uses the runner's rustup toolchain instead).
+  direnv's `use flake` watches only `flake.nix` and `flake.lock`, so `.envrc` also watches
+  `shell.nix` and `default.nix`; nix-direnv adds a cached shell.
+  It has `rustfmt`, `clippy`, `rust-analyzer`,
   `git-cliff`, `zola`, `lychee` and `jq` (the project website, `site/`, and its checks), and
   `pijul` and `openssh` (RTM-146), so `cargo test` in the shell runs the Pijul sync test instead of
   skipping it, and `nodejs_24` for the LLM eval of the MCP tools (RTM-159, `scripts/mcp-eval.sh`,
