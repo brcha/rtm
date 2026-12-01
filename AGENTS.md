@@ -37,6 +37,8 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 - Run cargo in the dev shell (`nix develop`) on NixOS.
 - **Jira** (https://brcha.atlassian.net, space RTM): Open → In Progress → Code Review when the PR opens → Done after the merge; To Verify is for manual checks, never review.
 - Jira work types Epic, Story, Task, Bug, Spike; an epic is the parent field; links "depends on", "blocks", "relates to"; access through the Atlassian MCP or `~/.config/rtm-jira/env`.
+- Bug examples in rtm: a label misspelt "Ldoa" for "Load"; a deviation from the todo.txt specification.
+- A Story in rtm is new or changed behaviour a user can see in rtmapp, rtmcli, the MCP server or the website (a new page or a visible change to one).
 - GitHub issues are user reports from `.github/ISSUE_TEMPLATE/` (change with `site/content/report.md`); work from one gets a Jira issue, the PR may say `Closes #N`; never link the private Jira in user-facing text.
 - `vercel[bot]` comments are status notices, not review: ignore them unless a website PR's deployment failed.
 - `claude[bot]` comments (`claude-review.yml`) are review feedback: fix what holds, reply where you disagree.
