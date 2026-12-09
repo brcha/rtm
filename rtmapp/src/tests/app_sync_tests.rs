@@ -14,47 +14,6 @@ fn a_commit_message_names_only_the_description() {
 
 // Sync: scratch git remotes and clones on local paths, no network.
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-/// Local config that keeps the user's global identity, signing, hooks and rerere out.
-fn isolate(repo: &Path, scratch: &Path) {
-    let hooks = scratch.join("no hooks");
-    git(repo, &["config", "user.name", "rtm test"]);
-    git(repo, &["config", "user.email", "rtm@example.com"]);
-    git(repo, &["config", "commit.gpgsign", "false"]);
-    git(repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
-    git(repo, &["config", "rerere.enabled", "false"]);
-}
-
-/// A bare `remote` and clones `a` and `b` sharing a tracked `todo.txt` holding `lines`.
-fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
-    let dir = temp_dir(name);
-    std::fs::create_dir_all(dir.join("no hooks")).unwrap();
-    git(&dir, &["init", "--quiet", "--bare", "remote"]);
-    isolate(&dir.join("remote"), &dir);
-    let hooks = format!("core.hooksPath={}", dir.join("no hooks").to_str().unwrap());
-    for clone in ["a", "b"] {
-        git(&dir, &["clone", "--quiet", "-c", &hooks, "remote", clone]);
-        isolate(&dir.join(clone), &dir);
-        if clone == "a" {
-            std::fs::write(dir.join("a/todo.txt"), lines).unwrap();
-            git(&dir.join("a"), &["add", "todo.txt"]);
-            git(&dir.join("a"), &["commit", "--quiet", "-m", "start"]);
-            git(&dir.join("a"), &["push", "--quiet", "-u", "origin", "HEAD"]);
-        }
-    }
-    git(&dir.join("b"), &["pull", "--quiet"]);
-    dir
-}
-
 fn push_from_b(dir: &Path, lines: &str) {
     std::fs::write(dir.join("b/todo.txt"), lines).unwrap();
     git(&dir.join("b"), &["commit", "--quiet", "-am", "from b"]);
@@ -1266,7 +1225,7 @@ fn exit_writes_once_a_job_waiting_for_the_same_lock_is_done() {
     // the lock, would take all of it.
     let limit = std::time::Duration::from_secs(60);
     let start = Instant::now();
-    app.write_through_lock(start + limit);
+    eframe::App::on_exit(&mut app);
     wait(&mut app);
     releaser.join().unwrap();
 
@@ -1274,6 +1233,36 @@ fn exit_writes_once_a_job_waiting_for_the_same_lock_is_done() {
     let lines = file_lines(&dir.join("a"));
     assert!(lines.len() == 2 && lines[1].ends_with("Bravo"), "{lines:?}");
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: add Bravo");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_exit_of_an_app_without_a_repository_is_done_at_once() {
+    let dir = temp_dir("exit step none");
+    let mut app = app_with(&dir, "Alpha\n");
+
+    assert!(app.exit_step(Instant::now()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_exit_waits_for_the_last_sync_until_its_limit() {
+    let dir = remote_and_clones("sync exit step", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    let mut app = synced_app(&dir, &file);
+    // The sync queued by the exit waits in the worker for the lock.
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+
+    assert!(!app.exit_step(Instant::now()));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.sync_results();
+    assert!(!app.exit_step(Instant::now()));
+
+    app.exit.as_mut().unwrap().sync_until = Some(Instant::now());
+    assert!(app.exit_step(Instant::now()));
+
+    drop(held);
+    wait(&mut app);
     let _ = std::fs::remove_dir_all(dir);
 }
 

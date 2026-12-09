@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
 
 use eframe::egui;
 use rtmsync::{Checked, Refusal, State, Vcs};
@@ -340,12 +339,6 @@ impl Worker {
             done.push(self.received(result));
         }
         done
-    }
-
-    /// The next result, waiting at most `within` for it.
-    pub fn next(&mut self, within: Duration) -> Option<Done> {
-        let result = self.results.recv_timeout(within).ok()?;
-        Some(self.received(result))
     }
 
     fn received(&mut self, (sync, done): (bool, Done)) -> Done {

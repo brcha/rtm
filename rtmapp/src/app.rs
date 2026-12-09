@@ -25,6 +25,9 @@ use rtmsync::State;
 /// push, 60 s each at most, and a little more.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(125);
 
+/// How long `on_exit` waits for a sync that no change depends on.
+const EXIT_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How soon a write is tried again while another rtm process holds the write lock.
 const LOCK_RETRY: Duration = Duration::from_millis(200);
 
@@ -95,7 +98,56 @@ pub struct App {
     /// Set on exit once the wait for another process's write lock is over: the changes are written
     /// without it rather than lost.
     write_unlocked: bool,
+    /// The exit sequence, from the moment the app starts to leave (`exit_step`).
+    exit: Option<Exit>,
     ctx: egui::Context,
+}
+
+/// Where the exit is and when it gives up waiting; see `App::exit_step`.
+#[derive(Clone, Copy)]
+struct Exit {
+    step: ExitStep,
+    /// When a sync that no change depends on is given up; `None` waits for it as for a save.
+    sync_until: Option<Instant>,
+    /// When everything else is given up: `SAVE_TIMEOUT` from the start of the step.
+    save_until: Instant,
+    /// A close request was held back, so the window shows the wait (`App::exit_frame`).
+    held: bool,
+}
+
+impl Exit {
+    fn new(now: Instant) -> Self {
+        Self {
+            step: ExitStep::Jobs,
+            sync_until: None,
+            save_until: now + SAVE_TIMEOUT,
+            held: false,
+        }
+    }
+
+    /// When the jobs of `worker` are given up: a sync alone gets `sync_until`, a job that changes
+    /// are waiting behind (`waiting`) or a commit gets `save_until`.
+    fn limit(&self, worker: &Worker, waiting: bool) -> Instant {
+        if waiting || worker.committing() || !worker.syncing() {
+            self.save_until
+        } else {
+            self.sync_until.unwrap_or(self.save_until)
+        }
+    }
+}
+
+/// The steps of the exit, in order.
+#[derive(Clone, Copy)]
+enum ExitStep {
+    /// The outstanding jobs of the open files' repositories.
+    Jobs,
+    /// Pending changes held back by another process's write lock.
+    Lock,
+    /// The sync queued once everything is written.
+    LastSync,
+    /// The jobs of repositories whose last file was closed.
+    Closed,
+    Done,
 }
 
 /// One repository's sync: the worker that runs all its git or pijul calls, for every open file
@@ -216,6 +268,7 @@ impl App {
             next_disk_check: Instant::now(),
             focused: false,
             write_unlocked: false,
+            exit: None,
             ctx: cc.egui_ctx.clone(),
         };
         app.connect_all();
@@ -821,55 +874,94 @@ impl App {
         }
     }
 
-    /// Handles the outstanding jobs' results until none is left or `deadline` passes, writing the
-    /// changes that waited for them. A job that changes are still waiting behind gets as long as a
-    /// sync's network timeout, and so does a commit, even one queued with the last sync on the
-    /// same worker: those changes are not in the file, or not committed, yet. Only a worker with
-    /// nothing but syncs outstanding gets `deadline`. The repositories' workers run at once, so
-    /// they are waited for in turn within one limit.
-    fn finish_jobs(&mut self, deadline: Instant) {
-        let saving_deadline = deadline.max(Instant::now() + SAVE_TIMEOUT);
-        let keys: Vec<_> = self.repos.iter().map(|repo| repo.key.clone()).collect();
-        for key in keys {
-            while let Some(repo) = find_repo(&mut self.repos, Some(&key))
-                && repo.worker.busy()
-            {
-                let waiting = self
-                    .files
-                    .iter()
-                    .any(|file| file.repo.as_ref() == Some(&key) && !file.pending.is_empty());
-                let until = if waiting || repo.worker.committing() || !repo.worker.syncing() {
-                    saving_deadline
-                } else {
-                    deadline
-                };
-                let Some(done) = repo
-                    .worker
-                    .next(until.saturating_duration_since(Instant::now()))
-                else {
-                    break;
-                };
-                self.handle(&key, done);
-                self.flush();
-            }
-        }
+    /// Whether the window shows the wait for the exit: a close request was held back.
+    fn exit_held(&self) -> bool {
+        self.exit.is_some_and(|exit| exit.held)
     }
 
-    /// On exit: waits until `until` for the write lock other rtm processes hold over pending
-    /// changes, then writes them without it, as before the lock existed: in a rare case that
-    /// overwrites another process's change, rather than losing the user's.
-    fn write_through_lock(&mut self, until: Instant) {
-        while self.files.iter().any(|file| file.locked_out.is_some()) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-            // Picks up the workers' results too, so a job that was outstanding no longer holds
-            // the write back.
-            self.sync_results();
+    /// Runs the exit in the frames, so the window keeps painting while it waits. A close request
+    /// starts it and is held back until `exit_step` is done; a second one stops the wait for the
+    /// sync. Returns whether an exit is under way, when `logic` does nothing else, as `on_exit`
+    /// does nothing else. An exit done in the frame it started is never held.
+    fn exit_frame(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if self.exit.is_none() && !close {
+            return false;
         }
-        if self.files.iter().any(|file| file.locked_out.is_some()) {
-            self.write_unlocked = true;
-            self.flush();
-            self.write_unlocked = false;
+        let started = self.exit.is_some();
+        let exit = self.exit.get_or_insert_with(|| Exit::new(now));
+        if close && started {
+            exit.sync_until = Some(now);
         }
+        self.sync_results();
+        if self.exit_step(now) {
+            // The close request that ends the exit comes in the next frame.
+            if !close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else {
+            if let Some(exit) = &mut self.exit {
+                exit.held = true;
+            }
+            if close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            // The limits and the lock retries advance in a hidden window too.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        true
+    }
+
+    /// Moves the exit forward as far as it can without waiting and says whether it is done. The
+    /// caller applies the workers' results first (`sync_results`), which also writes the changes
+    /// that waited for them, and calls again until done. A job that changes are still waiting
+    /// behind gets as long as a sync's network timeout, and so does a commit, even one queued with
+    /// the last sync on the same worker: those changes are not in the file, or not committed,
+    /// yet. Only a worker with nothing but syncs outstanding gets `Exit::sync_until`. The
+    /// repositories' workers run at once, so one limit covers them all.
+    fn exit_step(&mut self, now: Instant) -> bool {
+        let mut exit = self.exit.unwrap_or_else(|| Exit::new(now));
+        let done = loop {
+            let waiting = match exit.step {
+                ExitStep::Jobs | ExitStep::LastSync => self.repos.iter().any(|repo| {
+                    let pending = self.files.iter().any(|file| {
+                        file.repo.as_ref() == Some(&repo.key) && !file.pending.is_empty()
+                    });
+                    repo.worker.busy() && now < exit.limit(&repo.worker, pending)
+                }),
+                ExitStep::Lock => {
+                    self.files.iter().any(|file| file.locked_out.is_some()) && now < exit.save_until
+                }
+                ExitStep::Closed => self
+                    .closing
+                    .iter()
+                    .any(|worker| worker.busy() && now < exit.limit(worker, false)),
+                ExitStep::Done => break true,
+            };
+            if waiting {
+                break false;
+            }
+            exit.step = match exit.step {
+                ExitStep::Jobs => ExitStep::Lock,
+                ExitStep::Lock => {
+                    // Past the wait for another process's write lock: written without it, as
+                    // before the lock existed. In a rare case that overwrites another process's
+                    // change, rather than losing the user's.
+                    if self.files.iter().any(|file| file.locked_out.is_some()) {
+                        self.write_unlocked = true;
+                        self.flush();
+                        self.write_unlocked = false;
+                    }
+                    self.sync_now(now);
+                    ExitStep::LastSync
+                }
+                ExitStep::LastSync => ExitStep::Closed,
+                ExitStep::Closed | ExitStep::Done => ExitStep::Done,
+            };
+            exit.save_until = now + SAVE_TIMEOUT;
+        };
+        self.exit = Some(exit);
+        done
     }
 
     /// Closes the edit dialog and forgets its item, so a later reload of the file does not touch
@@ -1488,14 +1580,16 @@ impl App {
             }
             MenuAction::Settings => self.settings = Some(SettingsForm::new(&self.config)),
             MenuAction::About => self.about = true,
-            // Through the normal close, so `on_exit` writes, commits and syncs.
+            // Through the normal close, so the exit writes, commits and syncs.
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 
-    /// The menu entry whose shortcut was pressed, unless a modal is open.
+    /// The menu entry whose shortcut was pressed, unless a modal is open. While the window shows
+    /// the wait for the exit, only Quit, which is a second close request.
     fn shortcut(&self, ctx: &egui::Context) -> Option<MenuAction> {
-        if self.modal_open() {
+        let held = self.exit_held();
+        if self.modal_open() && !held {
             return None;
         }
         ctx.input_mut(|i| {
@@ -1506,6 +1600,7 @@ impl App {
                 (QUIT, MenuAction::Quit),
             ]
             .into_iter()
+            .filter(|(_, action)| !held || matches!(action, MenuAction::Quit))
             .find(|(shortcut, _)| i.consume_shortcut(shortcut))
             .map(|(_, action)| action)
         })
@@ -2308,34 +2403,25 @@ impl OpenFile {
 impl eframe::App for App {
     /// Writes and commits the pending changes and syncs once more, within a few seconds.
     fn on_exit(&mut self) {
-        // A write that failed earlier is tried once more.
-        self.flush();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        self.finish_jobs(deadline);
-        self.write_through_lock(Instant::now() + SAVE_TIMEOUT);
-        self.sync_now(Instant::now());
-        self.finish_jobs(deadline);
-        // A closed repository's commit gets as long as an open one's; its sync, the exit limit.
-        let saving_deadline = deadline.max(Instant::now() + SAVE_TIMEOUT);
-        for worker in &mut self.closing {
-            while worker.busy() {
-                let until = if worker.syncing() && !worker.committing() {
-                    deadline
-                } else {
-                    saving_deadline
-                };
-                if worker
-                    .next(until.saturating_duration_since(Instant::now()))
-                    .is_none()
-                {
-                    break;
-                }
+        let now = Instant::now();
+        let limit = now + EXIT_SYNC_TIMEOUT;
+        let exit = self.exit.get_or_insert_with(|| Exit::new(now));
+        exit.sync_until = Some(exit.sync_until.map_or(limit, |until| until.min(limit)));
+        // The first pass also tries a write that failed earlier once more.
+        loop {
+            self.sync_results();
+            if self.exit_step(Instant::now()) {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     /// Runs before each `ui`, and also while the window is hidden (when a repaint was requested).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.exit_frame(ctx, Instant::now()) {
+            return;
+        }
         self.watch_files(ctx, Instant::now());
         self.sync_results();
         self.reconnect_when_idle();
@@ -2350,12 +2436,17 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = theme::palette(ui);
+        // While the exit waits, nothing under the overlay takes input.
+        let held = self.exit_held();
+        if held {
+            ui.disable();
+        }
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
-            _ if file.checking => Some("Checking…".to_owned()),
-            Some(repo) if repo.worker.syncing() => Some("Syncing…".to_owned()),
-            Some(repo) => repo.status.clone(),
-            None => file.not_syncing.clone(),
+            _ if file.checking => Some(SyncStatus::Busy("Checking…")),
+            Some(repo) if repo.worker.syncing() => Some(SyncStatus::Busy("Syncing…")),
+            Some(repo) => repo.status.clone().map(SyncStatus::Text),
+            None => file.not_syncing.clone().map(SyncStatus::Text),
         });
         // Sync now: shown when a repository has a remote, enabled unless all of those sync.
         let remotes: Vec<_> = self
@@ -2373,7 +2464,7 @@ impl eframe::App for App {
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
-                header(ui, p, status.as_deref(), sync_button, enabled)
+                header(ui, p, status.as_ref(), sync_button, enabled)
             })
             .inner;
         let ctx = ui.ctx().clone();
@@ -2435,6 +2526,10 @@ impl eframe::App for App {
                 }
             }
             None => {}
+        }
+        if held {
+            exit_overlay(ui.ctx());
+            return;
         }
         self.vcs_question(&ui.ctx().clone(), p);
         self.sync_question(&ui.ctx().clone(), p);
@@ -2859,13 +2954,21 @@ enum MenuAction {
     Quit,
 }
 
+/// What the title bar shows of the sync.
+enum SyncStatus {
+    /// A check or a sync is running: a spinner, named by the text.
+    Busy(&'static str),
+    /// A failed sync, or why the file does not sync.
+    Text(String),
+}
+
 /// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
 /// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
 /// Done Items.
 fn header(
     ui: &mut Ui,
     p: &Palette,
-    status: Option<&str>,
+    status: Option<&SyncStatus>,
     sync_button: Option<bool>,
     enabled: (bool, bool),
 ) -> Option<HeaderAction> {
@@ -2895,16 +2998,48 @@ fn header(
                             clicked = Some(HeaderAction::Sync);
                         }
                     }
-                    if let Some(status) = status {
-                        // git's errors run to several lines; the first fits, the rest on hover.
-                        let first = status.lines().next().unwrap_or_default();
-                        ui.label(RichText::new(first).size(12.6).color(Color32::WHITE))
-                            .on_hover_text(status);
+                    match status {
+                        Some(SyncStatus::Busy(name)) => {
+                            theme::spinner(ui, 16.0, name).on_hover_text(*name);
+                        }
+                        Some(SyncStatus::Text(status)) => {
+                            // git's errors run to several lines; the first fits, the rest on
+                            // hover.
+                            let first = status.lines().next().unwrap_or_default();
+                            ui.label(RichText::new(first).size(12.6).color(Color32::WHITE))
+                                .on_hover_text(status);
+                        }
+                        None => {}
                     }
                 });
             });
         });
     clicked
+}
+
+/// The shade over the window while the exit waits, with a spinner and what to do to leave at
+/// once. Escape and a click on the shade do nothing.
+fn exit_overlay(ctx: &egui::Context) {
+    egui::Modal::new(egui::Id::unique("exit-overlay"))
+        .frame(Frame::NONE)
+        .backdrop_color(Color32::from_black_alpha(128))
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.vertical_centered(|ui| {
+                theme::spinner(ui, 48.0, "Exiting");
+                ui.label(
+                    RichText::new("Saving and syncing…")
+                        .font(theme::bold(17.5))
+                        .color(Color32::WHITE),
+                );
+                ui.label(
+                    RichText::new("Close the window again to exit without waiting for the sync.")
+                        .size(12.6)
+                        .color(Color32::WHITE),
+                );
+            });
+        });
 }
 
 /// The menu button and its popup: New File, Load File, Archive Done Items, Settings, About and

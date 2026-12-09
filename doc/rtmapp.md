@@ -20,6 +20,14 @@ forces one, for screenshots of both themes; any other value is ignored.
 - **Dialogs** share `theme::dialog_frame` (the edit dialog's CSS frame). The questions (Git or
   Pijul, outside changes, untracked, closing a tab) go through `theme::question`: a bold title, a
   muted explanation, and the buttons on the right with the main answer rightmost.
+- **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
+  (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
+  "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
+  "Not syncing: …" stay text.
+- **Exit overlay:** a close request with work outstanding (a pending save or commit, the last
+  sync) is held back, and the window is shaded (black at 50 % opacity) with a 48 px spinner named
+  "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
+  window again exits without waiting for the sync. A file without a repository closes at once.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup is drawn at the sizes of the 0.1.x app's flatpickr popup

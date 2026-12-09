@@ -1832,3 +1832,241 @@ fn clicking_the_text_before_a_link_still_edits() {
     harness.get_by_label("Save");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Sync activity: scratch git remotes and clones on local paths, no network. A spinner repaints
+// every frame, so these tests step instead of `run`, which waits for a frame without a repaint.
+
+/// The app on `a/todo.txt` of `remote_and_clones` with sync on, not yet stepped.
+fn synced_harness(dir: &Path) -> Harness<'static, App> {
+    let config_path = dir.join("config.toml");
+    AppConfig {
+        file_name: Some(dir.join("a/todo.txt").to_string_lossy().into_owned()),
+        sync: true,
+        check_for_updates: false,
+        ..AppConfig::default()
+    }
+    .save(&config_path)
+    .unwrap();
+    Harness::builder()
+        .with_size(egui::vec2(900.0, 650.0))
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
+}
+
+/// Steps until no worker is busy, no file is being checked or waits for the write lock and no
+/// closed repository is left.
+fn wait_idle(harness: &mut Harness<'_, App>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        harness.step();
+        let app = harness.state();
+        if !app.busy()
+            && app.closing.is_empty()
+            && !app
+                .files
+                .iter()
+                .any(|file| file.checking || file.locked_out.is_some())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `wait_idle`, then runs until the frames are quiet.
+fn settle(harness: &mut Harness<'_, App>) {
+    wait_idle(harness);
+    harness.run();
+}
+
+/// Whether a spinner named `name` is shown.
+fn spinning(harness: &Harness<'_, App>, name: &str) -> bool {
+    harness
+        .query_all_by_role(Role::ProgressIndicator)
+        .any(|node| node.accesskit_node().label().as_deref() == Some(name))
+}
+
+#[test]
+fn a_spinner_replaces_the_checking_and_syncing_labels() {
+    let dir = remote_and_clones("ui-spinner", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    // The check on open waits for the write lock.
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    let mut harness = synced_harness(&dir);
+    harness.step();
+    assert!(spinning(&harness, "Checking…"));
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Label, "Checking…")
+            .is_none()
+    );
+
+    drop(held);
+    settle(&mut harness);
+    assert_eq!(
+        harness.query_all_by_role(Role::ProgressIndicator).count(),
+        0
+    );
+
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    harness.get_by_label("Sync now").click();
+    // The click is handled after the header is drawn; the next frame shows the sync.
+    harness.run_steps(2);
+    assert!(spinning(&harness, "Syncing…"));
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Label, "Syncing…")
+            .is_none()
+    );
+
+    // The list keeps taking input while the sync runs.
+    let input = harness.get_by_role(Role::TextInput);
+    input.focus();
+    input.type_text("Bravo");
+    harness.key_press(Key::Enter);
+    harness.step();
+    assert!(rows(&harness).iter().any(|row| row.ends_with("Bravo")));
+
+    drop(held);
+    settle(&mut harness);
+    assert_eq!(
+        harness.query_all_by_role(Role::ProgressIndicator).count(),
+        0
+    );
+    let lines = file_lines(&dir.join("a"));
+    assert!(lines.len() == 2 && lines[1].ends_with("Bravo"), "{lines:?}");
+    assert_eq!(
+        git(&dir.join("a"), &["log", "-1", "--format=%s"]),
+        "rtm: add Bravo"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Exit: a close request is held back while the last sync runs.
+
+/// Asks the window to close, as its close button does, and steps once.
+fn request_close(harness: &mut Harness<'_, App>) {
+    let root = harness
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT);
+    root.unwrap().events.push(egui::ViewportEvent::Close);
+    harness.step();
+}
+
+/// Whether the last frame answered with `command`.
+fn sent(harness: &Harness<'_, App>, command: egui::ViewportCommand) -> bool {
+    harness.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&command)
+}
+
+/// The synced app with an item added and committed, and the write lock held, so that the last
+/// sync of the exit waits.
+fn synced_and_held(name: &str) -> (PathBuf, Harness<'static, App>, WriteLock) {
+    let dir = remote_and_clones(name, "Alpha\n");
+    let mut harness = synced_harness(&dir);
+    settle(&mut harness);
+    let input = harness.get_by_role(Role::TextInput);
+    input.focus();
+    input.type_text("Bravo");
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    let held = WriteLock::acquire(&rtmsync::lock_target(&dir.join("a/todo.txt"))).unwrap();
+    (dir, harness, held)
+}
+
+#[test]
+fn the_exit_waits_for_the_last_sync_behind_an_overlay() {
+    let (dir, mut harness, held) = synced_and_held("ui-exit-overlay");
+    // The quick-add input has the focus when the window is closed.
+    harness.get_by_role(Role::TextInput).focus();
+    harness.step();
+    request_close(&mut harness);
+
+    assert!(sent(&harness, egui::ViewportCommand::CancelClose));
+    // An area is laid out in its first frame and shown in the next.
+    harness.step();
+    assert!(spinning(&harness, "Exiting"));
+    assert!(!add_row_enabled(&harness));
+    harness.get_by_label("Close the window again to exit without waiting for the sync.");
+
+    // Nothing under the overlay takes input.
+    let before = file_lines(&dir.join("a"));
+    harness.get_by_role(Role::TextInput).type_text("Charlie");
+    harness.key_press(Key::Enter);
+    harness.step();
+    harness
+        .get_by_role_and_label(Role::CheckBox, &before[0])
+        .click();
+    harness.step();
+    assert_eq!(file_lines(&dir.join("a")), before);
+    assert_eq!(rows(&harness).len(), 2);
+
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !sent(&harness, egui::ViewportCommand::Close) {
+        assert!(Instant::now() < deadline, "the exit never finished");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    request_close(&mut harness);
+    assert!(!sent(&harness, egui::ViewportCommand::CancelClose));
+    assert_eq!(
+        git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
+        "rtm: add Bravo"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_second_close_request_stops_the_wait_for_the_sync() {
+    let (dir, mut harness, held) = synced_and_held("ui-exit-second");
+    request_close(&mut harness);
+    assert!(sent(&harness, egui::ViewportCommand::CancelClose));
+
+    request_close(&mut harness);
+    assert!(!sent(&harness, egui::ViewportCommand::CancelClose));
+
+    drop(held);
+    wait_idle(&mut harness);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_quit_shortcut_under_the_overlay_is_a_second_close_request() {
+    let (dir, mut harness, held) = synced_and_held("ui-exit-quit");
+    request_close(&mut harness);
+    assert!(!sent(&harness, egui::ViewportCommand::Close));
+
+    harness.event(egui::Event::Key {
+        key: Key::Q,
+        physical_key: Some(Key::Q),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    harness.step();
+    assert!(sent(&harness, egui::ViewportCommand::Close));
+
+    drop(held);
+    wait_idle(&mut harness);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn closing_without_a_repository_is_not_held_back() {
+    let dir = temp_dir("ui-exit-none");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+
+    request_close(&mut harness);
+
+    assert!(!sent(&harness, egui::ViewportCommand::CancelClose));
+    assert_eq!(
+        harness.query_all_by_role(Role::ProgressIndicator).count(),
+        0
+    );
+    assert!(add_row_enabled(&harness));
+    let _ = std::fs::remove_dir_all(dir);
+}

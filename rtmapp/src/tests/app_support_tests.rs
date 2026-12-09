@@ -47,6 +47,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         next_disk_check: Instant::now(),
         focused: false,
         write_unlocked: false,
+        exit: None,
         ctx: egui::Context::default(),
     }
 }
@@ -103,4 +104,47 @@ pub(super) fn read_only(path: &Path) -> std::fs::Permissions {
     permissions.set_readonly(true);
     std::fs::set_permissions(path, permissions).unwrap();
     original
+}
+
+// Scratch git remotes and clones on local paths, no network.
+
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Local config that keeps the user's global identity, signing, hooks and rerere out.
+pub(super) fn isolate(repo: &Path, scratch: &Path) {
+    let hooks = scratch.join("no hooks");
+    git(repo, &["config", "user.name", "rtm test"]);
+    git(repo, &["config", "user.email", "rtm@example.com"]);
+    git(repo, &["config", "commit.gpgsign", "false"]);
+    git(repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    git(repo, &["config", "rerere.enabled", "false"]);
+}
+
+/// A bare `remote` and clones `a` and `b` sharing a tracked `todo.txt` holding `lines`.
+pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    std::fs::create_dir_all(dir.join("no hooks")).unwrap();
+    git(&dir, &["init", "--quiet", "--bare", "remote"]);
+    isolate(&dir.join("remote"), &dir);
+    let hooks = format!("core.hooksPath={}", dir.join("no hooks").to_str().unwrap());
+    for clone in ["a", "b"] {
+        git(&dir, &["clone", "--quiet", "-c", &hooks, "remote", clone]);
+        isolate(&dir.join(clone), &dir);
+        if clone == "a" {
+            std::fs::write(dir.join("a/todo.txt"), lines).unwrap();
+            git(&dir.join("a"), &["add", "todo.txt"]);
+            git(&dir.join("a"), &["commit", "--quiet", "-m", "start"]);
+            git(&dir.join("a"), &["push", "--quiet", "-u", "origin", "HEAD"]);
+        }
+    }
+    git(&dir.join("b"), &["pull", "--quiet"]);
+    dir
 }

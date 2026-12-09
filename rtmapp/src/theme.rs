@@ -236,6 +236,17 @@ pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::
     response
 }
 
+/// A white spinner of `size` px, which suits the title bar: dark in both themes. Named `name` for
+/// assistive technology.
+pub fn spinner(ui: &mut Ui, size: f32, name: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, name));
+    egui::Spinner::new()
+        .color(Color32::WHITE)
+        .paint_at(ui, rect);
+    response
+}
+
 /// The tab strip's `+` button, painted like `close_button`, named "Open a file".
 pub fn add_button(ui: &mut Ui, p: &Palette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());

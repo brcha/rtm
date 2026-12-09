@@ -309,9 +309,10 @@ Settings in the desktop app.
 Nothing to set up: rtmcli pulls before every command and commits and pushes every change. The
 desktop app commits every change at once and syncs (pulls, then pushes) in the background: when it
 opens the file, every 10 minutes, when you click **Sync now** in its title bar, and when you close
-it. Editing never waits for a sync. Change the interval in **Settings** (the menu at the left of its
-title bar), or set it to 0 to sync only on open, on close and on demand; it is stored as
-`sync_interval_minutes` in `rtm/config.toml`.
+it. Closing waits for that last sync behind a shaded window with a spinner; closing the window again
+exits without waiting. Editing never waits for a sync. Change the interval in **Settings** (the menu
+at the left of its title bar), or set it to 0 to sync only on open, on close and on demand; it is
+stored as `sync_interval_minutes` in `rtm/config.toml`.
 
 - Commit the todo.txt to the repository once (`git add todo.txt` and commit, or `pijul add` and
   `pijul record`), or let rtm do it: rtmcli with `--commit-changes`, the desktop app when it asks
