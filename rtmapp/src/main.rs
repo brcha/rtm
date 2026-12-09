@@ -12,6 +12,8 @@ mod list;
 mod mcp;
 mod settings;
 mod sync;
+#[cfg(target_os = "linux")]
+mod system_theme;
 mod theme;
 mod update;
 
@@ -64,21 +66,13 @@ fn main() -> eframe::Result {
         "rtmapp",
         options,
         Box::new(|cc| {
-            theme_override(&cc.egui_ctx);
+            // Not in `App::with_config`: the UI tests go through it and must neither read the
+            // desktop's colour scheme nor wait for it.
+            #[cfg(target_os = "linux")]
+            system_theme::watch(&cc.egui_ctx);
             Ok(Box::new(app::App::new(cc)))
         }),
     )
-}
-
-/// `RTMAPP_THEME=light` or `dark` forces that theme, so both can be screenshotted without changing
-/// the system setting. Anything else, or unset, follows the system.
-fn theme_override(ctx: &egui::Context) {
-    let theme = match std::env::var("RTMAPP_THEME").as_deref() {
-        Ok("light") => egui::ThemePreference::Light,
-        Ok("dark") => egui::ThemePreference::Dark,
-        _ => return,
-    };
-    ctx.set_theme(theme);
 }
 
 #[cfg(test)]

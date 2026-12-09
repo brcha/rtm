@@ -33,6 +33,8 @@ pub struct AppConfig {
     /// Only done items completed more than this many days ago are archived, automatically or
     /// from the menu; 0 archives everything completed before today.
     pub archive_older_than_days: u64,
+    /// `"system"`, `"dark"` or `"light"`: the colour theme. Anything else counts as system.
+    pub theme: String,
     /// The saved session: the todo.txt files the app keeps; `file_name` names the active
     /// one and stays for older versions, which ignore this list. Last, so the plain keys are
     /// written before the tables.
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             contexts_collapsed: false,
             auto_archive: false,
             archive_older_than_days: 30,
+            theme: "system".to_owned(),
             files: Vec::new(),
         }
     }

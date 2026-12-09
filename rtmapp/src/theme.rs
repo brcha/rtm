@@ -397,8 +397,27 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// Installs the fonts, both themes and the text sizes. Call once at startup. The theme follows the
-/// system preference (egui's default).
+/// The theme choice a config's `theme` value names; anything but `"dark"` and `"light"` follows the
+/// system.
+pub fn preference(name: &str) -> egui::ThemePreference {
+    match name {
+        "dark" => egui::ThemePreference::Dark,
+        "light" => egui::ThemePreference::Light,
+        _ => egui::ThemePreference::System,
+    }
+}
+
+/// The config value of a theme choice (see `preference`).
+pub fn preference_name(theme: egui::ThemePreference) -> &'static str {
+    match theme {
+        egui::ThemePreference::Dark => "dark",
+        egui::ThemePreference::Light => "light",
+        egui::ThemePreference::System => "system",
+    }
+}
+
+/// Installs the fonts, both themes and the text sizes. Call once at startup; the choice between
+/// the themes is `preference`'s.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_visuals_of(Theme::Light, visuals(Theme::Light, &LIGHT));

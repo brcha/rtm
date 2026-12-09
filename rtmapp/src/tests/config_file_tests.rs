@@ -29,6 +29,7 @@ fn round_trip() {
         contexts_collapsed: true,
         auto_archive: true,
         archive_older_than_days: 7,
+        theme: "light".into(),
         files: vec![FileEntry {
             path: "/home/user/todo.txt".into(),
             name: Some("Home".into()),
@@ -86,6 +87,12 @@ fn archiving_is_off_with_30_days_without_its_keys() {
     let config: AppConfig = toml::from_str("reverse_sort = true").unwrap();
     assert!(!config.auto_archive);
     assert_eq!(config.archive_older_than_days, 30);
+}
+
+#[test]
+fn the_theme_follows_the_system_without_its_key() {
+    let config: AppConfig = toml::from_str("reverse_sort = true").unwrap();
+    assert_eq!(config.theme, "system");
 }
 
 #[test]
