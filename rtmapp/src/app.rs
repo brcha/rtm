@@ -2391,10 +2391,10 @@ impl eframe::App for App {
         let p = theme::palette(ui);
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
-            _ if file.checking => Some("Checking…".to_owned()),
-            Some(repo) if repo.worker.syncing() => Some("Syncing…".to_owned()),
-            Some(repo) => repo.status.clone(),
-            None => file.not_syncing.clone(),
+            _ if file.checking => Some(SyncStatus::Busy("Checking…")),
+            Some(repo) if repo.worker.syncing() => Some(SyncStatus::Busy("Syncing…")),
+            Some(repo) => repo.status.clone().map(SyncStatus::Text),
+            None => file.not_syncing.clone().map(SyncStatus::Text),
         });
         // Sync now: shown when a repository has a remote, enabled unless all of those sync.
         let remotes: Vec<_> = self
@@ -2412,7 +2412,7 @@ impl eframe::App for App {
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
-                header(ui, p, status.as_deref(), sync_button, enabled)
+                header(ui, p, status.as_ref(), sync_button, enabled)
             })
             .inner;
         let ctx = ui.ctx().clone();
@@ -2898,13 +2898,21 @@ enum MenuAction {
     Quit,
 }
 
+/// What the title bar shows of the sync.
+enum SyncStatus {
+    /// A check or a sync is running: a spinner, named by the text.
+    Busy(&'static str),
+    /// A failed sync, or why the file does not sync.
+    Text(String),
+}
+
 /// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
 /// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
 /// Done Items.
 fn header(
     ui: &mut Ui,
     p: &Palette,
-    status: Option<&str>,
+    status: Option<&SyncStatus>,
     sync_button: Option<bool>,
     enabled: (bool, bool),
 ) -> Option<HeaderAction> {
@@ -2934,11 +2942,18 @@ fn header(
                             clicked = Some(HeaderAction::Sync);
                         }
                     }
-                    if let Some(status) = status {
-                        // git's errors run to several lines; the first fits, the rest on hover.
-                        let first = status.lines().next().unwrap_or_default();
-                        ui.label(RichText::new(first).size(12.6).color(Color32::WHITE))
-                            .on_hover_text(status);
+                    match status {
+                        Some(SyncStatus::Busy(name)) => {
+                            theme::spinner(ui, 16.0, name).on_hover_text(*name);
+                        }
+                        Some(SyncStatus::Text(status)) => {
+                            // git's errors run to several lines; the first fits, the rest on
+                            // hover.
+                            let first = status.lines().next().unwrap_or_default();
+                            ui.label(RichText::new(first).size(12.6).color(Color32::WHITE))
+                                .on_hover_text(status);
+                        }
+                        None => {}
                     }
                 });
             });

@@ -20,6 +20,10 @@ forces one, for screenshots of both themes; any other value is ignored.
 - **Dialogs** share `theme::dialog_frame` (the edit dialog's CSS frame). The questions (Git or
   Pijul, outside changes, untracked, closing a tab) go through `theme::question`: a bold title, a
   muted explanation, and the buttons on the right with the main answer rightmost.
+- **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
+  (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
+  "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
+  "Not syncing: …" stay text.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup is drawn at the sizes of the 0.1.x app's flatpickr popup

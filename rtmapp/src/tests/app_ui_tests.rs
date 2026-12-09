@@ -1832,3 +1832,108 @@ fn clicking_the_text_before_a_link_still_edits() {
     harness.get_by_label("Save");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Sync activity: scratch git remotes and clones on local paths, no network. A spinner repaints
+// every frame, so these tests step instead of `run`, which waits for a frame without a repaint.
+
+/// The app on `a/todo.txt` of `remote_and_clones` with sync on, not yet stepped.
+fn synced_harness(dir: &Path) -> Harness<'static, App> {
+    let config_path = dir.join("config.toml");
+    AppConfig {
+        file_name: Some(dir.join("a/todo.txt").to_string_lossy().into_owned()),
+        sync: true,
+        check_for_updates: false,
+        ..AppConfig::default()
+    }
+    .save(&config_path)
+    .unwrap();
+    Harness::builder()
+        .with_size(egui::vec2(900.0, 650.0))
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
+}
+
+/// Steps until no worker is busy, no file is being checked or waits for the write lock and no
+/// closed repository is left, then runs until the frames are quiet.
+fn settle(harness: &mut Harness<'_, App>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        harness.step();
+        let app = harness.state();
+        if !app.busy()
+            && app.closing.is_empty()
+            && !app
+                .files
+                .iter()
+                .any(|file| file.checking || file.locked_out.is_some())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+}
+
+/// Whether a spinner named `name` is shown.
+fn spinning(harness: &Harness<'_, App>, name: &str) -> bool {
+    harness
+        .query_all_by_role(Role::ProgressIndicator)
+        .any(|node| node.accesskit_node().label().as_deref() == Some(name))
+}
+
+#[test]
+fn a_spinner_replaces_the_checking_and_syncing_labels() {
+    let dir = remote_and_clones("ui-spinner", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    // The check on open waits for the write lock.
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    let mut harness = synced_harness(&dir);
+    harness.step();
+    assert!(spinning(&harness, "Checking…"));
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Label, "Checking…")
+            .is_none()
+    );
+
+    drop(held);
+    settle(&mut harness);
+    assert_eq!(
+        harness.query_all_by_role(Role::ProgressIndicator).count(),
+        0
+    );
+
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    harness.get_by_label("Sync now").click();
+    // The click is handled after the header is drawn; the next frame shows the sync.
+    harness.run_steps(2);
+    assert!(spinning(&harness, "Syncing…"));
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Label, "Syncing…")
+            .is_none()
+    );
+
+    // The list keeps taking input while the sync runs.
+    let input = harness.get_by_role(Role::TextInput);
+    input.focus();
+    input.type_text("Bravo");
+    harness.key_press(Key::Enter);
+    harness.step();
+    assert!(rows(&harness).iter().any(|row| row.ends_with("Bravo")));
+
+    drop(held);
+    settle(&mut harness);
+    assert_eq!(
+        harness.query_all_by_role(Role::ProgressIndicator).count(),
+        0
+    );
+    let lines = file_lines(&dir.join("a"));
+    assert!(lines.len() == 2 && lines[1].ends_with("Bravo"), "{lines:?}");
+    assert_eq!(
+        git(&dir.join("a"), &["log", "-1", "--format=%s"]),
+        "rtm: add Bravo"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -8,6 +8,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The config is written only after a user action or a successful load, never at startup, and never while it failed to load.
 - Tests never touch the real config: build `App` with a temp `config_path` (`app_with`, `bare_app`) or through `App::with_config`, never `App::new` or `config::config_path()`.
 - UI tests (`egui_kittest`, headless): every visible input needs an accessible name; temp directories need unique names (`ui-` prefix), as tests share a process.
+- UI tests use `step` or `run_steps`, never `run()`, while a spinner shows: it repaints every frame.
 - UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`.
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - The UI thread never blocks: git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
