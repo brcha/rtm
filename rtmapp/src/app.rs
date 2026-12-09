@@ -2946,6 +2946,8 @@ fn menu_entry(ui: &mut Ui, enabled: bool, action: MenuAction, chosen: &mut Optio
     }
     if ui.add_enabled(enabled, button).clicked() {
         *chosen = Some(action);
+        // A popup closes itself on a pointer click only, not on a keyboard pick.
+        ui.close();
     }
 }
 
@@ -3021,9 +3023,11 @@ fn tab(
     response.context_menu(|ui| {
         if ui.button("Rename tab").clicked() {
             menu = Some(TabAction::Rename(file.path.clone()));
+            ui.close();
         }
         if ui.button("Archive Settings…").clicked() {
             menu = Some(TabAction::ArchiveSettings(file.path.clone()));
+            ui.close();
         }
     });
     response
