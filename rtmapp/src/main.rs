@@ -63,22 +63,8 @@ fn main() -> eframe::Result {
         // Also the Wayland app id and the X11 WM_CLASS: matches `StartupWMClass` in rtmapp.desktop.
         "rtmapp",
         options,
-        Box::new(|cc| {
-            theme_override(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc)))
-        }),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     )
-}
-
-/// `RTMAPP_THEME=light` or `dark` forces that theme, so both can be screenshotted without changing
-/// the system setting. Anything else, or unset, follows the system.
-fn theme_override(ctx: &egui::Context) {
-    let theme = match std::env::var("RTMAPP_THEME").as_deref() {
-        Ok("light") => egui::ThemePreference::Light,
-        Ok("dark") => egui::ThemePreference::Dark,
-        _ => return,
-    };
-    ctx.set_theme(theme);
 }
 
 #[cfg(test)]

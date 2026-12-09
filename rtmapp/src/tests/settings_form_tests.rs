@@ -26,6 +26,7 @@ fn apply_leaves_other_keys_alone() {
     };
     let before = config.clone();
     let form = SettingsForm {
+        theme: egui::ThemePreference::System,
         sync: false,
         interval: 0,
         auto_archive: false,
@@ -85,4 +86,33 @@ fn an_unknown_channel_is_saved_as_stable() {
     let mut written = config.clone();
     SettingsForm::new(&config).apply(&mut written);
     assert_eq!(written.update_channel, "stable");
+}
+
+#[test]
+fn form_round_trips_the_theme() {
+    for (name, theme) in [
+        ("dark", egui::ThemePreference::Dark),
+        ("light", egui::ThemePreference::Light),
+    ] {
+        let config = AppConfig {
+            theme: name.to_owned(),
+            ..AppConfig::default()
+        };
+        let form = SettingsForm::new(&config);
+        assert_eq!(form.theme, theme);
+        let mut written = AppConfig::default();
+        form.apply(&mut written);
+        assert_eq!(written.theme, name);
+    }
+}
+
+#[test]
+fn an_unknown_theme_is_saved_as_system() {
+    let config = AppConfig {
+        theme: "solarized".to_owned(),
+        ..AppConfig::default()
+    };
+    let mut written = config.clone();
+    SettingsForm::new(&config).apply(&mut written);
+    assert_eq!(written.theme, "system");
 }

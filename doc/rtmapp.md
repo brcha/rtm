@@ -7,8 +7,9 @@ in [`rtmapp/AGENTS.md`](../rtmapp/AGENTS.md).
 
 `theme.rs` and the widgets reproduce the palettes, spacing, radii, borders and shadows of the
 0.1.x app's `rtmapp/src/styles.css` at commit `5076649` (the last commit holding that app's
-sources), in both themes. The theme follows the system preference; `RTMAPP_THEME=light` or `dark`
-forces one, for screenshots of both themes; any other value is ignored.
+sources), in both themes. The theme is the Settings dialog's Theme choice, stored as `theme` in
+`config.toml` (`system`, `dark` or `light`; anything else counts as `system`). Follow system uses
+the theme winit reports, which is none on Linux, where it is dark.
 
 - **Reference sizes,** read from the DOM of the app at `5076649`: header 50 px, sidebar 220 px,
   text input 37 px, list rows 46 px, dialog 500 px wide. The sidebar and dialog widths are set

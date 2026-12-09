@@ -1,5 +1,6 @@
-//! The Settings dialog, opened from the header's menu: the app-wide sync and archive settings and
-//! the update check. The Git-or-Pijul choice is per file and stays the question asked on open.
+//! The Settings dialog, opened from the header's menu: the theme, the app-wide sync and archive
+//! settings and the update check. The Git-or-Pijul choice is per file and stays the question asked
+//! on open.
 
 use eframe::egui::{self, Align, Color32, Layout, Modal, RichText, Ui};
 
@@ -15,6 +16,7 @@ const MAX_ARCHIVE_DAYS: u64 = 3650;
 
 /// The dialog's fields, copied from the config when it opens and written back on Save.
 pub struct SettingsForm {
+    pub theme: egui::ThemePreference,
     pub sync: bool,
     pub interval: u64,
     pub auto_archive: bool,
@@ -32,6 +34,7 @@ pub enum Outcome {
 impl SettingsForm {
     pub fn new(config: &AppConfig) -> Self {
         SettingsForm {
+            theme: theme::preference(&config.theme),
             sync: config.sync,
             interval: config.sync_interval_minutes,
             auto_archive: config.auto_archive,
@@ -43,6 +46,7 @@ impl SettingsForm {
 
     /// Writes the fields to `config`; every other key is left as it is.
     pub fn apply(&self, config: &mut AppConfig) {
+        config.theme = theme::preference_name(self.theme).to_owned();
         config.sync = self.sync;
         config.sync_interval_minutes = self.interval;
         config.auto_archive = self.auto_archive;
@@ -76,6 +80,7 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
             .font(theme::bold(17.5))
             .color(p.text),
     );
+    theme_ui(ui, form);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.checkbox(
@@ -120,6 +125,16 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
         }
     });
     outcome
+}
+
+fn theme_ui(ui: &mut Ui, form: &mut SettingsForm) {
+    use egui::ThemePreference::{Dark, Light, System};
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Theme").size(12.6));
+        for (choice, name) in [(System, "Follow system"), (Dark, "Dark"), (Light, "Light")] {
+            ui.radio_value(&mut form.theme, choice, RichText::new(name).size(12.6));
+        }
+    });
 }
 
 fn archive_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) {

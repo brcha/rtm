@@ -804,6 +804,110 @@ fn quit_closes_the_window_through_the_normal_close() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Clicks the Theme radio `label` in the open Settings dialog.
+fn pick_theme(harness: &mut Harness<'_, App>, label: &str) {
+    harness
+        .get_by_role_and_label(Role::RadioButton, label)
+        .click();
+    harness.run();
+}
+
+/// Opens the Settings dialog from the menu.
+fn open_settings(harness: &mut Harness<'_, App>) {
+    open_menu(harness);
+    entry(harness, "Settings…").click();
+    harness.run();
+}
+
+#[test]
+fn the_theme_changes_on_click_and_cancel_reverts_it() {
+    let dir = temp_dir("ui-theme-cancel");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+    let saved = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    // Headless, Follow system is dark.
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    for escape in [false, true] {
+        open_settings(&mut harness);
+        pick_theme(&mut harness, "Light");
+        assert_eq!(harness.ctx.theme(), egui::Theme::Light, "before Save");
+        if escape {
+            harness.key_press(Key::Escape);
+        } else {
+            harness.get_by_label("Cancel").click();
+        }
+        harness.run();
+        assert!(harness.query_by_label("Settings").is_none());
+        assert_eq!(harness.ctx.theme(), egui::Theme::Dark, "escape: {escape}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            saved
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saving_the_theme_writes_it_and_keeps_it() {
+    let dir = temp_dir("ui-theme-save");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+    open_settings(&mut harness);
+    pick_theme(&mut harness, "Light");
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert!(harness.query_by_label("Settings").is_none());
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+    assert_eq!(
+        AppConfig::load(&dir.join("config.toml")).unwrap().theme,
+        "light"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_saved_theme_is_used_at_start_and_dark_can_be_picked() {
+    let dir = temp_dir("ui-theme-start");
+    let mut harness = harness(&dir, "Alpha\n", |config| config.theme = "light".to_owned());
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+    open_settings(&mut harness);
+    pick_theme(&mut harness, "Dark");
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(
+        AppConfig::load(&dir.join("config.toml")).unwrap().theme,
+        "dark"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn follow_system_tracks_the_system_theme() {
+    let dir = temp_dir("ui-theme-system");
+    let mut harness = harness(&dir, "Alpha\n", |config| config.theme = "light".to_owned());
+    harness.input_mut().system_theme = Some(egui::Theme::Dark);
+    harness.run();
+    assert_eq!(
+        harness.ctx.theme(),
+        egui::Theme::Light,
+        "a fixed theme stays"
+    );
+    open_settings(&mut harness);
+    pick_theme(&mut harness, "Follow system");
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(
+        AppConfig::load(&dir.join("config.toml")).unwrap().theme,
+        "system"
+    );
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        harness.input_mut().system_theme = Some(theme);
+        harness.run();
+        assert_eq!(harness.ctx.theme(), theme);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tabs.
 
 /// The harness on `todo.txt` and `work.txt` ("Report"), both in the session, `work.txt` shown

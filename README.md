@@ -30,7 +30,8 @@ What works today:
 - [Packages](#installing): deb, RPM and AppImage for GNU/Linux, a DMG for macOS, an MSI for
   Windows, and a [Nix flake](#nix-and-nixos).
 
-Here are screenshots of the GUI, in the light and the dark theme:
+Here are screenshots of the GUI, in the light and the dark theme. The theme follows the system;
+Settings can fix it to dark or light:
 
 <img src="screenshot_gui.png" alt="rtmapp, light theme, showing two files in tabs and the projects and contexts sidebar" title="RTM GUI, light theme" width="49%"> <img src="screenshot_gui_dark.png" alt="rtmapp, dark theme, editing an item's whole line in the edit dialog" title="RTM GUI, dark theme, edit dialog" width="49%">
 

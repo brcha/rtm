@@ -242,6 +242,7 @@ impl App {
                 )),
             ),
         };
+        cc.egui_ctx.set_theme(theme::preference(&config.theme));
         let (files, active) = open_session(&mut config);
         let updates = UpdateCheck::new(update_url, config.check_for_updates, Instant::now());
         let mut app = App {
@@ -1494,6 +1495,19 @@ impl App {
         }
     }
 
+    /// Shows the open Settings dialog's theme, else the saved one: a click previews it, Cancel and
+    /// Escape return to the saved one, and Save keeps it.
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let wanted = match &self.settings {
+            Some(form) => form.theme,
+            None => theme::preference(&self.config.theme),
+        };
+        if wanted != ctx.options(|o| o.theme_preference) {
+            ctx.set_theme(wanted);
+            ctx.request_repaint();
+        }
+    }
+
     /// Each open file's archive rule, to tell which a save changed (`rearchive`).
     fn archive_rules(&self) -> Vec<(bool, u64)> {
         let rules = self.files.iter();
@@ -2558,6 +2572,7 @@ impl eframe::App for App {
                 None => {}
             }
         }
+        self.apply_theme(ui.ctx());
         if self.about && about::show(ui.ctx(), p) {
             self.about = false;
         }

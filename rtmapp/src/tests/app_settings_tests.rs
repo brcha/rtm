@@ -6,6 +6,7 @@ fn saving_settings_writes_the_config_and_closes_the_dialog() {
     let dir = temp_dir("settings save");
     let mut app = app_with(&dir, "Alpha\n");
     app.settings = Some(SettingsForm {
+        theme: egui::ThemePreference::System,
         sync: false,
         interval: 30,
         auto_archive: false,

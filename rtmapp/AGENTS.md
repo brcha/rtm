@@ -21,4 +21,4 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The look reproduces the 0.1.x app's CSS at commit `5076649`.
 - Inter's licence (`assets/fonts/Inter-LICENSE.txt`) ships in every package.
 - Edit only the SVG masters in `assets/icons/`; the other files there are generated and keep their names.
-- To run it without your own config, point `XDG_CONFIG_HOME` at a scratch directory; `RTMAPP_THEME=light` or `dark` forces a theme.
+- To run it without your own config, point `XDG_CONFIG_HOME` at a scratch directory; a scratch config with `theme = "light"` or `"dark"` in `rtm/config.toml` forces a theme.
