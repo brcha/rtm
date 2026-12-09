@@ -339,6 +339,28 @@ fn tags_typed_in_the_line_show_in_the_fields_and_are_saved_in_place() {
 }
 
 #[test]
+fn a_priority_picked_by_keyboard_closes_the_list() {
+    let dir = temp_dir("ui-edit-priority-keyboard");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+
+    edit_row(&mut harness, "Alpha");
+    harness.get_by_label("Priority").focus();
+    harness.key_press(Key::Space);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "(A) High")
+        .focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    assert_eq!(field_value(&harness, "Priority"), "(A) High");
+    let other = harness.query_by_role_and_label(Role::Button, "(B) Medium");
+    assert!(other.is_none());
+    assert!(harness.get_by_label("Priority").is_focused());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn field_changes_show_in_the_line() {
     let dir = temp_dir("ui-edit-fields");
     let mut harness = harness(&dir, "Prepare +Horizon slides for @work\n", |_| {});
@@ -785,6 +807,26 @@ fn about_shows_the_version_and_the_links_and_closes() {
         assert!(!harness.state().about);
         assert!(harness.query_by_label("Website").is_none());
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_menu_entry_picked_by_keyboard_closes_the_menu() {
+    let dir = temp_dir("ui-menu-keyboard");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+
+    harness.get_by_label("Menu").focus();
+    harness.key_press(Key::Space);
+    harness.run();
+    entry(&harness, "Settings").focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    assert!(harness.state().settings.is_some());
+    let quit = harness.query_by(|node| {
+        node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Quit"))
+    });
+    assert!(quit.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1718,6 +1760,24 @@ fn rename_from_the_context_menu_relabels_the_tab_and_saves_the_name() {
     assert_eq!(saved_name(&dir, "todo.txt").as_deref(), Some("Personal"));
     assert_eq!(file_lines(&dir), ["Alpha"]);
     assert!(!dir.join("Personal").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_context_menu_entry_picked_by_keyboard_closes_the_menu() {
+    let dir = temp_dir("ui-tabs-menu-keyboard");
+    let mut harness = two_tabs(&dir, false);
+
+    tab(&harness, "todo.txt").click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Rename tab")
+        .focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    name_field(&harness, "todo.txt");
+    assert!(harness.query_by_label("Archive Settings…").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

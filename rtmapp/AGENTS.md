@@ -11,6 +11,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - UI tests use `step` or `run_steps`, never `run()`, while a spinner shows: it repaints every frame.
 - UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`.
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
+- A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.
 - `system_theme::watch` starts in `main` only, never in `App::with_config`, so tests never read the desktop's colour scheme.
 - The UI thread never blocks (the one exception: at start, before the first frame, `system_theme::watch` waits at most 200 ms for the portal's first answer): git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
