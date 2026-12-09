@@ -24,6 +24,10 @@ forces one, for screenshots of both themes; any other value is ignored.
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
   "Not syncing: …" stay text.
+- **Exit overlay:** a close request with work outstanding (a pending save or commit, the last
+  sync) is held back, and the window is shaded (black at 50 % opacity) with a 48 px spinner named
+  "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
+  window again exits without waiting for the sync. A file without a repository closes at once.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup is drawn at the sizes of the 0.1.x app's flatpickr popup

@@ -72,10 +72,11 @@ fn exit_writes_after_waiting_for_the_lock() {
     assert_eq!(file_lines(&dir), ["Alpha"]);
 
     // The lock is never released: after the wait the change is written anyway.
+    let now = Instant::now();
     app.exit = Some(Exit {
         step: ExitStep::Lock,
-        sync_until: None,
-        save_until: Instant::now() + Duration::from_millis(300),
+        save_until: now + Duration::from_millis(300),
+        ..Exit::new(now)
     });
     eframe::App::on_exit(&mut app);
 

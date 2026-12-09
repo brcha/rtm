@@ -111,6 +111,8 @@ struct Exit {
     sync_until: Option<Instant>,
     /// When everything else is given up: `SAVE_TIMEOUT` from the start of the step.
     save_until: Instant,
+    /// A close request was held back, so the window shows the wait (`App::exit_frame`).
+    held: bool,
 }
 
 impl Exit {
@@ -119,6 +121,7 @@ impl Exit {
             step: ExitStep::Jobs,
             sync_until: None,
             save_until: now + SAVE_TIMEOUT,
+            held: false,
         }
     }
 
@@ -871,6 +874,44 @@ impl App {
         }
     }
 
+    /// Whether the window shows the wait for the exit: a close request was held back.
+    fn exit_held(&self) -> bool {
+        self.exit.is_some_and(|exit| exit.held)
+    }
+
+    /// Runs the exit in the frames, so the window keeps painting while it waits. A close request
+    /// starts it and is held back until `exit_step` is done; a second one stops the wait for the
+    /// sync. Returns whether an exit is under way, when `logic` does nothing else, as `on_exit`
+    /// does nothing else. An exit done in the frame it started is never held.
+    fn exit_frame(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if self.exit.is_none() && !close {
+            return false;
+        }
+        let started = self.exit.is_some();
+        let exit = self.exit.get_or_insert_with(|| Exit::new(now));
+        if close && started {
+            exit.sync_until = Some(now);
+        }
+        self.sync_results();
+        if self.exit_step(now) {
+            // The close request that ends the exit comes in the next frame.
+            if !close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else {
+            if let Some(exit) = &mut self.exit {
+                exit.held = true;
+            }
+            if close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            // The limits and the lock retries advance in a hidden window too.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        true
+    }
+
     /// Moves the exit forward as far as it can without waiting and says whether it is done. The
     /// caller applies the workers' results first (`sync_results`), which also writes the changes
     /// that waited for them, and calls again until done. A job that changes are still waiting
@@ -1539,14 +1580,16 @@ impl App {
             }
             MenuAction::Settings => self.settings = Some(SettingsForm::new(&self.config)),
             MenuAction::About => self.about = true,
-            // Through the normal close, so `on_exit` writes, commits and syncs.
+            // Through the normal close, so the exit writes, commits and syncs.
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 
-    /// The menu entry whose shortcut was pressed, unless a modal is open.
+    /// The menu entry whose shortcut was pressed, unless a modal is open. While the window shows
+    /// the wait for the exit, only Quit, which is a second close request.
     fn shortcut(&self, ctx: &egui::Context) -> Option<MenuAction> {
-        if self.modal_open() {
+        let held = self.exit_held();
+        if self.modal_open() && !held {
             return None;
         }
         ctx.input_mut(|i| {
@@ -1557,6 +1600,7 @@ impl App {
                 (QUIT, MenuAction::Quit),
             ]
             .into_iter()
+            .filter(|(_, action)| !held || matches!(action, MenuAction::Quit))
             .find(|(shortcut, _)| i.consume_shortcut(shortcut))
             .map(|(_, action)| action)
         })
@@ -2375,6 +2419,9 @@ impl eframe::App for App {
 
     /// Runs before each `ui`, and also while the window is hidden (when a repaint was requested).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.exit_frame(ctx, Instant::now()) {
+            return;
+        }
         self.watch_files(ctx, Instant::now());
         self.sync_results();
         self.reconnect_when_idle();
@@ -2389,6 +2436,11 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = theme::palette(ui);
+        // While the exit waits, nothing under the overlay takes input.
+        let held = self.exit_held();
+        if held {
+            ui.disable();
+        }
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
             _ if file.checking => Some(SyncStatus::Busy("Checking…")),
@@ -2474,6 +2526,10 @@ impl eframe::App for App {
                 }
             }
             None => {}
+        }
+        if held {
+            exit_overlay(ui.ctx());
+            return;
         }
         self.vcs_question(&ui.ctx().clone(), p);
         self.sync_question(&ui.ctx().clone(), p);
@@ -2959,6 +3015,31 @@ fn header(
             });
         });
     clicked
+}
+
+/// The shade over the window while the exit waits, with a spinner and what to do to leave at
+/// once. Escape and a click on the shade do nothing.
+fn exit_overlay(ctx: &egui::Context) {
+    egui::Modal::new(egui::Id::unique("exit-overlay"))
+        .frame(Frame::NONE)
+        .backdrop_color(Color32::from_black_alpha(128))
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.vertical_centered(|ui| {
+                theme::spinner(ui, 48.0, "Exiting");
+                ui.label(
+                    RichText::new("Saving and syncing…")
+                        .font(theme::bold(17.5))
+                        .color(Color32::WHITE),
+                );
+                ui.label(
+                    RichText::new("Close the window again to exit without waiting for the sync.")
+                        .size(12.6)
+                        .color(Color32::WHITE),
+                );
+            });
+        });
 }
 
 /// The menu button and its popup: New File, Load File, Archive Done Items, Settings, About and
