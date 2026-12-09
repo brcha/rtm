@@ -72,7 +72,12 @@ fn exit_writes_after_waiting_for_the_lock() {
     assert_eq!(file_lines(&dir), ["Alpha"]);
 
     // The lock is never released: after the wait the change is written anyway.
-    app.write_through_lock(Instant::now() + Duration::from_millis(300));
+    app.exit = Some(Exit {
+        step: ExitStep::Lock,
+        sync_until: None,
+        save_until: Instant::now() + Duration::from_millis(300),
+    });
+    eframe::App::on_exit(&mut app);
 
     let lines = file_lines(&dir);
     assert!(lines.len() == 2 && lines[1].ends_with("Bravo"), "{lines:?}");

@@ -47,6 +47,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         next_disk_check: Instant::now(),
         focused: false,
         write_unlocked: false,
+        exit: None,
         ctx: egui::Context::default(),
     }
 }
