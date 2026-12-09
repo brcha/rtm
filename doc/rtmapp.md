@@ -9,7 +9,9 @@ in [`rtmapp/AGENTS.md`](../rtmapp/AGENTS.md).
 0.1.x app's `rtmapp/src/styles.css` at commit `5076649` (the last commit holding that app's
 sources), in both themes. The theme is the Settings dialog's Theme choice, stored as `theme` in
 `config.toml` (`system`, `dark` or `light`; anything else counts as `system`). Follow system uses
-the theme winit reports, which is none on Linux, where it is dark.
+the system's theme: winit reports it on Windows and macOS. On Linux, where winit reports none,
+rtmapp reads `org.freedesktop.appearance` `color-scheme` from the XDG Settings portal and follows
+its changes: dark when it is 1, light otherwise and when no portal answers.
 
 - **Reference sizes,** read from the DOM of the app at `5076649`: header 50 px, sidebar 220 px,
   text input 37 px, list rows 46 px, dialog 500 px wide. The sidebar and dialog widths are set
@@ -117,6 +119,8 @@ under XWayland loaded, not reduced further.
   `org.freedesktop.impl.portal.FileChooser`: gtk, gnome or kde on jammy. `xdg-desktop-portal-wlr`
   (and Hyprland's portal) has none, so wlroots desktops need gtk beside it. The dialog was not
   opened in those reduced runs.
+- **Theme:** the Settings portal (`org.freedesktop.portal.Settings`) on the session bus, reached
+  with zbus, without libdbus; without it the theme under Follow system is light.
 
 ## File dialog
 

@@ -12,6 +12,8 @@ mod list;
 mod mcp;
 mod settings;
 mod sync;
+#[cfg(target_os = "linux")]
+mod system_theme;
 mod theme;
 mod update;
 
@@ -63,7 +65,13 @@ fn main() -> eframe::Result {
         // Also the Wayland app id and the X11 WM_CLASS: matches `StartupWMClass` in rtmapp.desktop.
         "rtmapp",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+        Box::new(|cc| {
+            // Not in `App::with_config`: the UI tests go through it and must neither read the
+            // desktop's colour scheme nor wait for it.
+            #[cfg(target_os = "linux")]
+            system_theme::watch(&cc.egui_ctx);
+            Ok(Box::new(app::App::new(cc)))
+        }),
     )
 }
 
