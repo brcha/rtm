@@ -554,16 +554,25 @@ fn priority_combo(ui: &mut Ui, p: &Palette, priority: &mut Option<u8>, label: eg
             state.expansion = 0.0;
         }
         let width = ui.available_width();
-        egui::ComboBox::from_id_salt("edit-priority")
+        let combo = egui::ComboBox::from_id_salt("edit-priority")
             .width(width)
             .selected_text(RichText::new(priority_label(*priority)).size(13.3))
             .show_ui(ui, |ui| {
+                let mut picked = false;
                 for choice in std::iter::once(None).chain((0..26).map(Some)) {
-                    ui.selectable_value(priority, choice, priority_label(choice));
+                    let entry = ui.selectable_value(priority, choice, priority_label(choice));
+                    if entry.clicked() {
+                        picked = true;
+                        ui.close();
+                    }
                 }
-            })
-            .response
-            .labelled_by(label);
+                picked
+            });
+        let response = combo.response.labelled_by(label);
+        // The focused entry is gone with the list; without this the focus is lost.
+        if combo.inner == Some(true) {
+            response.request_focus();
+        }
     });
 }
 

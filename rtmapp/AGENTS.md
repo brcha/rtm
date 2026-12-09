@@ -150,6 +150,8 @@ rtmapp/
   is set. A `Popup` shown from inside a `Modal` must be made a sublayer of the modal's layer
   (`ctx.set_sublayer`), or a click in the dialog draws the dialog over it. `Sense::click()` includes
   `FOCUSABLE`: hit areas inside a popup use `Sense::CLICK`, so Tab does not walk into them.
+  A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls
+  `ui.close()`.
 - **Look:** see "Look" below.
 - **Filtering and sorting** (`list::visible`): "Show future items" goes by `TodoItem::is_future`:
   an item is shown once its threshold date (`t:`) or its due date is today or earlier, and is a
