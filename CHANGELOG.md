@@ -3,6 +3,25 @@
 Each release's section opens with a summary of the release, followed by the changes generated with
 git-cliff from the squash-merged pull requests of this release line.
 
+## [26.3.1] - 2026-12-10
+
+rtm 26.3.1 shows its version in both programs, and fixes menus in the desktop app that stayed open
+after a keyboard pick. `rtmcli --version` prints the version, and the desktop app shows it in
+**About**, in the menu at the left of the title bar: it is the version to give when you report a
+problem. A menu or list in the desktop app now closes when an entry is picked with the keyboard,
+as it does on a click.
+
+### Changes
+
+#### Features
+
+- rtmcli: show the version with --version -- RTM-278 (#246)
+- rtmapp: add an About dialog showing the version -- RTM-279 (#247)
+
+#### Bug fixes
+
+- rtmapp: close menus and lists when an entry is picked by keyboard -- RTM-284 (#255)
+
 ## [26.3.0] - 2026-11-25
 
 rtm 26.3.0 archives done items, lets you edit an item's whole todo.txt line in the desktop app,
