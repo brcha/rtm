@@ -33,8 +33,11 @@ body:
     id: release
     attributes:
       label: Release
-      description: The version you installed, as in the downloaded file's name.
-      placeholder: "26.3.0"
+      description: >-
+        The version you installed. From 26.3.1, `rtmcli --version` prints it and the desktop app
+        shows it in About, in the menu at the left of the title bar; for an older release, read it
+        from the downloaded file's name.
+      placeholder: "26.3.1"
     validations:
       required: true
   - type: dropdown
