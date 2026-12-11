@@ -33,7 +33,9 @@ The problem report form asks for:
 - Which program: the desktop app (`rtmapp`), the CLI (`rtmcli`), or their MCP server for AI
   assistants.
 - Which release, and how you installed it: deb, RPM, AppImage, Nix, the macOS DMG, the Windows
-  installer, or the portable CLI.
+  installer, or the portable CLI. From 26.3.1, `rtmcli --version` prints the release and the
+  desktop app shows it in **About**, in the menu at the left of the title bar; for an older
+  release, read it from the downloaded file's name.
 - Your operating system and its version.
 - Whether the todo.txt file syncs through Git or Pijul.
 - What you did, what you expected, and what happened instead.
