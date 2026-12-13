@@ -82,10 +82,12 @@ pub(crate) fn list_items(source: &Source, filter: &Filter) -> Result<String, Str
             shown.then(|| numbered(i, &line))
         })
         .collect();
-    if lines.is_empty() {
-        return Ok("No matching items.".to_owned());
-    }
-    Ok(lines.join("\n"))
+    let result = if lines.is_empty() {
+        "No matching items.".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    Ok(with_repeated_uuids(&lib, result))
 }
 
 pub(crate) fn list_projects_and_contexts(source: &Source) -> Result<String, String> {
@@ -100,10 +102,12 @@ pub(crate) fn list_projects_and_contexts(source: &Source) -> Result<String, Stri
             .into_iter()
             .map(|(context, open)| format!("{context} ({open} open)")),
     );
-    if lines.is_empty() {
-        return Ok("No projects or contexts.".to_owned());
-    }
-    Ok(lines.join("\n"))
+    let result = if lines.is_empty() {
+        "No projects or contexts.".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    Ok(with_repeated_uuids(&lib, result))
 }
 
 pub(crate) fn add_item(source: &Source, line: &str) -> Result<String, String> {
@@ -263,6 +267,9 @@ fn write(
     } else {
         load(source).map_err(refused)?
     };
+    if let Some(message) = repeated_uuids_message(&lib) {
+        return Err(refused(message));
+    }
     let (message, result) = change(&mut lib).map_err(refused)?;
     let Some(message) = message else {
         return Ok(std::iter::once(result)
@@ -288,6 +295,37 @@ fn load(source: &Source) -> Result<TodoLibrary, String> {
     lib.load()
         .map_err(|e| format!("Cannot read '{}': {e}.", source.path.display()))?;
     Ok(lib)
+}
+
+/// What to tell the client about items sharing a uuid, or `None` when every uuid is unique.
+fn repeated_uuids_message(lib: &TodoLibrary) -> Option<String> {
+    let groups: Vec<String> = lib
+        .repeated_uuids()
+        .iter()
+        .map(|group| {
+            let numbers: Vec<String> = group.iter().map(|i| (i + 1).to_string()).collect();
+            let (last, rest) = numbers
+                .split_last()
+                .expect("a repeated uuid has two or more items");
+            let lines: Vec<String> = group.iter().map(|&i| numbered(i, &lib.items[i])).collect();
+            format!(
+                "Items {} and {last} share a uuid, so their sub-items cannot be told apart:\n{}\n\
+                 No change is possible until the user has fixed this. Ask them to run \
+                 'rtmcli fix-uuids' on this\nfile, or to use Fix uuids in rtmapp.",
+                rest.join(", "),
+                lines.join("\n")
+            )
+        })
+        .collect();
+    (!groups.is_empty()).then(|| groups.join("\n"))
+}
+
+/// `result`, followed by the repeated uuids of `lib` if it has any.
+fn with_repeated_uuids(lib: &TodoLibrary, result: String) -> String {
+    match repeated_uuids_message(lib) {
+        Some(message) => format!("{result}\n\n{message}"),
+        None => result,
+    }
 }
 
 fn parse(line: &str) -> Result<TodoItem, String> {
@@ -367,3 +405,7 @@ mod changes_tests;
 #[cfg(test)]
 #[path = "tests/tools_archive_tests.rs"]
 mod archive_tests;
+
+#[cfg(test)]
+#[path = "tests/tools_uuids_tests.rs"]
+mod uuids_tests;
