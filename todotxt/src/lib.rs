@@ -11,4 +11,5 @@ pub use todo_item::{DateFilter, TodoItem, TodoItemLinkError, WordKind, strict_da
 pub use todo_library::{SymlinkError, TodoLibrary, refuse_symlink, write_atomic};
 pub use todo_priority::TodoPriority;
 pub use todo_project::TodoProject;
+pub use uuid::Uuid;
 pub use write_lock::WriteLock;
