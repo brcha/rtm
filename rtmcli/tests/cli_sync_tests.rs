@@ -406,3 +406,26 @@ fn the_delete_subject_leaves_link_tags_out() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(last_subject(&dir.join("remote")), "rtm: delete Bravo");
 }
+
+const REPEATED: &str = "Alpha uuid:00000000-0000-0000-0000-00000000000a\n\
+    Bravo uuid:00000000-0000-0000-0000-00000000000a\n";
+
+#[test]
+fn fix_uuids_commits_and_pushes() {
+    let dir = remote_and_clones("fix uuids", REPEATED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["fix-uuids"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        last_subject(&dir.join("remote")),
+        "rtm: remove repeated uuids"
+    );
+}
+
+#[test]
+fn a_write_refused_for_a_repeated_uuid_creates_no_commit() {
+    let dir = remote_and_clones("refused write", REPEATED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["add", "Call mom"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(last_subject(&dir.join("a")), "start");
+    assert_eq!(git(&dir.join("a"), &["status", "--porcelain"]), "");
+}
