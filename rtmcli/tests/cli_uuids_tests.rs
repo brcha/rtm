@@ -150,6 +150,40 @@ fn fix_uuids_keeps_the_first_items_uuid() {
 }
 
 #[test]
+fn complete_gives_the_next_occurrence_copies_of_the_sub_items() {
+    let file = scratch("copied sub-items");
+    let parent = "00000000-0000-0000-0000-000000000001";
+    let original = [
+        format!("Clean the house rec:1w uuid:{parent}"),
+        format!("Vacuum sub:{parent}"),
+        format!("Dust sub:{parent}"),
+    ];
+    std::fs::write(&file, format!("{}\n", original.join("\n"))).unwrap();
+    let output = rtmcli(&file, &["complete", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = saved.lines().collect();
+    let [completed, vacuum, dust, next, vacuum_copy, dust_copy] = lines[..] else {
+        panic!("three added lines: {lines:?}");
+    };
+    assert!(completed.starts_with("x "), "{completed}");
+    assert!(completed.ends_with(&original[0]), "{completed}");
+    assert_eq!([vacuum, dust], [&original[1], &original[2]]);
+    let uuid = next
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("uuid:"))
+        .expect("the next occurrence has a uuid");
+    assert_ne!(uuid, parent);
+    for (copy, description) in [(vacuum_copy, "Vacuum"), (dust_copy, "Dust")] {
+        assert!(!copy.starts_with("x "), "{copy}");
+        assert!(
+            copy.ends_with(&format!(" {description} sub:{uuid}")),
+            "{copy}"
+        );
+    }
+}
+
+#[test]
 fn delete_refuses_a_uuid_repeated_during_its_question() {
     let file = scratch("asking");
     std::fs::write(&file, "Clean the house\n").unwrap();

@@ -3,7 +3,7 @@ use crate::todo_item::TodoItem;
 use crate::todo_project::TodoProject;
 use crate::todo_recurrence::TodoRecurrenceUnit;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, Weekday};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -60,6 +60,28 @@ impl TodoLibrary {
         self.items.push(item);
     }
 
+    /// The indices, ascending, of the item at `index` and, recursively, of every item whose
+    /// `sub` is the uuid of one of them. `index` must be in bounds.
+    pub(crate) fn sub_tree(&self, index: usize) -> Vec<usize> {
+        let mut children: HashMap<Uuid, Vec<usize>> = HashMap::new();
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(parent) = item.sub {
+                children.entry(parent).or_default().push(i);
+            }
+        }
+        let mut tree = BTreeSet::from([index]);
+        let mut pending: Vec<Uuid> = self.items[index].uuid.into_iter().collect();
+        // Removing an entry expands each uuid once, so cyclic links terminate.
+        while let Some(parent) = pending.pop() {
+            for i in children.remove(&parent).unwrap_or_default() {
+                if tree.insert(i) {
+                    pending.extend(self.items[i].uuid);
+                }
+            }
+        }
+        tree.into_iter().collect()
+    }
+
     /// Removes the item at `index` and, recursively, every item whose `sub` is the uuid of a
     /// removed item. Returns the removed items in file order, or `None` if `index` is out of
     /// bounds.
@@ -67,28 +89,13 @@ impl TodoLibrary {
         if index >= self.items.len() {
             return None;
         }
-        let mut marked = vec![false; self.items.len()];
-        marked[index] = true;
-        let mut visited = HashSet::new();
-        let mut pending: Vec<Uuid> = self.items[index].uuid.into_iter().collect();
-        // Items are marked once, so cyclic links terminate; `visited` skips rescans of duplicated uuids.
-        while let Some(parent) = pending.pop() {
-            if !visited.insert(parent) {
-                continue;
-            }
-            for (i, item) in self.items.iter().enumerate() {
-                if !marked[i] && item.sub == Some(parent) {
-                    marked[i] = true;
-                    pending.extend(item.uuid);
-                }
-            }
-        }
+        let mut marked = self.sub_tree(index).into_iter().peekable();
         let (removed, kept) = std::mem::take(&mut self.items)
             .into_iter()
-            .zip(marked)
-            .partition::<Vec<_>, _>(|(_, m)| *m);
-        self.items = kept.into_iter().map(|(item, _)| item).collect();
-        Some(removed.into_iter().map(|(item, _)| item).collect())
+            .enumerate()
+            .partition::<Vec<_>, _>(|(i, _)| marked.next_if_eq(i).is_some());
+        self.items = kept.into_iter().map(|(_, item)| item).collect();
+        Some(removed.into_iter().map(|(_, item)| item).collect())
     }
 
     /// The indices of the items sharing a `uuid:`, one group per repeated uuid: indices
@@ -195,7 +202,17 @@ impl TodoLibrary {
     pub fn item_count(&self) -> usize {
         self.items.len()
     }
+
+    /// Completes the item at `index`. A recurring item gets its next occurrence appended, with
+    /// copies of its sub-items. Returns whether it recurs, or `None` if `index` is out of bounds.
     pub fn complete_item(&mut self, index: usize) -> Option<bool> {
+        self.complete_item_seeded(index, Uuid::new_v4())
+    }
+
+    /// `complete_item` with every uuid it makes decided by `seed`: a caller that redoes a
+    /// completion on a file read again passes the same seed, and a new completion needs a new
+    /// one, or it repeats the uuids of the first.
+    pub fn complete_item_seeded(&mut self, index: usize, seed: Uuid) -> Option<bool> {
         if index >= self.items.len() {
             return None;
         }
@@ -246,13 +263,51 @@ impl TodoLibrary {
                 sub: None,
                 ..self.items[index].clone()
             };
-            self.items.push(new_item);
+            self.push_next_occurrence(index, new_item, seed);
         }
         // A done line reads `pri:X` as the priority: take the item as its saved line reads back.
         if let Ok(item) = self.items[index].to_string().parse() {
             self.items[index] = item;
         }
         Some(has_recurrence)
+    }
+
+    /// Appends `next`, the next occurrence of the item at `index`, and then an open copy of every
+    /// item below that one, linked under `next`.
+    fn push_next_occurrence(&mut self, index: usize, mut next: TodoItem, seed: Uuid) {
+        let completed = &self.items[index];
+        // By how much the date of the occurrence moved: its due date, else its threshold date.
+        let shift = completed
+            .due
+            .zip(next.due)
+            .or(completed.threshold.zip(next.threshold))
+            .map(|(old, new)| new - old)
+            .unwrap_or_default();
+        let originals: Vec<TodoItem> = self
+            .sub_tree(index)
+            .into_iter()
+            .filter(|&i| i != index)
+            .map(|i| self.items[i].clone())
+            .collect();
+        // A uuid is given only where a copy links to it.
+        let parents: HashSet<Uuid> = originals.iter().filter_map(|item| item.sub).collect();
+        let new_uuid = |old: Uuid| derived_uuid(seed, old);
+        let linked_uuid =
+            |old: Option<Uuid>| old.filter(|uuid| parents.contains(uuid)).map(new_uuid);
+        next.uuid = linked_uuid(completed.uuid);
+        let creation_date = next.creation_date;
+        self.items.push(next);
+        self.items
+            .extend(originals.into_iter().map(|original| TodoItem {
+                done: false,
+                completion_date: None,
+                creation_date,
+                due: original.due.map(|due| due + shift),
+                threshold: original.threshold.map(|threshold| threshold + shift),
+                uuid: linked_uuid(original.uuid),
+                sub: original.sub.map(new_uuid),
+                ..original
+            }));
     }
 
     pub fn uncomplete_item(&mut self, index: usize) -> Option<()> {
@@ -415,6 +470,13 @@ fn add_business_days(from: NaiveDate, count: u16) -> NaiveDate {
     date
 }
 
+/// The uuid of the copy of the item with uuid `original` in the completion seeded with `seed`.
+/// It depends on nothing else, so a redo on a file that gained or lost items makes it again.
+fn derived_uuid(seed: Uuid, original: Uuid) -> Uuid {
+    let bytes = (seed.as_u128() ^ original.as_u128()).to_be_bytes();
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
 /// The listing behind `projects` and `contexts`, from each item's `done` and tag names. Tags
 /// found only on done items are kept with 0, so done items stay reachable through the filter.
 fn tally<'a, N>(items: impl Iterator<Item = (bool, N)>) -> Vec<(String, usize)>
@@ -465,3 +527,7 @@ mod atomic_write_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_uuids_tests.rs"]
 mod uuids_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_copies_tests.rs"]
+mod copies_tests;

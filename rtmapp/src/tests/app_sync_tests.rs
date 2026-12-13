@@ -6,10 +6,32 @@ fn a_commit_message_names_only_the_description() {
     let item: TodoItem = "(A) 2026-10-30 Pay bill +Home @online due:2026-11-01 rec:w"
         .parse()
         .unwrap();
-    assert_eq!(
-        Change::Toggle { index: 0, item }.describe(),
-        "rtm: complete Pay bill"
-    );
+    let change = Change::Toggle {
+        index: 0,
+        item,
+        seed: Uuid::new_v4(),
+    };
+    assert_eq!(change.describe(), "rtm: complete Pay bill");
+}
+
+/// A recurring item and its sub-item.
+const CHECKLIST: &str = "Clean rec:1w uuid:00000000-0000-0000-0000-000000000001\n\
+                         Vacuum sub:00000000-0000-0000-0000-000000000001\n";
+
+#[test]
+fn a_completion_redone_on_an_equal_list_makes_the_same_items() {
+    let mut library = TodoLibrary::new("todo.txt".to_owned());
+    library.items = CHECKLIST.lines().map(|l| l.parse().unwrap()).collect();
+    let change = Change::Toggle {
+        index: 0,
+        item: library.items[0].clone(),
+        seed: Uuid::new_v4(),
+    };
+    let (mut first, mut again) = (library.clone(), library);
+    assert!(change.redo(&mut first));
+    assert!(change.redo(&mut again));
+    assert_eq!(first.items.len(), 4);
+    assert_eq!(first, again);
 }
 
 // Sync: scratch git remotes and clones on local paths, no network.
@@ -145,6 +167,35 @@ fn a_pending_change_is_redone_on_what_the_pull_brought() {
     );
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: complete Bravo");
     assert_eq!(errors(&app), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
+    let dir = remote_and_clones("sync replay copies", CHECKLIST);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, &format!("First\n{CHECKLIST}"));
+    sync(&mut app);
+    let today = Local::now().date_naive();
+    app.toggle(0);
+    // The copy of the sub-item, which the completion added.
+    app.toggle(3);
+    wait(&mut app);
+    let lines = file_lines(&dir.join("a"));
+    let [first, completed, vacuum, next, copy] = lines.as_slice() else {
+        panic!("the pulled line and two added items: {lines:?}");
+    };
+    let original: Vec<&str> = CHECKLIST.lines().collect();
+    assert_eq!(first, "First");
+    assert_eq!(completed, &format!("x {today} {}", original[0]));
+    assert_eq!(vacuum, original[1]);
+    let parent = next.parse::<TodoItem>().unwrap().uuid.unwrap();
+    assert_eq!(copy, &format!("x {today} {today} Vacuum sub:{parent}"));
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    assert_eq!(
+        git(&dir.join("a"), &["log", "-1", "--format=%B"]),
+        "rtm: 2 changes\n\nrtm: complete Clean\nrtm: complete Vacuum"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

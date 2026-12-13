@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui,
     text::{LayoutJob, TextFormat},
 };
-use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, WriteLock};
+use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, WriteLock};
 
 use crate::about;
 use crate::archive::{self, ArchiveForm};
@@ -1819,7 +1819,8 @@ impl App {
     fn toggle(&mut self, index: usize) {
         let item = self.library().and_then(|l| l.items.get(index));
         if let Some(item) = item.cloned() {
-            self.apply(Change::Toggle { index, item });
+            let seed = Uuid::new_v4();
+            self.apply(Change::Toggle { index, item, seed });
         }
     }
 
@@ -2690,9 +2691,11 @@ impl eframe::App for App {
 #[derive(Clone)]
 enum Change {
     Add(TodoItem),
+    /// `seed` makes a redone completion write the same uuids.
     Toggle {
         index: usize,
         item: TodoItem,
+        seed: Uuid,
     },
     Edit {
         index: usize,
@@ -2740,7 +2743,7 @@ impl Change {
         match self {
             // Sets the creation date when the item has none.
             Change::Add(item) => library.add_item(item.clone()),
-            Change::Toggle { index, item } => {
+            Change::Toggle { index, item, seed } => {
                 let Some(index) = find_item(&library.items, *index, item) else {
                     return false;
                 };
@@ -2748,7 +2751,7 @@ impl Change {
                     library.uncomplete_item(index);
                 } else {
                     // Appends the next occurrence of a recurring item.
-                    library.complete_item(index);
+                    library.complete_item_seeded(index, *seed);
                 }
             }
             Change::Edit {

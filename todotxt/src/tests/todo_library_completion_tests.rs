@@ -297,30 +297,6 @@ fn the_next_occurrence_of_an_item_with_a_uuid_gets_none() {
 }
 
 #[test]
-fn the_next_occurrence_of_a_parent_gets_no_sub_items() {
-    let mut lib = TodoLibrary::new("dummy.txt".to_string());
-    let sub_lines = [
-        "Vacuum sub:00000000-0000-0000-0000-000000000001",
-        "x 2026-01-05 Dust sub:00000000-0000-0000-0000-000000000001",
-    ];
-    lib.items.push(
-        "Clean the house rec:1w uuid:00000000-0000-0000-0000-000000000001"
-            .parse()
-            .unwrap(),
-    );
-    lib.items
-        .extend(sub_lines.iter().map(|line| line.parse().unwrap()));
-    let uuid = lib.items[0].uuid;
-    assert!(uuid.is_some());
-    assert_eq!(lib.complete_item(0), Some(true));
-    assert_eq!(lib.item_count(), 4);
-    assert_eq!(lib.items[0].uuid, uuid);
-    assert_eq!(lib.items[1].to_string(), sub_lines[0]);
-    assert_eq!(lib.items[2].to_string(), sub_lines[1]);
-    assert_eq!(lib.items[3].uuid, None);
-}
-
-#[test]
 fn business_days_skip_saturdays_and_sundays() {
     let date = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
     // 2026-01-09 is a Friday, 2026-01-05 a Monday.
