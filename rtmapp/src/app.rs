@@ -652,11 +652,11 @@ impl App {
         let from = source.path.clone();
         // Commit messages name both files by their tab labels: two files may share a file name.
         let from_name = source.name.clone();
-        let target_name = self
+        let target_file = self
             .files
             .iter()
-            .find(|file| file.is(target) && file.library.is_some())
-            .map(|file| file.name.clone());
+            .find(|file| file.is(target) && file.library.is_some());
+        let target_name = target_file.map(|file| file.name.clone());
         let (Some(form), Some(library)) = (&mut self.editing, source.library.as_ref()) else {
             self.close_editor();
             return;
@@ -685,6 +685,15 @@ impl App {
         let mut items = removing.clone();
         if let Some(item) = items.iter_mut().find(|item| **item == original) {
             *item = edited.clone();
+        }
+        let target_library = target_file.and_then(|file| file.library.as_ref());
+        if target_library.is_some_and(|library| holds_uuid(library, &items)) {
+            form.error = Some(format!(
+                "{target_name} already holds an item with the uuid of one of these items; \
+                 nothing was moved."
+            ));
+            form.confirm_move = None;
+            return;
         }
         let index = form.index;
         let id = self.next_move;
@@ -2671,7 +2680,13 @@ impl Change {
             }
             // Not through `add_item`, which gives an item without one a creation date: a moved
             // item arrives as it was.
-            Change::MoveIn { items, .. } => library.items.extend(items.iter().cloned()),
+            Change::MoveIn { items, .. } => {
+                // A pull may have brought one of the uuids into the target since the move.
+                if holds_uuid(library, items) {
+                    return false;
+                }
+                library.items.extend(items.iter().cloned());
+            }
             // Written to the archive before a failed save: kept out of the list read again. Never
             // dropped, or the commit would leave the archive file out.
             Change::Archive { archived, .. } => {
@@ -2742,6 +2757,14 @@ impl Change {
             },
         }
     }
+}
+
+/// Whether `library` holds the uuid of one of `items`.
+fn holds_uuid(library: &TodoLibrary, items: &[TodoItem]) -> bool {
+    items
+        .iter()
+        .filter_map(|item| item.uuid)
+        .any(|uuid| library.items.iter().any(|item| item.uuid == Some(uuid)))
 }
 
 /// `index` while `item` is still there, so the clicked one of two identical lines is the one

@@ -967,6 +967,37 @@ fn a_conflict_in_the_target_puts_the_moved_item_back() {
 }
 
 #[test]
+fn a_pulled_uuid_in_the_target_puts_the_moved_item_back() {
+    let uuid = "uuid:11111111-1111-4111-8111-111111111111";
+    let one = remote_and_clones("move held one", &format!("Alpha\nBravo {uuid}\n"));
+    let two = remote_and_clones("move held two", "Report\n");
+    let (source, target) = (one.join("a/todo.txt"), two.join("a/todo.txt"));
+    let mut app = app_on(&one, &[source.clone(), target.clone()]);
+    push_from_b(&two, &format!("Report\nBravo from b {uuid}\n"));
+    // The pull brings the uuid; the move's arriving half waits behind it.
+    app.sync_repo(&key_of(&app, &target), Instant::now());
+
+    move_to(&mut app, &source, 1, &target);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&one.join("a")),
+        ["Alpha".to_owned(), format!("Bravo {uuid}")]
+    );
+    assert_eq!(
+        file_lines(&two.join("a")),
+        ["Report".to_owned(), format!("Bravo from b {uuid}")]
+    );
+    let source_file = app.files.first().unwrap();
+    let error = source_file.error.as_deref().unwrap();
+    assert!(error.contains("stays here"), "{error}");
+    assert_eq!(source_file.library.as_ref().unwrap().items.len(), 2);
+    assert_eq!(subjects(&two.join("a"), 1), "from b");
+    let _ = std::fs::remove_dir_all(one);
+    let _ = std::fs::remove_dir_all(two);
+}
+
+#[test]
 fn closing_the_target_after_its_write_still_lets_the_source_write() {
     let one = remote_and_clones("move close target", "Alpha\nBravo\n");
     let plain = temp_dir("move close target plain");
