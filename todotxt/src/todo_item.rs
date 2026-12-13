@@ -581,24 +581,6 @@ impl<'a> Edits<'a> {
 }
 
 impl TodoItem {
-    pub fn add_subtask(&self, child: &TodoItem) -> (Option<TodoItem>, TodoItem) {
-        let new_uuid = if let Some(existing_uuid) = self.uuid {
-            existing_uuid
-        } else {
-            Uuid::new_v4()
-        };
-        let new_parent = if self.uuid.is_none() {
-            let mut p = self.clone();
-            p.uuid = Some(new_uuid);
-            Some(p)
-        } else {
-            None
-        };
-        let mut new_child = child.clone();
-        new_child.sub = Some(new_uuid);
-        (new_parent, new_child)
-    }
-
     pub fn set_done(&self, done: bool) -> TodoItem {
         TodoItem {
             done,

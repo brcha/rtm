@@ -82,6 +82,35 @@ impl TodoLibrary {
         tree.into_iter().collect()
     }
 
+    /// Appends `item` as a sub-item of the item at `parent` and returns the parent's uuid. A
+    /// parent without one receives `uuid`, or a random one for `None`; otherwise `uuid` is
+    /// ignored. To redo the call on the file read again, pass the uuid the first call returned.
+    /// `item` must carry no `uuid:` or `sub:`, and the file no repeated uuid.
+    pub fn add_sub_item(
+        &mut self,
+        parent: usize,
+        mut item: TodoItem,
+        uuid: Option<Uuid>,
+    ) -> Result<Uuid, AddSubItemError> {
+        let Some(above) = self.items.get(parent) else {
+            return Err(AddSubItemError::OutOfBounds);
+        };
+        if above.done {
+            return Err(AddSubItemError::DoneParent);
+        }
+        let parent_uuid = match (above.uuid, uuid) {
+            (Some(own), _) => own,
+            (None, Some(passed)) if self.items.iter().any(|i| i.uuid == Some(passed)) => {
+                return Err(AddSubItemError::UuidInUse);
+            }
+            (None, passed) => passed.unwrap_or_else(Uuid::new_v4),
+        };
+        self.items[parent].uuid = Some(parent_uuid);
+        item.sub = Some(parent_uuid);
+        self.add_item(item);
+        Ok(parent_uuid)
+    }
+
     /// Removes the item at `index` and, recursively, every item whose `sub` is the uuid of a
     /// removed item. Returns the removed items in file order, or `None` if `index` is out of
     /// bounds.
@@ -364,6 +393,17 @@ impl TodoLibrary {
     }
 }
 
+/// Why `TodoLibrary::add_sub_item` refused a call.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum AddSubItemError {
+    #[error("the parent item does not exist")]
+    OutOfBounds,
+    #[error("a done item cannot get a sub-item")]
+    DoneParent,
+    #[error("another item already has that uuid")]
+    UuidInUse,
+}
+
 /// A todo file that is a symbolic link, refused because files kept next to the todo file (the
 /// archive) would land next to the link rather than the file.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -499,6 +539,14 @@ where
     }
     tags.into_values().collect()
 }
+
+#[cfg(test)]
+#[path = "tests/todo_library_support_tests.rs"]
+mod support_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_sub_items_tests.rs"]
+mod sub_items_tests;
 
 #[cfg(test)]
 #[path = "tests/todo_library_file_tests.rs"]
