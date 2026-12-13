@@ -2272,3 +2272,50 @@ fn repeated_uuids_are_shown_and_fixed_with_the_button() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Sub-items under their parents' tags.
+
+#[test]
+fn a_sub_item_is_counted_and_listed_under_its_parents_tags() {
+    let dir = temp_dir("ui-filter-sub-items");
+    let contents = "Plan the trip +travel @home uuid:00000000-0000-0000-0000-00000000000a\n\
+                    Book the hotel uuid:00000000-0000-0000-0000-00000000000b \
+                    sub:00000000-0000-0000-0000-00000000000a\n\
+                    Ask about breakfast @phone sub:00000000-0000-0000-0000-00000000000b\n\
+                    Water the plants @phone\n";
+    let mut harness = harness(&dir, contents, |_| {});
+    assert_eq!(tag_rows(&harness), ["+travel 3", "@home 3", "@phone 2"]);
+
+    harness.get_by_label("+travel").click();
+    harness.run();
+    assert_eq!(
+        rows(&harness),
+        ["Plan the trip", "Book the hotel", "Ask about breakfast"]
+    );
+    harness.get_by_label("+travel").click();
+    harness.run();
+    assert_eq!(rows(&harness).len(), 4);
+
+    // Two tags from different levels.
+    harness.get_by_label("+travel").click();
+    harness.run();
+    harness.get_by_label("@phone").click();
+    harness.run();
+    assert_eq!(rows(&harness), ["Ask about breakfast"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_hidden_done_parent_still_passes_its_tags_to_the_sub_item() {
+    let dir = temp_dir("ui-filter-done-parent");
+    let contents = "x 2026-01-01 Plan the trip +travel uuid:00000000-0000-0000-0000-00000000000a\n\
+                    Book the hotel sub:00000000-0000-0000-0000-00000000000a\n\
+                    Water the plants\n";
+    let mut harness = harness(&dir, contents, |_| {});
+    assert_eq!(tag_rows(&harness), ["+travel 1"]);
+
+    harness.get_by_label("+travel").click();
+    harness.run();
+    assert_eq!(rows(&harness), ["Book the hotel"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -274,6 +274,13 @@ it to add it to the filter or remove it, and click the rest of the item to edit 
 item's text (`http://`, `https://` or `mailto:`) is underlined; click it to open it in your
 browser or mail program.
 
+An item linked under another one (a sub-item: its `sub:` tag holds its parent's `uuid:`) counts
+as carrying the projects and contexts of its parents, at every level. Filtering by `+work` also
+lists the sub-items of a `+work` item, and the counts include them. The lines in the file stay as
+written, and each row shows only its own tags. Date filters and the desktop app's view settings
+look at each item on its own. Other todo.txt programs do not know this rule and show fewer items
+for the same filter.
+
 ## Archiving done items
 
 Archiving moves the done items out of the todo.txt into `done.txt` next to it (a file with another

@@ -2118,7 +2118,10 @@ impl App {
                 let today = chrono::Local::now().date_naive();
                 let mut visible = list::visible(&library.items, &self.config, today);
                 // The sidebar's selection, after the view settings.
-                visible.retain(|&i| library.items[i].matches(&file.projects, &file.contexts));
+                if !file.projects.is_empty() || !file.contexts.is_empty() {
+                    let tagged = library.filter_items(&file.projects, &file.contexts);
+                    visible.retain(|i| tagged.binary_search(i).is_ok());
+                }
                 if visible.is_empty() {
                     // Also when every item is filtered out.
                     empty_state(ui, p, "No items found.");

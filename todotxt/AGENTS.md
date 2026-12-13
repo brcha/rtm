@@ -13,6 +13,7 @@ The core library: parsing, printing and changing todo.txt files. No UI, no binar
 - `check_dates`, `check_links` and `check_one_line` are for entered text: every frontend calls them, the library never does, so existing lines load and save unchanged.
 - A `uuid:` is unique in a file and given to an item only when another item is first linked under it; `repeated_uuids` finds a file that breaks this, and only `remove_repeated_uuids` takes a `uuid:` off an item in a file.
 - An item's parent is the first item in file order whose `uuid` equals its `sub`; with a missing parent or on a link cycle it is top-level (`parents`), and every walk over the links terminates on a cycle.
+- A sub-item carries its parents' projects and contexts only in `filter_items`, `projects` and `contexts`, never in a line; `TodoItem::matches` judges one item alone, so frontends filter by tag through `filter_items`.
 - A completion makes every new uuid from its seed and the copied item's own uuid (`complete_item_seeded`), never a random one per item, so a redo with the same seed writes the same file.
 - The lock directory (`write_lock::lock_dir()`) is never next to the todo file and never depends on the environment, as MCP clients start servers without `XDG_RUNTIME_DIR` or `TMPDIR`.
 - Spec tests (`tests/spec_*_tests.rs`) name the rule they check; one failing on a known deviation is `#[ignore = "RTM-NN: …"]` with the fixing issue, whose fix removes it.

@@ -187,3 +187,62 @@ fn list_rejects_unknown_filters() {
     assert!(stderr.contains("only one date filter"), "{stderr}");
     cleanup(&file);
 }
+
+/// A parent with a project and a context, a sub-item without tags, a sub-item with its own context
+/// below that one, and an unrelated item.
+const TREE: &str = "\
+Plan the trip +travel @home uuid:00000000-0000-0000-0000-00000000000a
+Book the hotel uuid:00000000-0000-0000-0000-00000000000b sub:00000000-0000-0000-0000-00000000000a
+Ask about breakfast @phone sub:00000000-0000-0000-0000-00000000000b
+Water the plants @phone
+";
+
+#[test]
+fn list_includes_the_sub_items_of_a_tagged_item() {
+    let file = todo_file("list-tree", TREE);
+    let lines: Vec<&str> = TREE.lines().collect();
+    assert_eq!(
+        rows(&rtmcli(&file, &["list", "+travel"])),
+        [
+            format!("1. {}", lines[0]),
+            format!("2. {}", lines[1]),
+            format!("3. {}", lines[2])
+        ]
+    );
+    // Two tags from different levels.
+    assert_eq!(
+        rows(&rtmcli(&file, &["list", "+travel", "@phone"])),
+        [format!("1. {}", lines[2])]
+    );
+    cleanup(&file);
+}
+
+#[test]
+fn tag_counts_include_sub_items() {
+    let file = todo_file("tree-counts", TREE);
+    assert_eq!(rows(&rtmcli(&file, &["projects"])), ["+travel (3)"]);
+    assert_eq!(
+        rows(&rtmcli(&file, &["contexts"])),
+        ["@home (3)", "@phone (2)"]
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), TREE);
+    cleanup(&file);
+}
+
+#[test]
+fn list_date_filter_judges_each_item_alone() {
+    let today = day(0);
+    let content = format!(
+        "Pay the deposit +travel due:{today} uuid:00000000-0000-0000-0000-00000000000a\n\
+         Pack sub:00000000-0000-0000-0000-00000000000a\n\
+         Renovate +travel uuid:00000000-0000-0000-0000-00000000000b\n\
+         Order paint due:{today} sub:00000000-0000-0000-0000-00000000000b\n"
+    );
+    let file = todo_file("list-tree-due", &content);
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(
+        rows(&rtmcli(&file, &["list", "today", "+travel"])),
+        [format!("1. {}", lines[0]), format!("2. {}", lines[3])]
+    );
+    cleanup(&file);
+}

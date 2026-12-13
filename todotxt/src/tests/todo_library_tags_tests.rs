@@ -1,21 +1,10 @@
+use super::support_tests::{context, project};
 use super::*;
 
 fn library(lines: &[&str]) -> TodoLibrary {
     let mut lib = TodoLibrary::new("dummy.txt".to_string());
     lib.items = lines.iter().map(|line| line.parse().unwrap()).collect();
     lib
-}
-
-fn project(name: &str) -> TodoProject {
-    TodoProject {
-        name: name.to_string(),
-    }
-}
-
-fn context(name: &str) -> TodoContext {
-    TodoContext {
-        name: name.to_string(),
-    }
 }
 
 #[test]

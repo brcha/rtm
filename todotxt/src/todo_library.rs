@@ -433,41 +433,56 @@ impl TodoLibrary {
         Some(std::mem::replace(slot, item))
     }
 
-    /// Every project in the file with the number of open items that carry it. Names are compared
-    /// case-insensitively and spelled as first seen in file order; the list is sorted by the
-    /// lowercased name. A project found only on done items is listed with 0, and an item that
-    /// carries a project twice counts once.
+    /// Every project written on an item, with the number of open items that carry it: an item
+    /// carries its own tags and those of its parents, at every level. Names are compared
+    /// case-insensitively and spelled as first written in file order; the list is sorted by the
+    /// lowercased name. A project no open item carries is listed with 0, and each item counts
+    /// once.
     pub fn projects(&self) -> Vec<(TodoProject, usize)> {
-        tally(
-            self.items
-                .iter()
-                .map(|item| (item.done, item.projects.iter().map(|p| p.name.as_str()))),
-        )
+        tally(&self.items, &self.parents(), |item| {
+            item.projects.iter().map(|p| p.name.as_str())
+        })
         .into_iter()
         .map(|(name, count)| (TodoProject { name }, count))
         .collect()
     }
 
-    /// Every context in the file with the number of open items that carry it, with the same
-    /// rules as `projects`.
+    /// Every context written on an item with the number of open items that carry it, with the
+    /// same rules as `projects`.
     pub fn contexts(&self) -> Vec<(TodoContext, usize)> {
-        tally(
-            self.items
-                .iter()
-                .map(|item| (item.done, item.contexts.iter().map(|c| c.name.as_str()))),
-        )
+        tally(&self.items, &self.parents(), |item| {
+            item.contexts.iter().map(|c| c.name.as_str())
+        })
         .into_iter()
         .map(|(name, count)| (TodoContext { name }, count))
         .collect()
     }
 
     /// The file indices, in file order, of the items that carry every one of `projects` and
-    /// `contexts` (`TodoItem::matches`), done items included.
+    /// `contexts`, done items included. An item carries its own tags and those of its parents,
+    /// at every level, unlike in `TodoItem::matches`.
     pub fn filter_items(&self, projects: &[TodoProject], contexts: &[TodoContext]) -> Vec<usize> {
-        (0..self.items.len())
-            .filter(|&i| self.items[i].matches(projects, contexts))
-            .collect()
+        let all = 0..self.items.len();
+        if projects.is_empty() && contexts.is_empty() {
+            return all.collect();
+        }
+        let parents = self.parents();
+        all.filter(|&i| {
+            projects.iter().all(|wanted| {
+                let wanted = std::slice::from_ref(wanted);
+                chain(&parents, i).any(|j| self.items[j].matches(wanted, &[]))
+            }) && contexts.iter().all(|wanted| {
+                let wanted = std::slice::from_ref(wanted);
+                chain(&parents, i).any(|j| self.items[j].matches(&[], wanted))
+            })
+        })
+        .collect()
     }
+}
+
+/// The item at `index` and then its ancestors in `parents`, nearest first.
+fn chain(parents: &[Option<usize>], index: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(index), |&i| parents[i])
 }
 
 /// One row of `TodoLibrary::tree_order`: an index into `items` and its depth, 0 at the top.
@@ -601,24 +616,30 @@ fn derived_uuid(seed: Uuid, original: Uuid) -> Uuid {
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 
-/// The listing behind `projects` and `contexts`, from each item's `done` and tag names. Tags
-/// found only on done items are kept with 0, so done items stay reachable through the filter.
-fn tally<'a, N>(items: impl Iterator<Item = (bool, N)>) -> Vec<(String, usize)>
+/// The listing behind `projects` and `contexts`, from the tag names `names` reads off one item.
+/// Tags no open item carries are kept with 0, so done items stay reachable through the filter.
+fn tally<'a, N>(
+    items: &'a [TodoItem],
+    parents: &[Option<usize>],
+    names: impl Fn(&'a TodoItem) -> N,
+) -> Vec<(String, usize)>
 where
     N: Iterator<Item = &'a str>,
 {
     let mut tags: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for (done, names) in items {
-        // An item that carries a tag twice (`+a +A`) counts once.
-        let mut counted = HashSet::new();
-        for name in names {
-            let key = name.to_lowercase();
-            let entry = tags
-                .entry(key.clone())
-                .or_insert_with(|| (name.to_string(), 0));
-            if !done && counted.insert(key) {
-                entry.1 += 1;
-            }
+    // All entries before any count, so a sub-item never brings its parent's spelling forward.
+    for name in items.iter().flat_map(&names) {
+        tags.entry(name.to_lowercase())
+            .or_insert_with(|| (name.to_string(), 0));
+    }
+    for (index, _) in items.iter().enumerate().filter(|(_, item)| !item.done) {
+        // A set: a tag carried twice (`+a +A`, or by an item and its parent) counts once.
+        let carried: HashSet<String> = chain(parents, index)
+            .flat_map(|i| names(&items[i]))
+            .map(str::to_lowercase)
+            .collect();
+        for key in carried {
+            tags.entry(key).and_modify(|entry| entry.1 += 1);
         }
     }
     tags.into_values().collect()
@@ -651,6 +672,10 @@ mod items_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_tags_tests.rs"]
 mod tags_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_inherited_tags_tests.rs"]
+mod inherited_tags_tests;
 
 #[cfg(test)]
 #[path = "tests/todo_library_archive_tests.rs"]

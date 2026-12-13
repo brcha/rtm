@@ -11,3 +11,15 @@ pub(super) fn library(lines: &[impl AsRef<str>]) -> TodoLibrary {
 pub(super) fn lines(lib: &TodoLibrary) -> Vec<String> {
     lib.items.iter().map(ToString::to_string).collect()
 }
+
+pub(super) fn project(name: &str) -> TodoProject {
+    TodoProject {
+        name: name.to_string(),
+    }
+}
+
+pub(super) fn context(name: &str) -> TodoContext {
+    TodoContext {
+        name: name.to_string(),
+    }
+}
