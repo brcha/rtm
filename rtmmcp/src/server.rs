@@ -125,9 +125,11 @@ struct ListArgs {
     status: Option<StatusArg>,
     /// By due or threshold date; any when left out.
     due: Option<DueArg>,
-    /// Only items carrying every one of these projects (with or without the +).
+    /// Only items carrying every one of these projects (with or without the +); a sub-item also
+    /// carries those of the items above it.
     projects: Option<Vec<String>>,
-    /// Only items carrying every one of these contexts (with or without the @).
+    /// Only items carrying every one of these contexts (with or without the @); a sub-item also
+    /// carries those of the items above it.
     contexts: Option<Vec<String>>,
     /// Only items whose line contains this text, ignoring case.
     text: Option<String>,
@@ -236,7 +238,9 @@ impl Server {
     #[tool(
         description = "Lists the items of a todo.txt file, one per line: the item's number and \
             its todo.txt line. Open items by default; filter by status, due or threshold date, \
-            projects, contexts and text.",
+            projects, contexts and text. A sub-item (a line whose sub: tag is another line's \
+            uuid:) also matches the projects and contexts of the items above it, which its own \
+            line does not show.",
         annotations(read_only_hint = true)
     )]
     async fn list_items(
@@ -266,7 +270,8 @@ impl Server {
 
     #[tool(
         description = "Lists every +project and @context in a todo.txt file, with how many open \
-            items carry each.",
+            items carry each; a sub-item also counts under the projects and contexts of the \
+            items above it.",
         annotations(read_only_hint = true)
     )]
     async fn list_projects_and_contexts(

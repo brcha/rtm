@@ -513,13 +513,10 @@ fn main() {
             let today = Local::now().date_naive();
             let filter = filter.unwrap_or_default();
             let filtered_items: Vec<_> = lib
-                .list_items()
-                .iter()
-                .filter(|item| {
-                    item.done == completed
-                        && filter.matches(item, today)
-                        && item.matches(&projects, &contexts)
-                })
+                .filter_items(&projects, &contexts)
+                .into_iter()
+                .map(|i| &lib.items[i])
+                .filter(|item| item.done == completed && filter.matches(item, today))
                 .collect();
 
             println!("Items in '{}':", file_name);

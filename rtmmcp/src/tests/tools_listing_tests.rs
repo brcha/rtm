@@ -159,3 +159,36 @@ fn test_a_symlinked_file_is_refused() {
     );
     remove(source);
 }
+
+#[test]
+fn test_a_sub_item_is_listed_and_counted_under_its_parents_tags() {
+    let trip = "2026-01-01 Plan trip +travel uuid:00000000-0000-0000-0000-00000000000a";
+    let milk = "2026-01-01 Buy milk @shop";
+    let hotel = "2026-01-01 Book hotel uuid:00000000-0000-0000-0000-00000000000b \
+                 sub:00000000-0000-0000-0000-00000000000a";
+    let breakfast = "2026-01-01 Ask about breakfast @phone \
+                     sub:00000000-0000-0000-0000-00000000000b";
+    let source = source_with(&format!("{trip}\n{milk}\n{hotel}\n{breakfast}\n"));
+    let travel = Filter {
+        projects: vec!["travel".to_owned()],
+        ..Filter::default()
+    };
+    assert_eq!(
+        list_items(&source, &travel).unwrap(),
+        format!("1 {trip}\n3 {hotel}\n4 {breakfast}")
+    );
+    // A project and a context from different levels.
+    let both = Filter {
+        contexts: vec!["phone".to_owned()],
+        ..travel
+    };
+    assert_eq!(
+        list_items(&source, &both).unwrap(),
+        format!("4 {breakfast}")
+    );
+    assert_eq!(
+        list_projects_and_contexts(&source).unwrap(),
+        "+travel (3 open)\n@phone (1 open)\n@shop (1 open)"
+    );
+    remove(source);
+}
