@@ -521,6 +521,14 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
+            let item: TodoItem = description.parse().unwrap_or_else(|e| {
+                eprintln!("Error parsing todo: {:?}", e);
+                std::process::exit(1);
+            });
+            if let Err(e) = item.check_links(None) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
             if let Some(repo) = repo {
                 repo.sync();
             }
@@ -530,10 +538,6 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            let item: TodoItem = description.parse().unwrap_or_else(|e| {
-                eprintln!("Error parsing todo: {:?}", e);
-                std::process::exit(1);
-            });
             if let Err(e) = item.check_dates() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -652,7 +656,7 @@ fn main() {
                     file_name
                 );
                 let message = match targets.as_slice() {
-                    [one] => format!("rtm: complete {one}"),
+                    [one] => format!("rtm: complete {}", one.without_links()),
                     many => format!("rtm: complete {} items", many.len()),
                 };
                 if let Some(repo) = repo {
@@ -748,7 +752,7 @@ fn main() {
             println!("Deleted {} item(s) from '{}'", removed.len() + 1, file_name);
             let repo = if asked { rechecked.as_ref() } else { repo };
             if let Some(repo) = repo {
-                repo.commit_and_sync(&format!("rtm: delete {target}"));
+                repo.commit_and_sync(&format!("rtm: delete {}", target.without_links()));
             }
         }
         Commands::Archive { older_than } => {

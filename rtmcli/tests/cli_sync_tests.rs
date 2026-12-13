@@ -386,3 +386,23 @@ fn an_ignored_archive_is_left_out_with_a_note() {
         "x 2026-01-02 Pay rent\n"
     );
 }
+
+/// A parent and its sub-item, so both link tags are in the file.
+const LINKED: &str = "Alpha uuid:00000000-0000-0000-0000-00000000000a\n\
+    Bravo uuid:00000000-0000-0000-0000-00000000000b sub:00000000-0000-0000-0000-00000000000a\n";
+
+#[test]
+fn the_complete_subject_leaves_link_tags_out() {
+    let dir = remote_and_clones("linked complete", LINKED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["complete", "2"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: complete Bravo");
+}
+
+#[test]
+fn the_delete_subject_leaves_link_tags_out() {
+    let dir = remote_and_clones("linked delete", LINKED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["delete", "2", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: delete Bravo");
+}
