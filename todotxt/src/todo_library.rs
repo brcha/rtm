@@ -82,6 +82,83 @@ impl TodoLibrary {
         tree.into_iter().collect()
     }
 
+    /// For every item, the index of its parent: the first item whose `uuid` is its `sub`.
+    /// `None` without one, and for every item on a link cycle, so a walk up always ends.
+    pub(crate) fn parents(&self) -> Vec<Option<usize>> {
+        let mut first: HashMap<Uuid, usize> = HashMap::new();
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(uuid) = item.uuid {
+                first.entry(uuid).or_insert(i);
+            }
+        }
+        let mut parents: Vec<Option<usize>> = self
+            .items
+            .iter()
+            .map(|item| item.sub.and_then(|sub| first.get(&sub).copied()))
+            .collect();
+        // The item each walk up started from, so every item is followed once.
+        let mut walk = vec![None; parents.len()];
+        for start in 0..parents.len() {
+            let mut next = Some(start);
+            while let Some(i) = next
+                && walk[i].is_none()
+            {
+                walk[i] = Some(start);
+                next = parents[i];
+            }
+            // Arriving at an item of this same walk closes a cycle: unlink its members.
+            if next.is_some_and(|i| walk[i] == Some(start)) {
+                while let Some(i) = next {
+                    next = parents[i].take();
+                }
+            }
+        }
+        parents
+    }
+
+    /// The items at `indices` as a tree: each follows its nearest ancestor among them, one level
+    /// deeper, or is at depth 0 without one. Top-level items, and the sub-items of one parent,
+    /// keep the order of `indices`, which must hold each index once, all in bounds.
+    pub fn tree_order(&self, indices: &[usize]) -> Vec<TreeRow> {
+        let parents = self.parents();
+        let mut listed = vec![false; self.items.len()];
+        for &index in indices {
+            listed[index] = true;
+        }
+        let mut top = Vec::new();
+        let mut below = vec![Vec::new(); self.items.len()];
+        for &index in indices {
+            let mut above = parents[index];
+            while let Some(i) = above
+                && !listed[i]
+            {
+                above = parents[i];
+            }
+            match above {
+                Some(i) => below[i].push(index),
+                None => top.push(index),
+            }
+        }
+        // A stack, as a hand-edited file can nest deeper than recursion would allow.
+        let mut pending: Vec<TreeRow> = top
+            .into_iter()
+            .rev()
+            .map(|index| TreeRow { index, depth: 0 })
+            .collect();
+        let mut rows = Vec::with_capacity(indices.len());
+        while let Some(row) = pending.pop() {
+            rows.push(row);
+            let depth = row.depth + 1;
+            pending.extend(
+                below[row.index]
+                    .iter()
+                    .rev()
+                    .map(|&index| TreeRow { index, depth }),
+            );
+        }
+        rows
+    }
+
     /// Appends `item` as a sub-item of the item at `parent` and returns the parent's uuid. A
     /// parent without one receives `uuid`, or a random one for `None`; otherwise `uuid` is
     /// ignored. To redo the call on the file read again, pass the uuid the first call returned.
@@ -393,6 +470,13 @@ impl TodoLibrary {
     }
 }
 
+/// One row of `TodoLibrary::tree_order`: an index into `items` and its depth, 0 at the top.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TreeRow {
+    pub index: usize,
+    pub depth: usize,
+}
+
 /// Why `TodoLibrary::add_sub_item` refused a call.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum AddSubItemError {
@@ -547,6 +631,10 @@ mod support_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_sub_items_tests.rs"]
 mod sub_items_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_tree_tests.rs"]
+mod tree_tests;
 
 #[cfg(test)]
 #[path = "tests/todo_library_file_tests.rs"]
