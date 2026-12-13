@@ -93,6 +93,31 @@ fn adding_saves_the_trimmed_item_with_a_creation_date() {
 }
 
 #[test]
+fn adding_a_line_with_a_typed_link_tag_is_refused() {
+    let dir = temp_dir("add link tag");
+    let mut app = app_with(&dir, "First\n");
+
+    for tag in [
+        "uuid:00000000-0000-0000-0000-000000000001",
+        "sub:00000000-0000-0000-0000-000000000001",
+    ] {
+        app.new_item = format!("Second {tag}");
+        app.add_item();
+
+        assert_eq!(
+            app.error.as_deref(),
+            Some(
+                "Could not add the item: \
+                 uuid: and sub: tags are set by linking items and cannot be typed"
+            )
+        );
+        assert_eq!(app.new_item, format!("Second {tag}"));
+        assert_eq!(file_lines(&dir), ["First"]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn blank_input_adds_nothing() {
     let dir = temp_dir("blank");
     let mut app = app_with(&dir, "First\n");

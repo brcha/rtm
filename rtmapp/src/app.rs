@@ -1800,13 +1800,19 @@ impl App {
             return;
         }
         match text.parse::<TodoItem>() {
-            Ok(item) => match item.check_dates() {
-                Ok(()) => {
-                    self.apply(Change::Add(item));
-                    self.new_item.clear();
+            Ok(item) => {
+                let checked = item
+                    .check_links(None)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| item.check_dates().map_err(|e| e.to_string()));
+                match checked {
+                    Ok(()) => {
+                        self.apply(Change::Add(item));
+                        self.new_item.clear();
+                    }
+                    Err(e) => self.error = Some(format!("Could not add the item: {e}")),
                 }
-                Err(e) => self.error = Some(format!("Could not add the item: {e}")),
-            },
+            }
             Err(e) => self.error = Some(format!("Could not parse the item: {e}")),
         }
     }
