@@ -132,10 +132,11 @@ pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Resul
             return Err(format!("Item {} is already completed.", i + 1));
         }
         let message = format!("rtm: complete {}", lib.items[i].without_links());
+        // The next occurrence is appended first; copies of the sub-items follow it.
+        let next = lib.items.len();
         let recurring = lib.complete_item(i) == Some(true);
         let mut result = format!("Completed {}", numbered(i, &lib.items[i]));
         if recurring {
-            let next = lib.items.len() - 1;
             result.push_str(&format!("\nNext: {}", numbered(next, &lib.items[next])));
         }
         Ok((Some(message), result))

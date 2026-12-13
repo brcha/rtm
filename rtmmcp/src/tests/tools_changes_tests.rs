@@ -90,6 +90,31 @@ fn test_completing_a_recurring_item_reports_the_next_one() {
 }
 
 #[test]
+fn test_completing_a_recurring_item_with_sub_items_does_not_report_a_copy_as_the_next_one() {
+    let parent = "00000000-0000-0000-0000-000000000001";
+    let original = [
+        format!("2026-01-01 Clean the house rec:1w uuid:{parent}"),
+        format!("2026-01-01 Vacuum sub:{parent}"),
+        format!("2026-01-01 Dust sub:{parent}"),
+    ];
+    let source = source_with(&format!("{}\n", original.join("\n")));
+    let today = Local::now().date_naive();
+    let result = complete_item(&source, 1, &original[0]).unwrap();
+    let saved = lines(&source);
+    let [completed, vacuum, dust, next, vacuum_copy, dust_copy] = saved.as_slice() else {
+        panic!("three added lines: {saved:?}");
+    };
+    assert_eq!(result, format!("Completed 1 {completed}\nNext: 4 {next}"));
+    assert_eq!(completed, &format!("x {today} {}", original[0]));
+    assert_eq!([vacuum, dust], [&original[1], &original[2]]);
+    let uuid = next.parse::<TodoItem>().unwrap().uuid.unwrap();
+    assert_ne!(uuid.to_string(), parent);
+    assert_eq!(vacuum_copy, &format!("{today} Vacuum sub:{uuid}"));
+    assert_eq!(dust_copy, &format!("{today} Dust sub:{uuid}"));
+    remove(source);
+}
+
+#[test]
 fn test_a_moved_item_is_found_by_its_line() {
     // The file changed since the client listed it: "Pay rent" was 2, now 3.
     let source = source_with("Buy milk\nCall mom\nPay rent\n");
