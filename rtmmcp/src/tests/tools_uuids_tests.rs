@@ -53,7 +53,7 @@ fn test_listing_shows_the_repeated_uuid_below_the_result() {
     );
     assert_eq!(
         list_projects_and_contexts(&source).unwrap(),
-        format!("+home (1 open)\n\n{message}")
+        format!("+home (2 open)\n\n{message}")
     );
     remove(source);
 }

@@ -697,6 +697,8 @@ impl TodoItem {
 
     /// Whether the item carries every one of `projects` and every one of `contexts`, names
     /// compared case-insensitively (`+Work` matches `+work`). Empty lists match every item.
+    /// It judges the item alone, without its parents: filter a list with
+    /// `TodoLibrary::filter_items`.
     pub fn matches(&self, projects: &[TodoProject], contexts: &[TodoContext]) -> bool {
         projects.iter().all(|wanted| {
             self.projects
