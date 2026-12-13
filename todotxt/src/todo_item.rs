@@ -122,6 +122,11 @@ pub enum TodoItemDateError {
 #[error("give exactly one todo.txt line, without line breaks")]
 pub struct TodoItemLineError;
 
+/// Entered text that sets a `uuid:` or `sub:` tag.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("uuid: and sub: tags are set by linking items and cannot be typed")]
+pub struct TodoItemLinkError;
+
 impl FromStr for TodoItem {
     type Err = TodoItemParseError;
 
@@ -729,6 +734,27 @@ impl TodoItem {
                 Err(TodoItemDateError::ThresholdAfterDue { threshold, due })
             }
             _ => Ok(()),
+        }
+    }
+
+    /// Refuses a `uuid:` or `sub:` that differs from `current`'s, so any without a `current`.
+    /// For entered text: the library never calls it.
+    pub fn check_links(&self, current: Option<&TodoItem>) -> Result<(), TodoItemLinkError> {
+        let kept = |own: Option<Uuid>, old: Option<Uuid>| own.is_none() || own == old;
+        if kept(self.uuid, current.and_then(|item| item.uuid))
+            && kept(self.sub, current.and_then(|item| item.sub))
+        {
+            Ok(())
+        } else {
+            Err(TodoItemLinkError)
+        }
+    }
+
+    pub fn without_links(&self) -> TodoItem {
+        TodoItem {
+            uuid: None,
+            sub: None,
+            ..self.clone()
         }
     }
 
