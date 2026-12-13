@@ -410,6 +410,9 @@ impl App {
             return;
         };
         file.archived_at = Some(now);
+        if !file.repeated_uuids().is_empty() {
+            return;
+        }
         let Some(library) = &file.library else {
             return;
         };
@@ -516,11 +519,15 @@ impl App {
         self.repos.iter().any(|repo| repo.worker.busy())
     }
 
-    /// Applies `change` to the list at once and writes it when the worker is idle.
+    /// Applies `change` to the list at once and writes it when the worker is idle. A file whose
+    /// items share a uuid takes only the fix.
     fn apply(&mut self, change: Change) {
         let Some(file) = self.file_mut() else {
             return;
         };
+        if !matches!(change, Change::RemoveRepeatedUuids) && !file.repeated_uuids().is_empty() {
+            return;
+        }
         let Some(library) = &mut file.library else {
             return;
         };
@@ -669,6 +676,13 @@ impl App {
             form.confirm_move = None;
             return;
         };
+        if target_file.is_some_and(|file| !file.repeated_uuids().is_empty()) {
+            form.error = Some(format!(
+                "{target_name} has items that share a uuid; fix them there first."
+            ));
+            form.confirm_move = None;
+            return;
+        }
         let Some(original) = library.items.get(form.index).cloned() else {
             self.close_editor();
             return;
@@ -999,6 +1013,7 @@ impl App {
             .files
             .iter()
             .filter(|file| file.library.is_some() && active.is_none_or(|path| !file.is(path)))
+            .filter(|file| file.repeated_uuids().is_empty())
             .map(|file| MoveTarget {
                 path: file.path.clone(),
                 name: file.name.clone(),
@@ -1007,6 +1022,9 @@ impl App {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
+        if !file.repeated_uuids().is_empty() {
+            return;
+        }
         let Some(item) = file.library.as_ref().and_then(|l| l.items.get(index)) else {
             return;
         };
@@ -1018,17 +1036,24 @@ impl App {
         file.stale = false;
     }
 
-    /// Refuses Save or Delete when a pull changed the dialog's item; true when refused.
+    /// Refuses Save, Delete or Move when a pull changed the dialog's item or left items of its
+    /// file sharing a uuid; true when refused.
     fn refuse_stale(&mut self) -> bool {
-        let stale = self.file().is_some_and(|file| file.stale);
-        if stale && let Some(form) = &mut self.editing {
-            form.error = Some(
-                "A sync changed this item, or the sub-items that go with it; close the dialog and \
-                 open the item again."
-                    .to_owned(),
-            );
+        let Some(file) = self.file() else {
+            return false;
+        };
+        let reason = if !file.repeated_uuids().is_empty() {
+            "Items in this file share a uuid; close the dialog and fix them first."
+        } else if file.stale {
+            "A sync changed this item, or the sub-items that go with it; close the dialog and \
+             open the item again."
+        } else {
+            return false;
+        };
+        if let Some(form) = &mut self.editing {
+            form.error = Some(reason.to_owned());
         }
-        stale
+        true
     }
 
     /// The Git-or-Pijul question, while it is open. The answer is saved in the config.
@@ -1808,6 +1833,13 @@ impl App {
             self.error = Some("Please load a file first".to_owned());
             return;
         }
+        // `apply` would drop the item and the input below would be cleared.
+        if self
+            .file()
+            .is_some_and(|file| !file.repeated_uuids().is_empty())
+        {
+            return;
+        }
         match text.parse::<TodoItem>() {
             Ok(item) => {
                 let checked = item
@@ -1826,13 +1858,14 @@ impl App {
         }
     }
 
-    /// Greyed out while no loaded file is shown, since there is nothing to add to.
-    fn add_row(&mut self, ui: &mut Ui, p: &Palette) {
+    /// Greyed out while `blocked`, and while no loaded file is shown, since there is nothing to
+    /// add to.
+    fn add_row(&mut self, ui: &mut Ui, p: &Palette, blocked: bool) {
         let mut submit = false;
         let loaded = self.library().is_some();
         // Top-aligned: a centred cross axis would centre the row in all the space below it.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            if !loaded {
+            if !loaded || blocked {
                 ui.disable();
             }
             // Lines the button up with the input.
@@ -2051,8 +2084,18 @@ impl App {
             ui.label(RichText::new(error).color(p.due));
             ui.add_space(8.0);
         }
-        self.add_row(ui, p);
-        Frame::new()
+        let repeated = self.repeated_uuid_lines();
+        let mut fix = false;
+        if !repeated.is_empty() {
+            for line in &repeated {
+                ui.label(RichText::new(line).color(p.due));
+                ui.add_space(8.0);
+            }
+            fix = theme::primary_button(ui, "Fix uuids").clicked();
+            ui.add_space(8.0);
+        }
+        self.add_row(ui, p, !repeated.is_empty());
+        let row = Frame::new()
             .fill(p.panel)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(6.0)
@@ -2091,7 +2134,32 @@ impl App {
                     .map(Clicked::Row)
                 }
             })
-            .inner
+            .inner;
+        fix.then_some(Clicked::FixUuids).or(row)
+    }
+
+    /// The error line for each group of items sharing a uuid in the shown file.
+    fn repeated_uuid_lines(&self) -> Vec<String> {
+        let Some(library) = self.library() else {
+            return Vec::new();
+        };
+        library
+            .repeated_uuids()
+            .into_iter()
+            .map(|group| {
+                let names: Vec<_> = group
+                    .iter()
+                    .map(|&i| library.items[i].description.as_str())
+                    .collect();
+                format!(
+                    "These items share a uuid, so their sub-items cannot be told apart: {}. \
+                     Nothing in this file can be changed until that is fixed: Fix uuids keeps \
+                     the uuid and the sub-items on the first of them and removes it from the \
+                     others.",
+                    names.join("; ")
+                )
+            })
+            .collect()
     }
 }
 
@@ -2248,8 +2316,18 @@ impl OpenFile {
         ));
     }
 
+    /// The groups of items sharing a uuid; a file with any takes no change but the fix.
+    fn repeated_uuids(&self) -> Vec<Vec<usize>> {
+        self.library
+            .as_ref()
+            .map_or_else(Vec::new, TodoLibrary::repeated_uuids)
+    }
+
     /// Queues an archive of the items completed before `cutoff`, written with the next flush.
     fn queue_archive(&mut self, cutoff: NaiveDate) {
+        if !self.repeated_uuids().is_empty() {
+            return;
+        }
         self.pending.push(Change::Archive {
             cutoff,
             archived: Vec::new(),
@@ -2488,7 +2566,9 @@ impl eframe::App for App {
             (!remotes.is_empty()).then(|| !remotes.iter().all(|worker| worker.syncing()));
         // New File and Load File: disabled while a file dialog is open.
         let files_enabled = self.dialog.is_none();
-        let archive_enabled = self.library().is_some();
+        let archive_enabled = self
+            .file()
+            .is_some_and(|file| file.library.is_some() && file.repeated_uuids().is_empty());
         let clicked = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
@@ -2554,6 +2634,7 @@ impl eframe::App for App {
                     toggle_tag(&mut file.contexts, &tag, |t| &t.name);
                 }
             }
+            Some(Clicked::FixUuids) => self.apply(Change::RemoveRepeatedUuids),
             None => {}
         }
         if held {
@@ -2649,6 +2730,8 @@ enum Change {
         cutoff: NaiveDate,
         archived: Vec<TodoItem>,
     },
+    /// Takes the uuid off every item that repeats an earlier item's.
+    RemoveRepeatedUuids,
 }
 
 impl Change {
@@ -2715,6 +2798,10 @@ impl Change {
                 }
                 library.remove_item(index);
             }
+            // Also when a pull brought the fix: the save then changes nothing and commits nothing.
+            Change::RemoveRepeatedUuids => {
+                library.remove_repeated_uuids();
+            }
         }
         true
     }
@@ -2755,6 +2842,7 @@ impl Change {
                 [item] => format!("rtm: archive {}", item.description),
                 items => format!("rtm: archive {} items", items.len()),
             },
+            Change::RemoveRepeatedUuids => "rtm: remove repeated uuids".to_owned(),
         }
     }
 }
@@ -3160,6 +3248,7 @@ enum Clicked {
     Tab(TabAction),
     Row(RowAction),
     Menu(MenuAction),
+    FixUuids,
 }
 
 /// The tab of `file`, painted: its name (red while it has a file line), the full path on hover,
@@ -3408,3 +3497,7 @@ mod lock_tests;
 #[cfg(test)]
 #[path = "tests/app_archive_tests.rs"]
 mod archive_tests;
+
+#[cfg(test)]
+#[path = "tests/app_uuids_tests.rs"]
+mod uuids_tests;

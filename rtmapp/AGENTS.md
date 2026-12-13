@@ -17,6 +17,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The UI thread never blocks (the one exception: at start, before the first frame, `system_theme::watch` waits at most 200 ms for the portal's first answer): git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
 - `flush` takes the write lock, then checks for outside changes, then saves, never in another order.
 - Rows report the item's index in the file, never its place in the filtered list.
+- A file with repeated uuids takes no change but `Change::RemoveRepeatedUuids`: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it, and a new way for a change to enter a file must too.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
 - `main` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
 - Release builds use the Windows subsystem, so no console and no log; use a debug build to see `rfd`'s errors.

@@ -148,6 +148,66 @@ fn a_pending_change_is_redone_on_what_the_pull_brought() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+const REPEATED: &str = "Plan uuid:11111111-1111-4111-8111-111111111111\n\
+                        Copy uuid:11111111-1111-4111-8111-111111111111\n";
+
+const FIXED: &str = "Plan uuid:11111111-1111-4111-8111-111111111111\nCopy\n";
+
+#[test]
+fn the_fix_of_repeated_uuids_is_committed() {
+    let dir = remote_and_clones("sync fix uuids", REPEATED);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+
+    app.apply(Change::RemoveRepeatedUuids);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&dir.join("a")),
+        FIXED.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(subjects(&dir.join("a"), 1), "rtm: remove repeated uuids");
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_fix_pending_while_a_pull_brings_it_commits_nothing() {
+    let dir = remote_and_clones("sync pulled fix", REPEATED);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, FIXED);
+    sync(&mut app);
+
+    app.apply(Change::RemoveRepeatedUuids);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&dir.join("a")),
+        FIXED.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(subjects(&dir.join("a"), 2), "from b\nstart");
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    assert!(!status(&app).unwrap_or_default().contains("Not committed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_automatic_archive_of_a_file_with_a_repeated_uuid_starts_no_check() {
+    let dir = remote_and_clones(
+        "sync blocked archive",
+        &format!("{REPEATED}x 2020-01-02 2020-01-01 Old\n"),
+    );
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    app.config.auto_archive = true;
+
+    app.archive_due(Instant::now());
+
+    assert!(!app.busy());
+    let file = app.file().unwrap();
+    assert!(file.archive_wait.is_none() && file.pending.is_empty());
+    assert!(!dir.join("a/done.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_pending_change_whose_item_the_pull_changed_is_dropped_with_a_note() {
     let dir = remote_and_clones("sync dropped", "Alpha\nBravo\n");
