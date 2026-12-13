@@ -100,13 +100,8 @@ pub enum Outcome {
 
 impl EditForm {
     pub fn new(index: usize, item: &TodoItem) -> Self {
-        let shown = TodoItem {
-            uuid: None,
-            sub: None,
-            ..item.clone()
-        };
         let synced = Snapshot {
-            line: shown.to_string(),
+            line: item.without_links().to_string(),
             ..Snapshot::of(item)
         };
         let s = synced.clone();
@@ -241,9 +236,7 @@ impl EditForm {
                 "Line: complete the item with its checkbox, not with a leading \"x\"".to_owned(),
             );
         }
-        if new.uuid.is_some() || new.sub.is_some() {
-            return Err("Line: uuid: and sub: tags link sub-items and cannot be typed".to_owned());
-        }
+        new.check_links(None).map_err(|e| format!("Line: {e}"))?;
         // The line holds every field that parses (`sync`); these are the ones that do not.
         date(&self.due, "Due date")?;
         date(&self.threshold, "Threshold")?;

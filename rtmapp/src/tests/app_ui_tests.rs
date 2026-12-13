@@ -2234,3 +2234,41 @@ fn closing_without_a_repository_is_not_held_back() {
     assert!(add_row_enabled(&harness));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn repeated_uuids_are_shown_and_fixed_with_the_button() {
+    let dir = temp_dir("ui-repeated-uuids");
+    let uuid = "uuid:11111111-1111-4111-8111-111111111111";
+    let todo = format!("Plan {uuid}\nCopy {uuid}\n");
+    let mut harness = harness(&dir, &todo, |_| {});
+
+    harness.get_by_label_contains("cannot be told apart: Plan; Copy.");
+    assert!(harness.get_by_label("Add").accesskit_node().is_disabled());
+    open_menu(&mut harness);
+    let archive = entry(&harness, "Archive Done Items");
+    assert!(archive.accesskit_node().is_disabled());
+    harness.key_press(Key::Escape);
+    harness.run();
+    click_row(&harness, "Plan", Side::Start);
+    harness.run();
+    assert!(harness.query_by_label("Edit Item").is_none());
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Plan")
+        .click();
+    harness.run();
+    assert_eq!(
+        file_lines(&dir),
+        [format!("Plan {uuid}"), format!("Copy {uuid}")]
+    );
+
+    harness.get_by_label("Fix uuids").click();
+    harness.run();
+
+    assert!(harness.query_by_label_contains("share a uuid").is_none());
+    assert!(!harness.get_by_label("Add").accesskit_node().is_disabled());
+    assert_eq!(
+        file_lines(&dir),
+        [format!("Plan {uuid}"), "Copy".to_owned()]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -88,6 +88,8 @@ enum Commands {
         #[arg(long, value_name = "DAYS", env = "RTM_ARCHIVE_DAYS")]
         older_than: Option<u32>,
     },
+    /// Remove the uuid: tag from every item that repeats an earlier item's uuid
+    FixUuids,
     /// Pull and push the repository holding the file
     Sync,
     /// Check whether a newer release of rtm exists (the only command that uses the network)
@@ -358,6 +360,41 @@ fn pull_and_reload(repo: Option<&Repo>, lib: &mut TodoLibrary, file_name: &str) 
         eprintln!("Error loading file '{}': {}", file_name, e);
         std::process::exit(1);
     }
+    refuse_repeated_uuids(lib, file_name);
+}
+
+/// What to say about items sharing a uuid, or `None` when every uuid is unique.
+fn repeated_uuids_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
+    let groups: Vec<String> = lib
+        .repeated_uuids()
+        .iter()
+        .map(|group| {
+            let lines: String = group
+                .iter()
+                .map(|&i| format!("  {}\n", lib.list_items()[i]))
+                .collect();
+            format!(
+                "items in '{file_name}' share a uuid, so their sub-items cannot be told apart:\n\
+                 {lines}Run 'rtmcli fix-uuids' on this file: the first of them keeps the uuid and \
+                 the sub-items, and\nthe others lose the tag."
+            )
+        })
+        .collect();
+    (!groups.is_empty()).then(|| groups.join("\n"))
+}
+
+/// Stops a write command on a file whose `sub:` links are ambiguous.
+fn refuse_repeated_uuids(lib: &TodoLibrary, file_name: &str) {
+    if let Some(message) = repeated_uuids_message(lib, file_name) {
+        eprintln!("Error: {message}\nNothing was changed.");
+        std::process::exit(1);
+    }
+}
+
+fn warn_repeated_uuids(lib: &TodoLibrary, file_name: &str) {
+    if let Some(message) = repeated_uuids_message(lib, file_name) {
+        eprintln!("Warning: {message}");
+    }
 }
 
 /// The index of `target` in `lib` after a pull or a question, or exits: the pull or another program
@@ -453,6 +490,7 @@ fn main() {
             | Commands::Complete { .. }
             | Commands::Delete { .. }
             | Commands::Archive { .. }
+            | Commands::FixUuids
             | Commands::Sync
     );
     let may_pull = !cli.no_sync && rtmsync::root(Path::new(&file_name)).is_some();
@@ -470,6 +508,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
+            warn_repeated_uuids(&lib, &file_name);
 
             let today = Local::now().date_naive();
             let filter = filter.unwrap_or_default();
@@ -500,6 +539,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
+            warn_repeated_uuids(&lib, &file_name);
             let (kind, tags): (&str, Vec<(String, usize)>) =
                 if matches!(cli.command, Commands::Projects) {
                     let tags = lib.projects().into_iter();
@@ -521,6 +561,14 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
+            let item: TodoItem = description.parse().unwrap_or_else(|e| {
+                eprintln!("Error parsing todo: {:?}", e);
+                std::process::exit(1);
+            });
+            if let Err(e) = item.check_links(None) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
             if let Some(repo) = repo {
                 repo.sync();
             }
@@ -530,10 +578,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            let item: TodoItem = description.parse().unwrap_or_else(|e| {
-                eprintln!("Error parsing todo: {:?}", e);
-                std::process::exit(1);
-            });
+            refuse_repeated_uuids(&lib, &file_name);
             if let Err(e) = item.check_dates() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -652,7 +697,7 @@ fn main() {
                     file_name
                 );
                 let message = match targets.as_slice() {
-                    [one] => format!("rtm: complete {one}"),
+                    [one] => format!("rtm: complete {}", one.without_links()),
                     many => format!("rtm: complete {} items", many.len()),
                 };
                 if let Some(repo) = repo {
@@ -730,6 +775,7 @@ fn main() {
                     eprintln!("Error loading file '{}': {}", file_name, e);
                     std::process::exit(1);
                 }
+                refuse_repeated_uuids(&lib, &file_name);
                 let index = find_again(&lib, &target, &[]);
                 let mut again = lib.remove_item(index).unwrap();
                 again.remove(again.iter().position(|item| *item == target).unwrap());
@@ -748,7 +794,7 @@ fn main() {
             println!("Deleted {} item(s) from '{}'", removed.len() + 1, file_name);
             let repo = if asked { rechecked.as_ref() } else { repo };
             if let Some(repo) = repo {
-                repo.commit_and_sync(&format!("rtm: delete {target}"));
+                repo.commit_and_sync(&format!("rtm: delete {}", target.without_links()));
             }
         }
         Commands::Archive { older_than } => {
@@ -761,6 +807,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
+            refuse_repeated_uuids(&lib, &file_name);
             let today = Local::now().date_naive();
             let cutoff = older_than.map(|days| {
                 today
@@ -802,6 +849,35 @@ fn main() {
                     many => format!("rtm: archive {} items", many.len()),
                 };
                 repo.commit_files_and_sync(&[Path::new(&file_name), &archive], &message);
+            }
+        }
+        Commands::FixUuids => {
+            if let Some(repo) = repo {
+                repo.sync();
+            }
+            if let Err(e) = lib.load() {
+                eprintln!("Error loading file '{}': {}", file_name, e);
+                std::process::exit(1);
+            }
+            let changed = lib.remove_repeated_uuids();
+            if changed.is_empty() {
+                println!("No repeated uuids in '{}'", file_name);
+                return;
+            }
+            if let Err(e) = lib.save() {
+                eprintln!("Error saving file: {}", e);
+                std::process::exit(1);
+            }
+            println!(
+                "Removed the uuid from {} item(s) in '{}':",
+                changed.len(),
+                file_name
+            );
+            for &i in &changed {
+                println!("  {}", lib.list_items()[i]);
+            }
+            if let Some(repo) = repo {
+                repo.commit_and_sync("rtm: remove repeated uuids");
             }
         }
         Commands::Sync => match repo {

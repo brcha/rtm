@@ -3,7 +3,7 @@ use crate::todo_item::TodoItem;
 use crate::todo_project::TodoProject;
 use crate::todo_recurrence::TodoRecurrenceUnit;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, Weekday};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -89,6 +89,37 @@ impl TodoLibrary {
             .partition::<Vec<_>, _>(|(_, m)| *m);
         self.items = kept.into_iter().map(|(item, _)| item).collect();
         Some(removed.into_iter().map(|(item, _)| item).collect())
+    }
+
+    /// The indices of the items sharing a `uuid:`, one group per repeated uuid: indices
+    /// ascending, groups ordered by their first.
+    pub fn repeated_uuids(&self) -> Vec<Vec<usize>> {
+        let mut groups: HashMap<Uuid, Vec<usize>> = HashMap::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some(uuid) = item.uuid {
+                groups.entry(uuid).or_default().push(index);
+            }
+        }
+        let mut repeated: Vec<Vec<usize>> = groups
+            .into_values()
+            .filter(|group| group.len() > 1)
+            .collect();
+        repeated.sort_unstable();
+        repeated
+    }
+
+    /// Removes the `uuid:` of every item that repeats an earlier item's, so the first in file
+    /// order keeps it and the sub-items. Returns the changed indices, ascending; does not save.
+    pub fn remove_repeated_uuids(&mut self) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        let mut changed = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if item.uuid.is_some_and(|uuid| !seen.insert(uuid)) {
+                item.uuid = None;
+                changed.push(index);
+            }
+        }
+        changed
     }
 
     /// The file `archive` moves done items to, next to the todo file: `done.txt` for
@@ -430,3 +461,7 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_atomic_write_tests.rs"]
 mod atomic_write_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_uuids_tests.rs"]
+mod uuids_tests;

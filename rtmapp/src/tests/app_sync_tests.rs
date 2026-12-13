@@ -148,6 +148,66 @@ fn a_pending_change_is_redone_on_what_the_pull_brought() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+const REPEATED: &str = "Plan uuid:11111111-1111-4111-8111-111111111111\n\
+                        Copy uuid:11111111-1111-4111-8111-111111111111\n";
+
+const FIXED: &str = "Plan uuid:11111111-1111-4111-8111-111111111111\nCopy\n";
+
+#[test]
+fn the_fix_of_repeated_uuids_is_committed() {
+    let dir = remote_and_clones("sync fix uuids", REPEATED);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+
+    app.apply(Change::RemoveRepeatedUuids);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&dir.join("a")),
+        FIXED.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(subjects(&dir.join("a"), 1), "rtm: remove repeated uuids");
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_fix_pending_while_a_pull_brings_it_commits_nothing() {
+    let dir = remote_and_clones("sync pulled fix", REPEATED);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, FIXED);
+    sync(&mut app);
+
+    app.apply(Change::RemoveRepeatedUuids);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&dir.join("a")),
+        FIXED.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(subjects(&dir.join("a"), 2), "from b\nstart");
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    assert!(!status(&app).unwrap_or_default().contains("Not committed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_automatic_archive_of_a_file_with_a_repeated_uuid_starts_no_check() {
+    let dir = remote_and_clones(
+        "sync blocked archive",
+        &format!("{REPEATED}x 2020-01-02 2020-01-01 Old\n"),
+    );
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    app.config.auto_archive = true;
+
+    app.archive_due(Instant::now());
+
+    assert!(!app.busy());
+    let file = app.file().unwrap();
+    assert!(file.archive_wait.is_none() && file.pending.is_empty());
+    assert!(!dir.join("a/done.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_pending_change_whose_item_the_pull_changed_is_dropped_with_a_note() {
     let dir = remote_and_clones("sync dropped", "Alpha\nBravo\n");
@@ -962,6 +1022,37 @@ fn a_conflict_in_the_target_puts_the_moved_item_back() {
     assert_eq!(file_lines(&one.join("a")), ["Alpha", "Bravo, renamed"]);
     assert_eq!(subjects(&one.join("a"), 1), "rtm: edit Bravo");
     assert!(app.files.last().unwrap().library.is_none());
+    let _ = std::fs::remove_dir_all(one);
+    let _ = std::fs::remove_dir_all(two);
+}
+
+#[test]
+fn a_pulled_uuid_in_the_target_puts_the_moved_item_back() {
+    let uuid = "uuid:11111111-1111-4111-8111-111111111111";
+    let one = remote_and_clones("move held one", &format!("Alpha\nBravo {uuid}\n"));
+    let two = remote_and_clones("move held two", "Report\n");
+    let (source, target) = (one.join("a/todo.txt"), two.join("a/todo.txt"));
+    let mut app = app_on(&one, &[source.clone(), target.clone()]);
+    push_from_b(&two, &format!("Report\nBravo from b {uuid}\n"));
+    // The pull brings the uuid; the move's arriving half waits behind it.
+    app.sync_repo(&key_of(&app, &target), Instant::now());
+
+    move_to(&mut app, &source, 1, &target);
+    wait(&mut app);
+
+    assert_eq!(
+        file_lines(&one.join("a")),
+        ["Alpha".to_owned(), format!("Bravo {uuid}")]
+    );
+    assert_eq!(
+        file_lines(&two.join("a")),
+        ["Report".to_owned(), format!("Bravo from b {uuid}")]
+    );
+    let source_file = app.files.first().unwrap();
+    let error = source_file.error.as_deref().unwrap();
+    assert!(error.contains("stays here"), "{error}");
+    assert_eq!(source_file.library.as_ref().unwrap().items.len(), 2);
+    assert_eq!(subjects(&two.join("a"), 1), "from b");
     let _ = std::fs::remove_dir_all(one);
     let _ = std::fs::remove_dir_all(two);
 }

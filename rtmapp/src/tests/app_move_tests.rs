@@ -74,6 +74,39 @@ fn an_item_moves_with_its_sub_items() {
 }
 
 #[test]
+fn a_target_holding_a_moved_uuid_refuses_the_move() {
+    let todo = [
+        format!("Plan the trip uuid:{PARENT}"),
+        format!("Book the hotel uuid:{CHILD} sub:{PARENT}"),
+    ];
+    for (name, held) in [("item", PARENT), ("sub-item", CHILD)] {
+        let dir = temp_dir(&format!("move held {name}"));
+        let report = format!("Report uuid:{held}");
+        let (mut app, work) = two_files(
+            &dir,
+            &format!("{}\n{}\n", todo[0], todo[1]),
+            &format!("{report}\n"),
+        );
+
+        open_editor(&mut app, 0);
+        app.move_item(&work);
+
+        let form = app.editing.as_ref().expect("the dialog stays open");
+        assert_eq!(
+            form.error.as_deref(),
+            Some(
+                "work.txt already holds an item with the uuid of one of these items; \
+                 nothing was moved."
+            ),
+            "{name}"
+        );
+        assert_eq!(file_lines(&dir), todo);
+        assert_eq!(lines(&work), [report]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn the_dialogs_edits_are_moved() {
     let dir = temp_dir("move edits");
     let (mut app, work) = two_files(&dir, "Alpha\nBravo\n", "Report\n");

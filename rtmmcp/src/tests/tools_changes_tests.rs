@@ -273,3 +273,90 @@ fn test_adding_to_a_symlinked_file_is_refused_and_changes_nothing() {
     );
     remove(source);
 }
+
+const UUID: &str = "uuid:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f";
+const SUB: &str = "sub:1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+
+#[test]
+fn test_add_refuses_a_typed_link_tag() {
+    let source = source_with("Buy milk\n");
+    for line in [format!("Buy bread {UUID}"), format!("Buy bread {SUB}")] {
+        let error = add_item(&source, &line).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "'{line}' cannot be saved: \
+                 uuid: and sub: tags are set by linking items and cannot be typed."
+            )
+        );
+    }
+    assert_eq!(lines(&source), ["Buy milk"]);
+    remove(source);
+}
+
+#[test]
+fn test_edit_accepts_the_items_own_link_tags() {
+    let source = source_with(&format!("2026-01-01 Buy milk {UUID} {SUB}\n"));
+    edit_item(
+        &source,
+        1,
+        &format!("2026-01-01 Buy milk {UUID} {SUB}"),
+        &format!("Buy oat milk {UUID} {SUB}"),
+    )
+    .unwrap();
+    assert_eq!(
+        lines(&source),
+        [format!("2026-01-01 Buy oat milk {UUID} {SUB}")]
+    );
+    remove(source);
+}
+
+#[test]
+fn test_edit_refuses_a_changed_link_tag() {
+    let linked = format!("Buy milk {UUID} {SUB}");
+    let source = source_with(&format!("{linked}\nCall mom\n"));
+    for (number, old, tag) in [
+        (
+            1,
+            linked.as_str(),
+            "uuid:00000000-0000-0000-0000-000000000009",
+        ),
+        (
+            1,
+            linked.as_str(),
+            "sub:00000000-0000-0000-0000-000000000009",
+        ),
+        (2, "Call mom", UUID),
+        (2, "Call mom", SUB),
+    ] {
+        let error = edit_item(&source, number, old, &format!("Changed {tag}")).unwrap_err();
+        assert!(error.contains("cannot be typed"), "{tag}: {error}");
+        assert!(error.ends_with("Nothing was changed."), "{error}");
+    }
+    assert_eq!(lines(&source), [linked.as_str(), "Call mom"]);
+    remove(source);
+}
+
+#[test]
+fn test_commit_subjects_leave_link_tags_out() {
+    let linked = format!("2026-01-01 Buy milk {UUID} {SUB}");
+    let source = synced_source_with(&format!("{linked}\n"));
+    let dir = source.path.parent().unwrap().to_owned();
+    let subject = || git(&dir, &["log", "-1", "--format=%s"]);
+    let today = Local::now().date_naive();
+
+    complete_item(&source, 1, &linked).unwrap();
+    assert_eq!(subject(), "rtm: complete 2026-01-01 Buy milk");
+    let done = lines(&source)[0].clone();
+    uncomplete_item(&source, 1, &done).unwrap();
+    assert_eq!(
+        subject(),
+        format!("rtm: uncomplete x {today} 2026-01-01 Buy milk")
+    );
+    edit_item(&source, 1, &linked, "Buy oat milk").unwrap();
+    assert_eq!(subject(), "rtm: edit 2026-01-01 Buy milk");
+    let edited = lines(&source)[0].clone();
+    delete_item(&source, 1, &edited).unwrap();
+    assert_eq!(subject(), "rtm: delete 2026-01-01 Buy oat milk");
+    remove(source);
+}

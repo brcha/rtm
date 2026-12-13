@@ -11,5 +11,5 @@ The MCP server, a library that `rtmcli mcp` and `rtmapp mcp` run over stdio.
 - Only `delete_item` is destructive: every other write sets `destructive_hint = false`, the reads `read_only_hint`.
 - A change takes the item's number and its line as `list_items` printed it; on a mismatch it looks the line up, else refuses.
 - A write holds the lock from before `RepoWrite::find` until after the push; every refusal before the save ends with "Nothing was changed.", and nothing after the save fails the tool.
-- Edits keep the creation date, `uuid` and `sub` that the new line leaves out.
+- Edits keep the creation date, `uuid` and `sub` that the new line leaves out, and refuse a `uuid` or `sub` that differs from the item's.
 - Models act on the tool descriptions and instructions in `server.rs`; check a change to them with the [MCP eval](../doc/mcp-eval.md).
