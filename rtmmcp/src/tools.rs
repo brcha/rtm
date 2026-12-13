@@ -108,6 +108,8 @@ pub(crate) fn list_projects_and_contexts(source: &Source) -> Result<String, Stri
 
 pub(crate) fn add_item(source: &Source, line: &str) -> Result<String, String> {
     let item = parse(line)?;
+    item.check_links(None)
+        .map_err(|e| cannot_be_saved(line, e))?;
     write(source, true, None, |lib| {
         let message = format!("rtm: add {}", item.description);
         lib.add_item(item);
@@ -125,7 +127,7 @@ pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Resul
         if lib.items[i].done {
             return Err(format!("Item {} is already completed.", i + 1));
         }
-        let message = format!("rtm: complete {}", lib.items[i]);
+        let message = format!("rtm: complete {}", lib.items[i].without_links());
         let recurring = lib.complete_item(i) == Some(true);
         let mut result = format!("Completed {}", numbered(i, &lib.items[i]));
         if recurring {
@@ -146,7 +148,7 @@ pub(crate) fn uncomplete_item(
         if !lib.items[i].done {
             return Err(format!("Item {} is not completed.", i + 1));
         }
-        let message = format!("rtm: uncomplete {}", lib.items[i]);
+        let message = format!("rtm: uncomplete {}", lib.items[i].without_links());
         lib.uncomplete_item(i);
         Ok((
             Some(message),
@@ -165,12 +167,14 @@ pub(crate) fn edit_item(
     write(source, false, None, |lib| {
         let i = find(lib, number, text)?;
         let old = &lib.items[i];
+        new.check_links(Some(old))
+            .map_err(|e| cannot_be_saved(new_line, e))?;
         // Facts the new line leaves out are kept rather than lost: the creation date, and the
         // links that make an item a sub-item.
         new.creation_date = new.creation_date.or(old.creation_date);
         new.uuid = new.uuid.or(old.uuid);
         new.sub = new.sub.or(old.sub);
-        let message = format!("rtm: edit {old}");
+        let message = format!("rtm: edit {}", old.without_links());
         lib.replace_item(i, new);
         Ok((
             Some(message),
@@ -182,7 +186,7 @@ pub(crate) fn edit_item(
 pub(crate) fn delete_item(source: &Source, number: usize, text: &str) -> Result<String, String> {
     write(source, false, None, |lib| {
         let i = find(lib, number, text)?;
-        let message = format!("rtm: delete {}", lib.items[i]);
+        let message = format!("rtm: delete {}", lib.items[i].without_links());
         let removed = lib.remove_item(i).unwrap_or_default();
         let lines: Vec<String> = removed.iter().map(TodoItem::to_string).collect();
         let result = if lines.len() == 1 {
@@ -294,9 +298,12 @@ fn parse(line: &str) -> Result<TodoItem, String> {
     let item: TodoItem = line
         .parse()
         .map_err(|e| format!("'{line}' is not a valid todo.txt line: {e}."))?;
-    item.check_dates()
-        .map_err(|e| format!("'{line}' cannot be saved: {e}."))?;
+    item.check_dates().map_err(|e| cannot_be_saved(line, e))?;
     Ok(item)
+}
+
+fn cannot_be_saved(line: &str, e: impl std::fmt::Display) -> String {
+    format!("'{}' cannot be saved: {e}.", line.trim())
 }
 
 /// The tags `names` (with or without the leading `sigil`).
