@@ -3,7 +3,7 @@ use crate::todo_item::TodoItem;
 use crate::todo_project::TodoProject;
 use crate::todo_recurrence::TodoRecurrenceUnit;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, Weekday};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -60,6 +60,28 @@ impl TodoLibrary {
         self.items.push(item);
     }
 
+    /// The indices, ascending, of the item at `index` and, recursively, of every item whose
+    /// `sub` is the uuid of one of them. `index` must be in bounds.
+    pub(crate) fn sub_tree(&self, index: usize) -> Vec<usize> {
+        let mut children: HashMap<Uuid, Vec<usize>> = HashMap::new();
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(parent) = item.sub {
+                children.entry(parent).or_default().push(i);
+            }
+        }
+        let mut tree = BTreeSet::from([index]);
+        let mut pending: Vec<Uuid> = self.items[index].uuid.into_iter().collect();
+        // Removing an entry expands each uuid once, so cyclic links terminate.
+        while let Some(parent) = pending.pop() {
+            for i in children.remove(&parent).unwrap_or_default() {
+                if tree.insert(i) {
+                    pending.extend(self.items[i].uuid);
+                }
+            }
+        }
+        tree.into_iter().collect()
+    }
+
     /// Removes the item at `index` and, recursively, every item whose `sub` is the uuid of a
     /// removed item. Returns the removed items in file order, or `None` if `index` is out of
     /// bounds.
@@ -67,28 +89,13 @@ impl TodoLibrary {
         if index >= self.items.len() {
             return None;
         }
-        let mut marked = vec![false; self.items.len()];
-        marked[index] = true;
-        let mut visited = HashSet::new();
-        let mut pending: Vec<Uuid> = self.items[index].uuid.into_iter().collect();
-        // Items are marked once, so cyclic links terminate; `visited` skips rescans of duplicated uuids.
-        while let Some(parent) = pending.pop() {
-            if !visited.insert(parent) {
-                continue;
-            }
-            for (i, item) in self.items.iter().enumerate() {
-                if !marked[i] && item.sub == Some(parent) {
-                    marked[i] = true;
-                    pending.extend(item.uuid);
-                }
-            }
-        }
+        let mut marked = self.sub_tree(index).into_iter().peekable();
         let (removed, kept) = std::mem::take(&mut self.items)
             .into_iter()
-            .zip(marked)
-            .partition::<Vec<_>, _>(|(_, m)| *m);
-        self.items = kept.into_iter().map(|(item, _)| item).collect();
-        Some(removed.into_iter().map(|(item, _)| item).collect())
+            .enumerate()
+            .partition::<Vec<_>, _>(|(i, _)| marked.next_if_eq(i).is_some());
+        self.items = kept.into_iter().map(|(_, item)| item).collect();
+        Some(removed.into_iter().map(|(_, item)| item).collect())
     }
 
     /// The indices of the items sharing a `uuid:`, one group per repeated uuid: indices
