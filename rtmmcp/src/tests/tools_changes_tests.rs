@@ -106,7 +106,9 @@ fn test_completing_a_recurring_item_with_sub_items_does_not_report_a_copy_as_the
     };
     assert_eq!(result, format!("Completed 1 {completed}\nNext: 4 {next}"));
     assert_eq!(completed, &format!("x {today} {}", original[0]));
-    assert_eq!([vacuum, dust], [&original[1], &original[2]]);
+    for (sub, line) in [vacuum, dust].into_iter().zip(&original[1..]) {
+        assert_eq!(sub, &format!("x {today} {line}"));
+    }
     let uuid = next.parse::<TodoItem>().unwrap().uuid.unwrap();
     assert_ne!(uuid.to_string(), parent);
     assert_eq!(vacuum_copy, &format!("{today} Vacuum sub:{uuid}"));

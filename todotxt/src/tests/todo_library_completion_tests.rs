@@ -1,8 +1,15 @@
-use super::support_tests::library;
+use super::support_tests::{library, lines};
 use super::*;
 
 const HOUSE: &str = "00000000-0000-0000-0000-000000000001";
 const KITCHEN: &str = "00000000-0000-0000-0000-000000000002";
+
+/// Completes the item at `index`, checking that no uuid got repeated.
+fn complete(lib: &mut TodoLibrary, index: usize) -> Completion {
+    let completion = lib.complete_item(index).unwrap();
+    assert_eq!(lib.repeated_uuids(), Vec::<Vec<usize>>::new());
+    completion
+}
 
 #[test]
 fn test_complete_item() {
@@ -459,4 +466,142 @@ fn an_item_with_a_missing_parent_or_on_a_cycle_reopens_alone() {
     ]);
     assert_eq!(lib.uncomplete_item(0), Some(vec![0]));
     assert_eq!(done(&lib), [false, true]);
+}
+
+#[test]
+fn completing_an_item_completes_every_open_item_below_it() {
+    let today = Local::now().date_naive();
+    let original = [
+        format!("House uuid:{HOUSE}"),
+        format!("Kitchen sub:{HOUSE} uuid:{KITCHEN}"),
+        format!("Sink sub:{KITCHEN}"),
+    ];
+    let mut lib = library(&original);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.completed, [0, 1, 2]);
+    assert!(completion.next.is_empty());
+    assert_eq!(
+        lines(&lib),
+        original.map(|line| format!("x {today} {line}"))
+    );
+}
+
+#[test]
+fn a_sub_item_already_done_keeps_its_date_and_is_not_reported() {
+    let done_line = format!("x 2026-01-05 Kitchen sub:{HOUSE}");
+    let mut lib = library(&[format!("House uuid:{HOUSE}"), done_line.clone()]);
+    assert_eq!(complete(&mut lib, 0).completed, [0]);
+    assert_eq!(lines(&lib)[1], done_line);
+}
+
+#[test]
+fn a_sub_item_written_before_its_parent_is_completed() {
+    let mut lib = library(&[format!("Sink sub:{HOUSE}"), format!("House uuid:{HOUSE}")]);
+    assert_eq!(complete(&mut lib, 1).completed, [0, 1]);
+}
+
+#[test]
+fn completing_a_sub_item_leaves_its_parent_and_siblings_as_they_were() {
+    let mut lib = library(&[
+        format!("House uuid:{HOUSE}"),
+        format!("Kitchen sub:{HOUSE}"),
+        format!("x 2026-01-05 Garden sub:{HOUSE}"),
+        format!("Porch sub:{HOUSE}"),
+    ]);
+    assert_eq!(complete(&mut lib, 1).completed, [1]);
+    assert_eq!(done(&lib), [false, true, true, false]);
+    // Nor when it is the last open one.
+    assert_eq!(complete(&mut lib, 3).completed, [3]);
+    assert_eq!(done(&lib), [false, true, true, true]);
+}
+
+#[test]
+fn a_link_cycle_is_completed_once() {
+    let mut lib = library(&[
+        format!("House uuid:{HOUSE} sub:{KITCHEN}"),
+        format!("Kitchen uuid:{KITCHEN} sub:{HOUSE}"),
+    ]);
+    assert_eq!(complete(&mut lib, 0).completed, [0, 1]);
+}
+
+#[test]
+fn a_done_item_has_its_open_sub_items_completed_and_gets_no_next_occurrence() {
+    let done_line = format!("x 2026-01-05 House rec:1w uuid:{HOUSE}");
+    let mut lib = library(&[done_line.clone(), format!("Kitchen sub:{HOUSE}")]);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.completed, [1]);
+    assert!(completion.next.is_empty());
+    assert_eq!(lines(&lib)[0], done_line);
+    assert_eq!(lib.item_count(), 2);
+}
+
+#[test]
+fn a_completed_sub_item_with_a_priority_equals_its_line() {
+    let mut lib = library(&[
+        format!("House uuid:{HOUSE}"),
+        format!("(A) Kitchen sub:{HOUSE} pri:B"),
+    ]);
+    complete(&mut lib, 0);
+    assert_eq!(lib.items[1], lines(&lib)[1].parse::<TodoItem>().unwrap());
+}
+
+#[test]
+fn the_next_occurrence_of_a_recurring_sub_item_stays_under_its_open_parent() {
+    let mut lib = library(&[
+        format!("House uuid:{HOUSE}"),
+        format!("Water rec:1w uuid:{KITCHEN} sub:{HOUSE}"),
+        format!("Fill the can sub:{KITCHEN}"),
+    ]);
+    let completion = complete(&mut lib, 1);
+    assert_eq!(completion.completed, [1, 2]);
+    assert_eq!(completion.next, [3]);
+    let [house, _, _, next, copy] = lib.items.as_slice() else {
+        panic!("two added items: {:?}", lines(&lib));
+    };
+    assert_eq!(next.sub, house.uuid);
+    assert!(next.uuid.is_some());
+    assert_eq!(copy.description, "Fill the can");
+    assert_eq!(copy.sub, next.uuid);
+}
+
+#[test]
+fn the_next_occurrence_of_a_sub_item_completed_with_its_parent_is_top_level() {
+    let mut lib = library(&[
+        format!("House uuid:{HOUSE}"),
+        format!("Water rec:1w sub:{HOUSE}"),
+    ]);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.completed, [0, 1]);
+    assert_eq!(completion.next, [2]);
+    assert_eq!(lib.items[2].sub, None);
+}
+
+#[test]
+fn the_next_occurrence_without_an_open_parent_is_top_level() {
+    for (original, index) in [
+        // A done parent.
+        (
+            vec![
+                format!("x 2026-01-05 House uuid:{HOUSE}"),
+                format!("Water rec:1w sub:{HOUSE}"),
+            ],
+            1,
+        ),
+        // A missing parent.
+        (vec![format!("Water rec:1w sub:{HOUSE}")], 0),
+        // A link cycle.
+        (
+            vec![
+                format!("Water rec:1w uuid:{KITCHEN} sub:{HOUSE}"),
+                format!("House uuid:{HOUSE} sub:{KITCHEN}"),
+            ],
+            0,
+        ),
+    ] {
+        let mut lib = library(&original);
+        let [next] = complete(&mut lib, index).next[..] else {
+            panic!("one next occurrence: {:?}", lines(&lib));
+        };
+        assert_eq!(lib.items[next].sub, None, "{original:?}");
+    }
 }

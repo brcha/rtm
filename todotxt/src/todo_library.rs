@@ -309,8 +309,10 @@ impl TodoLibrary {
         self.items.len()
     }
 
-    /// Completes the item at `index`. A recurring item gets its next occurrence appended, with
-    /// copies of its sub-items. Returns what it changed, or `None` if `index` is out of bounds.
+    /// Completes the item at `index` and every open item below it. Each recurring one gets its
+    /// next occurrence appended, with copies of its sub-items, unless it is itself copied to the
+    /// next occurrence of an item above it. Returns what it changed, or `None` if `index` is out
+    /// of bounds.
     pub fn complete_item(&mut self, index: usize) -> Option<Completion> {
         self.complete_item_seeded(index, Uuid::new_v4())
     }
@@ -322,69 +324,70 @@ impl TodoLibrary {
         if index >= self.items.len() {
             return None;
         }
-        // Completing a done item keeps its completion date.
-        if !self.items[index].done {
-            self.items[index].completion_date = Some(Local::now().date_naive());
-        }
-        self.items[index].done = true;
+        let today = Local::now().date_naive();
+        // The items are marked last: until then a sub-item done before this call is told apart
+        // from one done by it, and copies are taken from open lines.
+        let mut completed = self.sub_tree(index);
+        completed.retain(|&i| !self.items[i].done);
+        let mut walk: Vec<usize> = self
+            .tree_order(&completed)
+            .into_iter()
+            .map(|row| row.index)
+            .collect();
+        // On a link cycle tree order follows the file, but the item of the call has to lead.
+        walk.sort_by_key(|&i| i != index);
+        let parents = self.parents();
+        // Items that recur or are copied; none of them gets a second next occurrence.
+        let mut claimed = HashSet::new();
         let mut next = Vec::new();
-        if let Some(ref recurrence) = self.items[index].recurrence {
-            let today = Local::now().date_naive();
-            let advance = |from: NaiveDate| match recurrence.unit {
-                TodoRecurrenceUnit::Daily => from + Duration::days(recurrence.count as i64),
-                TodoRecurrenceUnit::BusinessDay => add_business_days(from, recurrence.count),
-                TodoRecurrenceUnit::Weekly => from + Duration::weeks(recurrence.count as i64),
-                // Calendar months and years: a day the target month lacks becomes its last day.
-                TodoRecurrenceUnit::Monthly => from
-                    .checked_add_months(Months::new(u32::from(recurrence.count)))
-                    .expect("a u16 count of months stays within chrono's date range"),
-                TodoRecurrenceUnit::Yearly => from
-                    .checked_add_months(Months::new(u32::from(recurrence.count) * 12))
-                    .expect("a u16 count of years stays within chrono's date range"),
+        for i in walk {
+            if claimed.contains(&i) {
+                continue;
+            }
+            let Some(mut occurrence) = next_occurrence(&self.items[i], today) else {
+                continue;
             };
-            // Strict recurrence counts from the old date, normal recurrence from today.
-            let base = |old: NaiveDate| if recurrence.strict { old } else { today };
-            let (new_due, new_threshold) =
-                match (self.items[index].due, self.items[index].threshold) {
-                    // The threshold date is advanced from a base shifted as the due date's base
-                    // is: by the interval for strict recurrence, keeping its distance to the new
-                    // due date for normal recurrence.
-                    (Some(due), threshold) => (
-                        Some(advance(base(due))),
-                        threshold.map(|threshold| advance(threshold + (base(due) - due))),
-                    ),
-                    // Only a threshold date: it moves, and no due date is added.
-                    (None, Some(threshold)) => (None, Some(advance(base(threshold)))),
-                    // Neither: due the interval from today, strict too (there is no old date).
-                    (None, None) => (Some(advance(today)), None),
-                };
-            // A copy of the completed item, so the next occurrence keeps its line's layout.
-            let new_item = TodoItem {
-                done: false,
-                completion_date: None,
-                creation_date: Some(today),
-                due: new_due,
-                threshold: new_threshold,
-                uuid: None,
-                sub: None,
-                ..self.items[index].clone()
-            };
+            // Claimed first, which also keeps it out of its own copies.
+            claimed.insert(i);
+            let tree = self.sub_tree(i);
+            let earlier: HashSet<usize> = tree
+                .iter()
+                .filter(|&&j| self.items[j].done && self.items[j].recurrence.is_some())
+                .flat_map(|&j| self.sub_tree(j))
+                .collect();
+            let copied: Vec<usize> = tree
+                .into_iter()
+                .filter(|j| !earlier.contains(j) && !claimed.contains(j))
+                .collect();
+            claimed.extend(&copied);
+            // It stays a sub-item only under a parent that this completion leaves open.
+            occurrence.sub = parents[i]
+                .filter(|&p| !self.items[p].done && completed.binary_search(&p).is_err())
+                .and(self.items[i].sub);
             next.push(self.items.len());
-            self.push_next_occurrence(index, new_item, seed);
+            self.push_next_occurrence(i, occurrence, &copied, seed);
         }
-        // A done line reads `pri:X` as the priority: take the item as its saved line reads back.
-        if let Ok(item) = self.items[index].to_string().parse() {
-            self.items[index] = item;
+        for &i in &completed {
+            self.items[i].done = true;
+            self.items[i].completion_date = Some(today);
+            // A done line reads `pri:X` as the priority: take the item as its saved line reads
+            // back.
+            if let Ok(item) = self.items[i].to_string().parse() {
+                self.items[i] = item;
+            }
         }
-        Some(Completion {
-            completed: vec![index],
-            next,
-        })
+        Some(Completion { completed, next })
     }
 
-    /// Appends `next`, the next occurrence of the item at `index`, and then an open copy of every
-    /// item below that one, linked under `next`.
-    fn push_next_occurrence(&mut self, index: usize, mut next: TodoItem, seed: Uuid) {
+    /// Appends `next`, the next occurrence of the item at `index`, and then an open copy of each
+    /// item at `copied`, linked under `next` as it was under that item.
+    fn push_next_occurrence(
+        &mut self,
+        index: usize,
+        mut next: TodoItem,
+        copied: &[usize],
+        seed: Uuid,
+    ) {
         let completed = &self.items[index];
         // By how much the date of the occurrence moved: its due date, else its threshold date.
         let shift = completed
@@ -393,12 +396,7 @@ impl TodoLibrary {
             .or(completed.threshold.zip(next.threshold))
             .map(|(old, new)| new - old)
             .unwrap_or_default();
-        let originals: Vec<TodoItem> = self
-            .sub_tree(index)
-            .into_iter()
-            .filter(|&i| i != index)
-            .map(|i| self.items[i].clone())
-            .collect();
+        let originals: Vec<TodoItem> = copied.iter().map(|&i| self.items[i].clone()).collect();
         // A uuid is given only where a copy links to it.
         let parents: HashSet<Uuid> = originals.iter().filter_map(|item| item.sub).collect();
         let new_uuid = |old: Uuid| derived_uuid(seed, old);
@@ -495,6 +493,50 @@ impl TodoLibrary {
 /// The item at `index` and then its ancestors in `parents`, nearest first.
 fn chain(parents: &[Option<usize>], index: usize) -> impl Iterator<Item = usize> {
     std::iter::successors(Some(index), |&i| parents[i])
+}
+
+/// The next occurrence of `item`, completed `today`, without `uuid:` or `sub:`; `None` if it
+/// does not recur.
+fn next_occurrence(item: &TodoItem, today: NaiveDate) -> Option<TodoItem> {
+    let recurrence = item.recurrence.as_ref()?;
+    let advance = |from: NaiveDate| match recurrence.unit {
+        TodoRecurrenceUnit::Daily => from + Duration::days(recurrence.count as i64),
+        TodoRecurrenceUnit::BusinessDay => add_business_days(from, recurrence.count),
+        TodoRecurrenceUnit::Weekly => from + Duration::weeks(recurrence.count as i64),
+        // Calendar months and years: a day the target month lacks becomes its last day.
+        TodoRecurrenceUnit::Monthly => from
+            .checked_add_months(Months::new(u32::from(recurrence.count)))
+            .expect("a u16 count of months stays within chrono's date range"),
+        TodoRecurrenceUnit::Yearly => from
+            .checked_add_months(Months::new(u32::from(recurrence.count) * 12))
+            .expect("a u16 count of years stays within chrono's date range"),
+    };
+    // Strict recurrence counts from the old date, normal recurrence from today.
+    let base = |old: NaiveDate| if recurrence.strict { old } else { today };
+    let (new_due, new_threshold) = match (item.due, item.threshold) {
+        // The threshold date is advanced from a base shifted as the due date's base is: by the
+        // interval for strict recurrence, keeping its distance to the new due date for normal
+        // recurrence.
+        (Some(due), threshold) => (
+            Some(advance(base(due))),
+            threshold.map(|threshold| advance(threshold + (base(due) - due))),
+        ),
+        // Only a threshold date: it moves, and no due date is added.
+        (None, Some(threshold)) => (None, Some(advance(base(threshold)))),
+        // Neither: due the interval from today, strict too (there is no old date).
+        (None, None) => (Some(advance(today)), None),
+    };
+    // A copy of the completed item, so the next occurrence keeps its line's layout.
+    Some(TodoItem {
+        done: false,
+        completion_date: None,
+        creation_date: Some(today),
+        due: new_due,
+        threshold: new_threshold,
+        uuid: None,
+        sub: None,
+        ..item.clone()
+    })
 }
 
 /// What a completion changed, as ascending indices into `items`.

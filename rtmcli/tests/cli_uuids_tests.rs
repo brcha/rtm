@@ -168,7 +168,10 @@ fn complete_gives_the_next_occurrence_copies_of_the_sub_items() {
     };
     assert!(completed.starts_with("x "), "{completed}");
     assert!(completed.ends_with(&original[0]), "{completed}");
-    assert_eq!([vacuum, dust], [&original[1], &original[2]]);
+    for (sub, line) in [vacuum, dust].into_iter().zip(&original[1..]) {
+        assert!(sub.starts_with("x "), "{sub}");
+        assert!(sub.ends_with(line.as_str()), "{sub}");
+    }
     let uuid = next
         .split_whitespace()
         .find_map(|word| word.strip_prefix("uuid:"))

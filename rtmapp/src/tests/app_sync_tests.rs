@@ -188,7 +188,7 @@ fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
     let original: Vec<&str> = CHECKLIST.lines().collect();
     assert_eq!(first, "First");
     assert_eq!(completed, &format!("x {today} {}", original[0]));
-    assert_eq!(vacuum, original[1]);
+    assert_eq!(vacuum, &format!("x {today} {}", original[1]));
     let parent = next.parse::<TodoItem>().unwrap().uuid.unwrap();
     assert_eq!(copy, &format!("x {today} {today} Vacuum sub:{parent}"));
     assert_eq!(errors(&app), Vec::<&str>::new());

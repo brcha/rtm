@@ -42,7 +42,7 @@ fn the_next_occurrence_gets_open_copies_of_the_sub_items() {
     assert_eq!(
         lib.complete_item_seeded(0, SEED),
         Some(Completion {
-            completed: vec![0],
+            completed: vec![0, 1],
             next: vec![3]
         })
     );
@@ -50,7 +50,8 @@ fn the_next_occurrence_gets_open_copies_of_the_sub_items() {
         panic!("three added items: {:?}", lines(&lib));
     };
     assert_eq!(completed.uuid, Some(uuid(PARENT)));
-    assert_eq!([vacuum.to_string(), dust.to_string()], original[1..]);
+    assert_eq!(vacuum.to_string(), format!("x {today} {}", original[1]));
+    assert_eq!(dust.to_string(), original[2]);
     assert!(next.uuid.is_some());
     assert_ne!(next.uuid, completed.uuid);
     assert_ne!(next.uuid, Some(SEED));
@@ -123,7 +124,9 @@ fn items_outside_the_tree_are_neither_copied_nor_changed() {
     lib.complete_item_seeded(1, SEED);
     let after = lines(&lib);
     assert_eq!(after[0], original[0]);
-    assert_eq!(after[2..original.len()], original[2..]);
+    assert_eq!(after[2..5], original[2..5]);
+    let today = Local::now().date_naive();
+    assert_eq!(after[5], format!("x {today} {}", original[5]));
     let [.., next, copy] = lib.items.as_slice() else {
         panic!("added items: {after:?}");
     };
@@ -303,11 +306,15 @@ fn only_a_recurring_item_with_sub_items_gets_copies() {
     assert_eq!(
         lib.complete_item_seeded(0, SEED),
         Some(Completion {
-            completed: vec![0],
+            completed: vec![0, 1],
             next: vec![]
         })
     );
-    assert_eq!(lines(&lib)[1..], not_recurring[1..]);
+    let today = Local::now().date_naive();
+    assert_eq!(
+        lines(&lib)[1..],
+        [format!("x {today} {}", not_recurring[1])]
+    );
 
     let mut lib = library(&["Water the plants rec:1w"]);
     assert_eq!(
@@ -321,4 +328,159 @@ fn only_a_recurring_item_with_sub_items_gets_copies() {
         panic!("one added item: {:?}", lines(&lib));
     };
     assert_eq!((next.uuid, next.sub), (None, None));
+}
+
+/// Completes the item at `index`, checking that no uuid got repeated.
+fn complete(lib: &mut TodoLibrary, index: usize) -> Completion {
+    let completion = lib.complete_item_seeded(index, SEED).unwrap();
+    assert_eq!(lib.repeated_uuids(), Vec::<Vec<usize>>::new());
+    completion
+}
+
+#[test]
+fn a_recurring_sub_item_completed_with_its_parent_is_copied_instead_of_recurring_alone() {
+    // The sub-item is written first: the parent still has to be taken first.
+    let mut lib = library(&[
+        format!("Water the plants rec:1d uuid:{CHILD} sub:{PARENT}"),
+        format!("Fill the can sub:{CHILD}"),
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+    ]);
+    let completion = complete(&mut lib, 2);
+    assert_eq!(completion.completed, [0, 1, 2]);
+    assert_eq!(completion.next, [3]);
+    let [water, _, _, next, water_copy, can_copy] = lib.items.as_slice() else {
+        panic!("three added items: {:?}", lines(&lib));
+    };
+    assert_eq!(water_copy.description, "Water the plants");
+    assert_eq!(water_copy.recurrence, water.recurrence);
+    assert_eq!(water_copy.sub, next.uuid);
+    assert_eq!(can_copy.sub, water_copy.uuid);
+}
+
+#[test]
+fn a_recurring_item_deeper_in_the_tree_is_copied_instead_of_recurring_alone() {
+    let mut lib = library(&[
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+        format!("Garden uuid:{CHILD} sub:{PARENT}"),
+        format!("Water the plants rec:1d sub:{CHILD}"),
+    ]);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.next, [3]);
+    assert_eq!(lib.items.len(), 6, "{:?}", lines(&lib));
+}
+
+#[test]
+fn an_earlier_occurrence_is_not_copied_nor_anything_below_it() {
+    let original = [
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+        format!("Garden uuid:{CHILD} sub:{PARENT}"),
+        format!("x 2026-01-05 Water the plants rec:1d uuid:{OTHER} sub:{CHILD}"),
+        format!("Fill the can sub:{OTHER}"),
+    ];
+    let mut lib = library(&original);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.completed, [0, 1, 3]);
+    assert_eq!(completion.next, [4]);
+    let [.., next, garden] = lib.items.as_slice() else {
+        panic!("added items: {:?}", lines(&lib));
+    };
+    assert_eq!(lib.items.len(), 6, "{:?}", lines(&lib));
+    assert_eq!(garden.sub, next.uuid);
+    // Nothing that is copied links to it.
+    assert_eq!(garden.uuid, None);
+
+    let mut lib = library(&original);
+    lib.items.push(format!("Rake sub:{CHILD}").parse().unwrap());
+    complete(&mut lib, 0);
+    let [.., next, garden, rake] = lib.items.as_slice() else {
+        panic!("added items: {:?}", lines(&lib));
+    };
+    assert_eq!(lib.items.len(), 8, "{:?}", lines(&lib));
+    assert_eq!(garden.sub, next.uuid);
+    assert!(garden.uuid.is_some());
+    assert_eq!(rake.sub, garden.uuid);
+}
+
+#[test]
+fn an_earlier_occurrence_and_its_next_one_are_copied_once() {
+    let mut lib = library(&[
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+        format!("x 2026-01-05 Water the plants rec:1d sub:{PARENT}"),
+        format!("Water the plants rec:1d sub:{PARENT}"),
+    ]);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.next, [3]);
+    let [_, _, _, _, copy] = lib.items.as_slice() else {
+        panic!("two added items: {:?}", lines(&lib));
+    };
+    assert_eq!(copy.description, "Water the plants");
+    assert!(!copy.done);
+}
+
+#[test]
+fn an_open_recurring_item_below_an_earlier_occurrence_recurs_on_its_own() {
+    let mut lib = library(&[
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+        format!("x 2026-01-05 Water the plants rec:1d uuid:{CHILD} sub:{PARENT}"),
+        format!("Fill the can rec:1d sub:{CHILD}"),
+    ]);
+    let completion = complete(&mut lib, 0);
+    assert_eq!(completion.completed, [0, 2]);
+    assert_eq!(completion.next, [3, 4]);
+    let [_, _, _, house, can] = lib.items.as_slice() else {
+        panic!("two added items: {:?}", lines(&lib));
+    };
+    assert_eq!(house.uuid, None);
+    assert_eq!(can.description, "Fill the can");
+    assert_eq!(can.sub, None);
+}
+
+#[test]
+fn two_recurring_items_on_one_cycle_get_one_next_occurrence() {
+    // The item of the call leads, whichever of the two the file has first.
+    for (index, description) in [(0, "A"), (1, "B")] {
+        let mut lib = library(&[
+            format!("A rec:1w uuid:{PARENT} sub:{CHILD}"),
+            format!("B rec:1d uuid:{CHILD} sub:{PARENT}"),
+        ]);
+        let completion = complete(&mut lib, index);
+        assert_eq!(completion.completed, [0, 1]);
+        assert_eq!(completion.next, [2]);
+        let [_, _, next, copy] = lib.items.as_slice() else {
+            panic!("two added items: {:?}", lines(&lib));
+        };
+        assert_eq!(next.description, description);
+        assert_eq!(copy.sub, next.uuid);
+    }
+}
+
+#[test]
+fn a_copy_of_a_completed_sub_item_is_taken_from_its_open_line() {
+    let today = Local::now().date_naive();
+    let mut lib = library(&[
+        format!("Clean the house rec:1w uuid:{PARENT}"),
+        format!("Mop sub:{PARENT} pri:B"),
+    ]);
+    complete(&mut lib, 0);
+    let new = lib.items[2].uuid.unwrap();
+    assert_eq!(lines(&lib)[3], format!("{today} Mop sub:{new} pri:B"));
+}
+
+#[test]
+fn the_same_seed_writes_the_same_list_for_a_tree_with_several_next_occurrences() {
+    let tree = [
+        format!("Clean the house uuid:{PARENT}"),
+        format!("Water the plants rec:1d uuid:{CHILD} sub:{PARENT}"),
+        format!("Fill the can sub:{CHILD}"),
+        format!("Mop rec:1w uuid:{OTHER} sub:{PARENT}"),
+        format!("Wring the mop sub:{OTHER}"),
+    ];
+    let mut first = library(&tree);
+    let mut again = library(&tree);
+    for lib in [&mut first, &mut again] {
+        // Each next occurrence is followed by its copy, which `next` does not list.
+        assert_eq!(complete(lib, 0).next, [5, 7]);
+    }
+    assert!(first.items[5].uuid.is_some() && first.items[7].uuid.is_some());
+    assert_eq!(lines(&first), lines(&again));
 }
