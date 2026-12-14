@@ -2,9 +2,9 @@
   description = "Rusty Todo.txt Manager";
 
   inputs = {
-    # Stable channel: rustc 1.95, the minimum egui 0.37 needs. Consumers can override it with
-    # `inputs.rtm.inputs.nixpkgs.follows`. Move to nixos-26.11 when it is released (RTM-45).
-    nixpkgs.url     = "github:NixOS/nixpkgs/nixos-26.05";
+    # Rolling channel, pinned by flake.lock. The build needs rustc 1.95 or later (egui 0.37);
+    # consumers can build against their own nixpkgs with `inputs.rtm.inputs.nixpkgs.follows`.
+    nixpkgs.url     = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     # Builds the Cargo dependencies in a derivation of their own (default.nix).
     crane.url       = "github:ipetkov/crane";

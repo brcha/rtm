@@ -1,20 +1,21 @@
 {% extends "base.html" %}
-{% import "macros.html" as downloads %}
 
 {% block title %}{{ page.title }} — {{ config.title }}{% endblock %}
-{% block description %}{{ page.description | default(value=config.description) }}{% endblock %}
+{% block description %}{{ page.description or config.description }}{% endblock %}
 
 {% block content %}
 <article class="page">
   <h1>{{ page.title }}</h1>
   {% if page.date %}<p class="date"><time datetime="{{ page.date }}">{{ page.date | date(format="%Y-%m-%d") }}</time></p>{% endif %}
   {%- if page.extra.downloads %}
-  {%- set version = downloads::latest_version() | trim %}
+  {%- set version = <latest_version /> %}
+  {%- set version = version | trim %}
   <section class="release-downloads" aria-labelledby="release-downloads">
     <h2 id="release-downloads">Download rtm {{ version }}</h2>
-    {{ downloads::platforms(version=version) }}
+    {{<platforms version={version} />}}
     {#- The release line, YY.M, names the release branch. #}
-    {%- set line = version | split(pat=".") | slice(end=2) | join(sep=".") %}
+    {%- set parts = version | split(pat=".") %}
+    {%- set line = parts[:2] | join(sep=".") %}
     <p>Nix: <code>nix profile add github:brcha/rtm/v{{ version }}#rtmapp</code>, or
       <code>github:brcha/rtm/releases/v{{ line }}#rtmapp</code> to follow the {{ line }} fixes
       (<a href="#nix-and-nixos">more</a>).</p>

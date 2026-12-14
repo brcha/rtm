@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "scripts/site/install-zola.sh 0.22.1 227df99b664421240a8ba77747067c51259b08159125d5603763b3b173b9a881",
+  "installCommand": "scripts/site/install-zola.sh 0.23.6 7d77a4220a4f699cba2fc0e0c7859f780e887e269159ad4fab90e11ea16c906f",
   "buildCommand": "scripts/site/vercel-build.sh",
   "outputDirectory": "site/public",
   "ignoreCommand": "scripts/site/vercel-ignore.sh"
