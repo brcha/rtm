@@ -295,8 +295,9 @@ impl Server {
     }
 
     #[tool(
-        description = "Marks an item done, with today's completion date. A recurring item (rec:) \
-            gets its next occurrence added, which the result shows.",
+        description = "Marks an item done, with today's completion date. Every open sub-item \
+            below it is completed too, and the result lists each item completed. A recurring item \
+            (rec:) gets its next occurrence added, which the result shows.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn complete_item(
@@ -310,7 +311,9 @@ impl Server {
     }
 
     #[tool(
-        description = "Marks a completed item open again.",
+        description = "Marks a completed item open again. The completed parents of a sub-item \
+            are reopened with it, and the result lists them; the item's own sub-items stay as they \
+            are.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn uncomplete_item(

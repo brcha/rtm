@@ -133,7 +133,14 @@ pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Resul
         }
         let message = format!("rtm: complete {}", lib.items[i].without_links());
         let completion = lib.complete_item(i).unwrap_or_default();
-        let mut result = format!("Completed {}", numbered(i, &lib.items[i]));
+        let mut result = match completion.completed.as_slice() {
+            [_] => format!("Completed {}", numbered(i, &lib.items[i])),
+            several => format!(
+                "Completed {} items (the item and its open sub-items):{}",
+                several.len(),
+                numbered_lines(lib, several)
+            ),
+        };
         for next in completion.next {
             result.push_str(&format!("\nNext: {}", numbered(next, &lib.items[next])));
         }
@@ -152,11 +159,15 @@ pub(crate) fn uncomplete_item(
             return Err(format!("Item {} is not completed.", i + 1));
         }
         let message = format!("rtm: uncomplete {}", lib.items[i].without_links());
-        lib.uncomplete_item(i);
-        Ok((
-            Some(message),
-            format!("Reopened {}", numbered(i, &lib.items[i])),
-        ))
+        let result = match lib.uncomplete_item(i).unwrap_or_default().as_slice() {
+            [_] => format!("Reopened {}", numbered(i, &lib.items[i])),
+            several => format!(
+                "Reopened {} items (the item and the completed items above it):{}",
+                several.len(),
+                numbered_lines(lib, several)
+            ),
+        };
+        Ok((Some(message), result))
     })
 }
 
@@ -387,6 +398,14 @@ fn find(lib: &TodoLibrary, number: usize, text: &str) -> Result<usize, String> {
 /// An item as listed: its number, from 1, and its line.
 fn numbered(index: usize, item: impl std::fmt::Display) -> String {
     format!("{} {item}", index + 1)
+}
+
+/// The items at `indices`, numbered, each after a line break.
+fn numbered_lines(lib: &TodoLibrary, indices: &[usize]) -> String {
+    indices
+        .iter()
+        .map(|&i| format!("\n{}", numbered(i, &lib.items[i])))
+        .collect()
 }
 
 #[cfg(test)]
