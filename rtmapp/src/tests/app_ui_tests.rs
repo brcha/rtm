@@ -2307,6 +2307,47 @@ fn repeated_uuids_are_shown_and_fixed_with_the_button() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn repeated_uuids_are_shown_and_fixed_before_a_link_cycle() {
+    let dir = temp_dir("ui-link-cycle");
+    let [a, b, c] = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    ];
+    let todo =
+        format!("Paint uuid:{a} sub:{b}\nSand uuid:{b} sub:{a}\nPlan uuid:{c}\nCopy uuid:{c}\n");
+    let mut harness = harness(&dir, &todo, |_| {});
+
+    harness.get_by_label_contains("share a uuid");
+    assert!(harness.query_by_label_contains("link cycle").is_none());
+    assert!(harness.query_by_label("Fix cycles").is_none());
+    assert!(!add_row_enabled(&harness));
+
+    harness.get_by_label("Fix uuids").click();
+    harness.run();
+
+    assert!(harness.query_by_label_contains("share a uuid").is_none());
+    harness.get_by_label_contains("A sub: link cycle runs through: Paint; Sand.");
+    assert!(!add_row_enabled(&harness));
+
+    harness.get_by_label("Fix cycles").click();
+    harness.run();
+
+    assert!(harness.query_by_label_contains("link cycle").is_none());
+    assert!(add_row_enabled(&harness));
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Paint uuid:{a}"),
+            format!("Sand uuid:{b}"),
+            format!("Plan uuid:{c}"),
+            "Copy".to_owned(),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Sub-items under their parents' tags.
 
 #[test]

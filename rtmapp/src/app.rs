@@ -413,7 +413,7 @@ impl App {
             return;
         };
         file.archived_at = Some(now);
-        if !file.repeated_uuids().is_empty() {
+        if file.broken_links().is_some() {
             return;
         }
         let Some(library) = &file.library else {
@@ -522,13 +522,18 @@ impl App {
         self.repos.iter().any(|repo| repo.worker.busy())
     }
 
-    /// Applies `change` to the list at once and writes it when the worker is idle. A file whose
-    /// items share a uuid takes only the fix.
+    /// Applies `change` to the list at once and writes it when the worker is idle. A file with
+    /// broken links takes only the fix of the problem `OpenFile::broken_links` names.
     fn apply(&mut self, change: Change) {
         let Some(file) = self.file_mut() else {
             return;
         };
-        if !matches!(change, Change::RemoveRepeatedUuids) && !file.repeated_uuids().is_empty() {
+        let allowed = match file.broken_links() {
+            None => true,
+            Some(BrokenLinks::RepeatedUuids(_)) => matches!(change, Change::RemoveRepeatedUuids),
+            Some(BrokenLinks::Cycles(_)) => matches!(change, Change::RemoveLinkCycles),
+        };
+        if !allowed {
             return;
         }
         let Some(library) = &mut file.library else {
@@ -679,10 +684,15 @@ impl App {
             form.confirm_move = None;
             return;
         };
-        if target_file.is_some_and(|file| !file.repeated_uuids().is_empty()) {
-            form.error = Some(format!(
-                "{target_name} has items that share a uuid; fix them there first."
-            ));
+        if let Some(broken) = target_file.and_then(OpenFile::broken_links) {
+            form.error = Some(match broken {
+                BrokenLinks::RepeatedUuids(_) => {
+                    format!("{target_name} has items that share a uuid; fix them there first.")
+                }
+                BrokenLinks::Cycles(_) => {
+                    format!("{target_name} has a link cycle; fix it there first.")
+                }
+            });
             form.confirm_move = None;
             return;
         }
@@ -1016,7 +1026,7 @@ impl App {
             .files
             .iter()
             .filter(|file| file.library.is_some() && active.is_none_or(|path| !file.is(path)))
-            .filter(|file| file.repeated_uuids().is_empty())
+            .filter(|file| file.broken_links().is_none())
             .map(|file| MoveTarget {
                 path: file.path.clone(),
                 name: file.name.clone(),
@@ -1025,7 +1035,7 @@ impl App {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
-        if !file.repeated_uuids().is_empty() {
+        if file.broken_links().is_some() {
             return;
         }
         let Some(item) = file.library.as_ref().and_then(|l| l.items.get(index)) else {
@@ -1039,19 +1049,24 @@ impl App {
         file.stale = false;
     }
 
-    /// Refuses Save, Delete or Move when a pull changed the dialog's item or left items of its
-    /// file sharing a uuid; true when refused.
+    /// Refuses Save, Delete or Move when a pull changed the dialog's item or broke the links of its
+    /// file; true when refused.
     fn refuse_stale(&mut self) -> bool {
         let Some(file) = self.file() else {
             return false;
         };
-        let reason = if !file.repeated_uuids().is_empty() {
-            "Items in this file share a uuid; close the dialog and fix them first."
-        } else if file.stale {
-            "A sync changed this item, or the sub-items that go with it; close the dialog and \
-             open the item again."
-        } else {
-            return false;
+        let reason = match file.broken_links() {
+            Some(BrokenLinks::RepeatedUuids(_)) => {
+                "Items in this file share a uuid; close the dialog and fix them first."
+            }
+            Some(BrokenLinks::Cycles(_)) => {
+                "Items in this file form a link cycle; close the dialog and fix it first."
+            }
+            None if file.stale => {
+                "A sync changed this item, or the sub-items that go with it; close the dialog and \
+                 open the item again."
+            }
+            None => return false,
         };
         if let Some(form) = &mut self.editing {
             form.error = Some(reason.to_owned());
@@ -1890,7 +1905,7 @@ impl App {
             completing,
         };
         match self.file_mut() {
-            Some(file) if asks && file.repeated_uuids().is_empty() => {
+            Some(file) if asks && file.broken_links().is_none() => {
                 file.completion = Some(change);
             }
             _ => self.apply(change),
@@ -1910,7 +1925,7 @@ impl App {
         // `apply` would drop the item and the input below would be cleared.
         if self
             .file()
-            .is_some_and(|file| !file.repeated_uuids().is_empty())
+            .is_some_and(|file| file.broken_links().is_some())
         {
             return;
         }
@@ -2158,17 +2173,20 @@ impl App {
             ui.label(RichText::new(error).color(p.due));
             ui.add_space(8.0);
         }
-        let repeated = self.repeated_uuid_lines();
-        let mut fix = false;
-        if !repeated.is_empty() {
-            for line in &repeated {
+        let notice = self.broken_links_notice();
+        let blocked = notice.is_some();
+        let mut fix = None;
+        if let Some((lines, button, clicked)) = notice {
+            for line in &lines {
                 ui.label(RichText::new(line).color(p.due));
                 ui.add_space(8.0);
             }
-            fix = theme::primary_button(ui, "Fix uuids").clicked();
+            if theme::primary_button(ui, button).clicked() {
+                fix = Some(clicked);
+            }
             ui.add_space(8.0);
         }
-        self.add_row(ui, p, !repeated.is_empty());
+        self.add_row(ui, p, blocked);
         let row = Frame::new()
             .fill(p.panel)
             .stroke(Stroke::new(1.0, p.border))
@@ -2212,31 +2230,46 @@ impl App {
                 }
             })
             .inner;
-        fix.then_some(Clicked::FixUuids).or(row)
+        fix.or(row)
     }
 
-    /// The error line for each group of items sharing a uuid in the shown file.
-    fn repeated_uuid_lines(&self) -> Vec<String> {
-        let Some(library) = self.library() else {
-            return Vec::new();
+    /// The error lines on the broken links of the shown file, and the button that fixes them.
+    fn broken_links_notice(&self) -> Option<(Vec<String>, &'static str, Clicked)> {
+        let library = self.library()?;
+        let names = |group: &[usize]| {
+            let names: Vec<_> = group
+                .iter()
+                .map(|&i| library.items[i].description.as_str())
+                .collect();
+            names.join("; ")
         };
-        library
-            .repeated_uuids()
-            .into_iter()
-            .map(|group| {
-                let names: Vec<_> = group
-                    .iter()
-                    .map(|&i| library.items[i].description.as_str())
-                    .collect();
-                format!(
-                    "These items share a uuid, so their sub-items cannot be told apart: {}. \
-                     Nothing in this file can be changed until that is fixed: Fix uuids keeps \
-                     the uuid and the sub-items on the first of them and removes it from the \
-                     others.",
-                    names.join("; ")
-                )
-            })
-            .collect()
+        Some(match broken_links(library)? {
+            BrokenLinks::RepeatedUuids(groups) => {
+                let line = |group: &Vec<usize>| {
+                    format!(
+                        "These items share a uuid, so their sub-items cannot be told apart: {}. \
+                         Nothing in this file can be changed until that is fixed: Fix uuids keeps \
+                         the uuid and the sub-items on the first of them and removes it from the \
+                         others.",
+                        names(group)
+                    )
+                };
+                let lines = groups.iter().map(line).collect();
+                (lines, "Fix uuids", Clicked::FixUuids)
+            }
+            BrokenLinks::Cycles(groups) => {
+                let line = |group: &Vec<usize>| {
+                    format!(
+                        "A sub: link cycle runs through: {}. Nothing in this file can be changed \
+                         until that is fixed: Fix cycles removes the sub: tag from every item on \
+                         a cycle.",
+                        names(group)
+                    )
+                };
+                let lines = groups.iter().map(line).collect();
+                (lines, "Fix cycles", Clicked::FixCycles)
+            }
+        })
     }
 }
 
@@ -2278,6 +2311,22 @@ fn ensure_repo<'a>(
         });
     }
     find_repo(repos, Some(key))
+}
+
+/// What keeps a todo file from taking changes, with the indices of the items in each group.
+enum BrokenLinks {
+    RepeatedUuids(Vec<Vec<usize>>),
+    Cycles(Vec<Vec<usize>>),
+}
+
+/// The problem that blocks `library`: repeated uuids come before link cycles, one at a time.
+fn broken_links(library: &TodoLibrary) -> Option<BrokenLinks> {
+    let repeated = library.repeated_uuids();
+    if !repeated.is_empty() {
+        return Some(BrokenLinks::RepeatedUuids(repeated));
+    }
+    let cycles = library.link_cycles();
+    (!cycles.is_empty()).then_some(BrokenLinks::Cycles(cycles))
 }
 
 impl OpenFile {
@@ -2393,16 +2442,14 @@ impl OpenFile {
         ));
     }
 
-    /// The groups of items sharing a uuid; a file with any takes no change but the fix.
-    fn repeated_uuids(&self) -> Vec<Vec<usize>> {
-        self.library
-            .as_ref()
-            .map_or_else(Vec::new, TodoLibrary::repeated_uuids)
+    /// Why the file takes no change but the fix, if anything does.
+    fn broken_links(&self) -> Option<BrokenLinks> {
+        self.library.as_ref().and_then(broken_links)
     }
 
     /// Queues an archive of the item trees done before `cutoff`, written with the next flush.
     fn queue_archive(&mut self, cutoff: NaiveDate) {
-        if !self.repeated_uuids().is_empty() {
+        if self.broken_links().is_some() {
             return;
         }
         self.pending.push(Change::Archive {
@@ -2553,6 +2600,8 @@ impl OpenFile {
         }
         self.seen = state;
         let mut dropped = Vec::new();
+        // shortcut: pending changes are redone even on a file the read found with broken links;
+        // drop them with a note if that is ever seen.
         self.pending.retain(|change| {
             let redone = change.redo(library);
             if !redone {
@@ -2569,7 +2618,7 @@ impl OpenFile {
             ));
         }
         if let Some(change) = &self.completion
-            && (!library.repeated_uuids().is_empty() || !change.redo(&mut library.clone()))
+            && (broken_links(library).is_some() || !change.redo(&mut library.clone()))
         {
             self.completion = None;
             notes.push(
@@ -2658,7 +2707,7 @@ impl eframe::App for App {
         let files_enabled = self.dialog.is_none();
         let archive_enabled = self
             .file()
-            .is_some_and(|file| file.library.is_some() && file.repeated_uuids().is_empty());
+            .is_some_and(|file| file.library.is_some() && file.broken_links().is_none());
         let clicked = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
@@ -2725,6 +2774,7 @@ impl eframe::App for App {
                 }
             }
             Some(Clicked::FixUuids) => self.apply(Change::RemoveRepeatedUuids),
+            Some(Clicked::FixCycles) => self.apply(Change::RemoveLinkCycles),
             None => {}
         }
         if held {
@@ -2827,6 +2877,8 @@ enum Change {
     },
     /// Takes the uuid off every item that repeats an earlier item's.
     RemoveRepeatedUuids,
+    /// Takes the `sub:` off every item on a link cycle.
+    RemoveLinkCycles,
 }
 
 impl Change {
@@ -2904,6 +2956,9 @@ impl Change {
             Change::RemoveRepeatedUuids => {
                 library.remove_repeated_uuids();
             }
+            Change::RemoveLinkCycles => {
+                library.remove_link_cycles();
+            }
         }
         true
     }
@@ -2945,6 +3000,7 @@ impl Change {
                 items => format!("rtm: archive {} items", items.len()),
             },
             Change::RemoveRepeatedUuids => "rtm: remove repeated uuids".to_owned(),
+            Change::RemoveLinkCycles => "rtm: remove link cycles".to_owned(),
         }
     }
 }
@@ -3360,6 +3416,7 @@ enum Clicked {
     Row(RowAction),
     Menu(MenuAction),
     FixUuids,
+    FixCycles,
 }
 
 /// The tab of `file`, painted: its name (red while it has a file line), the full path on hover,
@@ -3612,3 +3669,7 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "tests/app_uuids_tests.rs"]
 mod uuids_tests;
+
+#[cfg(test)]
+#[path = "tests/app_cycles_tests.rs"]
+mod cycles_tests;

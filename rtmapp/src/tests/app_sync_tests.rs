@@ -293,6 +293,22 @@ fn the_fix_of_repeated_uuids_is_committed() {
 }
 
 #[test]
+fn the_fix_of_a_link_cycle_is_committed() {
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let lines = format!("Plan uuid:{uuid} sub:{uuid}\n");
+    let dir = remote_and_clones("sync fix cycles", &lines);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+
+    app.apply(Change::RemoveLinkCycles);
+    wait(&mut app);
+
+    assert_eq!(file_lines(&dir.join("a")), [format!("Plan uuid:{uuid}")]);
+    assert_eq!(subjects(&dir.join("a"), 1), "rtm: remove link cycles");
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_fix_pending_while_a_pull_brings_it_commits_nothing() {
     let dir = remote_and_clones("sync pulled fix", REPEATED);
     let mut app = synced_app(&dir, &dir.join("a/todo.txt"));

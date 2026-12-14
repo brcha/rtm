@@ -87,7 +87,7 @@ pub(crate) fn list_items(source: &Source, filter: &Filter) -> Result<String, Str
     } else {
         lines.join("\n")
     };
-    Ok(with_repeated_uuids(&lib, result))
+    Ok(with_broken_links(&lib, result))
 }
 
 pub(crate) fn list_projects_and_contexts(source: &Source) -> Result<String, String> {
@@ -107,7 +107,7 @@ pub(crate) fn list_projects_and_contexts(source: &Source) -> Result<String, Stri
     } else {
         lines.join("\n")
     };
-    Ok(with_repeated_uuids(&lib, result))
+    Ok(with_broken_links(&lib, result))
 }
 
 pub(crate) fn add_item(source: &Source, line: &str) -> Result<String, String> {
@@ -287,7 +287,7 @@ fn write(
     } else {
         load(source).map_err(refused)?
     };
-    if let Some(message) = repeated_uuids_message(&lib) {
+    if let Some(message) = broken_links_message(&lib) {
         return Err(refused(message));
     }
     let (message, result) = change(&mut lib).map_err(refused)?;
@@ -340,9 +340,31 @@ fn repeated_uuids_message(lib: &TodoLibrary) -> Option<String> {
     (!groups.is_empty()).then(|| groups.join("\n"))
 }
 
-/// `result`, followed by the repeated uuids of `lib` if it has any.
-fn with_repeated_uuids(lib: &TodoLibrary, result: String) -> String {
-    match repeated_uuids_message(lib) {
+/// What to tell the client about `sub:` link cycles, or `None` when there is none.
+fn link_cycles_message(lib: &TodoLibrary) -> Option<String> {
+    let groups: Vec<String> = lib
+        .link_cycles()
+        .iter()
+        .map(|group| {
+            format!(
+                "A sub: link cycle runs through:{}\n\
+                 No change is possible until the user has fixed this. Ask them to run \
+                 'rtmcli fix-cycles' on this\nfile, or to use Fix cycles in rtmapp.",
+                numbered_lines(lib, group)
+            )
+        })
+        .collect();
+    (!groups.is_empty()).then(|| groups.join("\n"))
+}
+
+/// Why `lib` takes no change. Repeated uuids come before link cycles: one problem at a time.
+fn broken_links_message(lib: &TodoLibrary) -> Option<String> {
+    repeated_uuids_message(lib).or_else(|| link_cycles_message(lib))
+}
+
+/// `result`, followed by what blocks changes to `lib`, if anything does.
+fn with_broken_links(lib: &TodoLibrary, result: String) -> String {
+    match broken_links_message(lib) {
         Some(message) => format!("{result}\n\n{message}"),
         None => result,
     }
@@ -437,3 +459,7 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "tests/tools_uuids_tests.rs"]
 mod uuids_tests;
+
+#[cfg(test)]
+#[path = "tests/tools_cycles_tests.rs"]
+mod cycles_tests;
