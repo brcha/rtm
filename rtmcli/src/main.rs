@@ -82,9 +82,12 @@ enum Commands {
     },
     /// Move done items to the file's archive (done.txt next to todo.txt, <name>.done.<ext> for
     /// other files)
+    ///
+    /// An item and its sub-items move only together: a tree stays in the file until every item in
+    /// it is done and, with --older-than, old enough.
     Archive {
         /// Only items completed more than DAYS days ago; a done item without a completion date
-        /// always moves
+        /// counts as old
         #[arg(long, value_name = "DAYS", env = "RTM_ARCHIVE_DAYS")]
         older_than: Option<u32>,
     },
@@ -830,12 +833,22 @@ fn main() {
                     .checked_sub_days(chrono::Days::new(days.into()))
                     .unwrap_or(chrono::NaiveDate::MIN)
             });
+            let held = lib.archivable(cutoff).held.len();
+            let print_held = || {
+                if held > 0 {
+                    println!(
+                        "{held} done item(s) stay in '{file_name}': an item moves only with its \
+                         whole tree"
+                    );
+                }
+            };
             let archived = lib.archive(cutoff).unwrap_or_else(|e| {
                 eprintln!("Error writing archive '{}': {}", archive.display(), e);
                 std::process::exit(1);
             });
             if archived.is_empty() {
                 println!("No items to archive in '{}'", file_name);
+                print_held();
                 return;
             }
             if let Err(e) = lib.save() {
@@ -851,6 +864,7 @@ fn main() {
             for item in &archived {
                 println!("  {}", item);
             }
+            print_held();
             if let Some(repo) = repo {
                 // Checked now that the archive exists: the first archive creates it.
                 if repo.vcs.state(&archive).is_ok_and(|s| s == State::Ignored) {
