@@ -9,7 +9,8 @@ pub mod write_lock;
 pub use todo_context::TodoContext;
 pub use todo_item::{DateFilter, TodoItem, TodoItemLinkError, WordKind, strict_date};
 pub use todo_library::{
-    AddSubItemError, Completion, SymlinkError, TodoLibrary, TreeRow, refuse_symlink, write_atomic,
+    AddSubItemError, Archivable, Completion, SymlinkError, TodoLibrary, TreeRow, refuse_symlink,
+    write_atomic,
 };
 pub use todo_priority::TodoPriority;
 pub use todo_project::TodoProject;

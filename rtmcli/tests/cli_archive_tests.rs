@@ -59,6 +59,7 @@ fn every_done_item_moves_to_done_txt() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Archived 2 item(s)"), "{stdout}");
     assert!(stdout.contains("  x 2026-01-02 Pay rent\n"), "{stdout}");
+    assert!(!stdout.contains("stay in"), "{stdout}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -136,6 +137,64 @@ fn another_file_archives_to_its_own_done_file() {
         fs::read_to_string(dir.join("notes.done.txt")).unwrap(),
         "x Done\n"
     );
+    assert!(!dir.join("done.txt").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The line `archive` adds for `held` done items that stay with their tree.
+fn held_note(held: usize, todo: &Path) -> String {
+    format!(
+        "{held} done item(s) stay in '{}': an item moves only with its whole tree\n",
+        todo.display()
+    )
+}
+
+#[test]
+fn a_done_sub_item_of_an_open_parent_stays_and_is_counted() {
+    let dir = scratch("tree");
+    let todo = dir.join("todo.txt");
+    let held = "Paint uuid:00000000-0000-0000-0000-000000000001\n\
+                x Buy paint sub:00000000-0000-0000-0000-000000000001\n";
+    let tree = "x Garage uuid:00000000-0000-0000-0000-000000000002\n\
+                x Tools sub:00000000-0000-0000-0000-000000000002\n";
+    fs::write(&todo, format!("{held}{tree}x Plain\n")).unwrap();
+
+    let output = run(&mut rtmcli(&todo, &["archive"]));
+
+    assert_eq!(fs::read_to_string(&todo).unwrap(), held);
+    assert_eq!(
+        fs::read_to_string(dir.join("done.txt")).unwrap(),
+        format!("{tree}x Plain\n")
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Archived 3 item(s)"), "{stdout}");
+    assert!(stdout.ends_with(&held_note(1, &todo)), "{stdout}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_tree_held_by_a_recent_item_is_counted_when_nothing_moves() {
+    let dir = scratch("tree age");
+    let todo = dir.join("todo.txt");
+    let content = format!(
+        "x {} Garage uuid:00000000-0000-0000-0000-000000000001\n\
+         x {} Tools sub:00000000-0000-0000-0000-000000000001\n",
+        days_ago(30),
+        days_ago(1)
+    );
+    fs::write(&todo, &content).unwrap();
+
+    let output = run(&mut rtmcli(&todo, &["archive", "--older-than", "7"]));
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "No items to archive in '{}'\n{}",
+            todo.display(),
+            held_note(1, &todo)
+        )
+    );
+    assert_eq!(fs::read_to_string(&todo).unwrap(), content);
     assert!(!dir.join("done.txt").exists());
     fs::remove_dir_all(&dir).unwrap();
 }

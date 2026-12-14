@@ -1512,6 +1512,22 @@ fn archive_commits_the_file_and_its_archive_together() {
 }
 
 #[test]
+fn an_archive_that_would_move_nothing_starts_no_check() {
+    let held = "House uuid:00000000-0000-0000-0000-000000000001\n\
+                x 2026-01-02 Oven sub:00000000-0000-0000-0000-000000000001\n";
+    let dir = remote_and_clones("archive held only", held);
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+
+    archive(&mut app);
+
+    assert!(app.file().unwrap().archive_wait.is_none());
+    wait(&mut app);
+    assert!(!dir.join("a/done.txt").exists());
+    assert_eq!(subjects(&dir.join("a"), 1), "start");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_archive_asked_for_during_a_job_is_written_after_it() {
     let dir = remote_and_clones("archive during job", WITH_DONE);
     let mut app = synced_app(&dir, &dir.join("a/todo.txt"));

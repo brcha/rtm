@@ -146,3 +146,54 @@ fn test_an_ignored_archive_is_left_out_with_a_note() {
     assert_eq!(archive_lines(&source).len(), 2);
     remove(source);
 }
+
+const HELD: &str = "Paint uuid:00000000-0000-0000-0000-000000000001\n\
+                    x 2026-09-15 Buy paint sub:00000000-0000-0000-0000-000000000001\n";
+
+/// The line the result ends with when one done item of `source` stays with its tree.
+fn held_note(source: &Source) -> String {
+    format!(
+        "1 completed item(s) stay in '{}': an item and its sub-items move only together, once \
+         every item of the tree is completed and old enough.",
+        source.path.display()
+    )
+}
+
+#[test]
+fn test_a_done_tree_moves_and_the_held_items_are_counted() {
+    let garage = "x Garage uuid:00000000-0000-0000-0000-000000000002";
+    let tools = "x Tools sub:00000000-0000-0000-0000-000000000002";
+    let source = source_with(&format!("{HELD}{garage}\n{tools}\n"));
+    let result = archive_items(&source, None).unwrap();
+    assert_eq!(
+        result,
+        format!(
+            "Archived 2 item(s) to '{}':\n{garage}\n{tools}\n{}",
+            archive_of(&source).display(),
+            held_note(&source)
+        )
+    );
+    assert_eq!(lines(&source), HELD.lines().collect::<Vec<_>>());
+    assert_eq!(archive_lines(&source), [garage, tools]);
+    remove(source);
+}
+
+#[test]
+fn test_only_held_items_write_and_commit_nothing() {
+    let source = synced_source_with(HELD);
+    let dir = source.path.parent().unwrap();
+    let head = git(dir, &["rev-parse", "HEAD"]);
+    let result = archive_items(&source, None).unwrap();
+    assert_eq!(
+        result,
+        format!(
+            "No items to archive in '{}'.\n{}",
+            source.path.display(),
+            held_note(&source)
+        )
+    );
+    assert!(!archive_of(&source).exists());
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+    remove(source);
+}

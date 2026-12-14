@@ -195,13 +195,18 @@ impl TodoLibrary {
         if index >= self.items.len() {
             return None;
         }
-        let mut marked = self.sub_tree(index).into_iter().peekable();
-        let (removed, kept) = std::mem::take(&mut self.items)
+        Some(self.take_items(self.sub_tree(index)))
+    }
+
+    /// Takes the items at `indices`, ascending and in bounds, out of the list.
+    fn take_items(&mut self, indices: Vec<usize>) -> Vec<TodoItem> {
+        let mut marked = indices.into_iter().peekable();
+        let (taken, kept) = std::mem::take(&mut self.items)
             .into_iter()
             .enumerate()
             .partition::<Vec<_>, _>(|(i, _)| marked.next_if_eq(i).is_some());
         self.items = kept.into_iter().map(|(_, item)| item).collect();
-        Some(removed.into_iter().map(|(_, item)| item).collect())
+        taken.into_iter().map(|(_, item)| item).collect()
     }
 
     /// The indices of the items sharing a `uuid:`, one group per repeated uuid: indices
@@ -252,30 +257,51 @@ impl TodoLibrary {
         path.with_file_name(name)
     }
 
-    /// Moves the done items to `archive_path()`, appending their lines in file order, and returns
-    /// them. With `completed_before`, only items completed before that date move; a done item
-    /// without a completion date counts as old. The archive is written before the items leave
-    /// the library, so an interruption before the caller's `save` duplicates them rather than
-    /// losing them; on an error the library is unchanged. The todo file itself is not saved.
+    /// What `archive` would move and what it would hold back. A tree (an item without a parent,
+    /// see `parents`, and everything below it) moves only when all its items are done and, with
+    /// `completed_before`, completed before that date; a done item without a completion date
+    /// counts as old. Writes nothing.
+    pub fn archivable(&self, completed_before: Option<NaiveDate>) -> Archivable {
+        let old: Vec<bool> = self
+            .items
+            .iter()
+            .map(|item| {
+                item.done
+                    && match (completed_before, item.completion_date) {
+                        (Some(cutoff), Some(completed)) => completed < cutoff,
+                        _ => true,
+                    }
+            })
+            .collect();
+        let parents = self.parents();
+        let roots: Vec<usize> = (0..old.len())
+            .map(|i| chain(&parents, i).last().unwrap_or(i))
+            .collect();
+        let mut whole = vec![true; old.len()];
+        for (i, &root) in roots.iter().enumerate() {
+            whole[root] &= old[i];
+        }
+        let (moved, held) = (0..old.len())
+            .filter(|&i| old[i])
+            .partition(|&i| whole[roots[i]]);
+        Archivable { moved, held }
+    }
+
+    /// Moves the trees `archivable` names to `archive_path()`, appending their lines in file
+    /// order, and returns the moved items. The archive is written before the items leave the
+    /// library, so an interruption before the caller's `save` duplicates them rather than losing
+    /// them; on an error the library is unchanged. The todo file itself is not saved.
     pub fn archive(
         &mut self,
         completed_before: Option<NaiveDate>,
     ) -> Result<Vec<TodoItem>, std::io::Error> {
-        let archived = |item: &TodoItem| {
-            item.done
-                && match (completed_before, item.completion_date) {
-                    (Some(cutoff), Some(completed)) => completed < cutoff,
-                    _ => true,
-                }
-        };
-        if !self.items.iter().any(archived) {
+        let moved = self.archivable(completed_before).moved;
+        if moved.is_empty() {
             return Ok(Vec::new());
         }
-        let mut text: String = self
-            .items
+        let mut text: String = moved
             .iter()
-            .filter(|item| archived(item))
-            .map(|item| format!("{item}\n"))
+            .map(|&i| format!("{}\n", self.items[i]))
             .collect();
         let mut file = OpenOptions::new()
             .read(true)
@@ -291,11 +317,7 @@ impl TodoLibrary {
             }
         }
         file.write_all(text.as_bytes())?;
-        let (moved, kept) = std::mem::take(&mut self.items)
-            .into_iter()
-            .partition(|item| archived(item));
-        self.items = kept;
-        Ok(moved)
+        Ok(self.take_items(moved))
     }
 
     pub fn list_items(&self) -> &Vec<TodoItem> {
@@ -545,6 +567,16 @@ pub struct Completion {
     pub completed: Vec<usize>,
     /// The next occurrences appended; the copies of their sub-items are not listed.
     pub next: Vec<usize>,
+}
+
+/// What an archive finds, as ascending indices into `items`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Archivable {
+    /// The items `archive` moves.
+    pub moved: Vec<usize>,
+    /// The done items old enough on their own that stay, as their tree has an open or a newer
+    /// item.
+    pub held: Vec<usize>,
 }
 
 /// One row of `TodoLibrary::tree_order`: an index into `items` and its depth, 0 at the top.

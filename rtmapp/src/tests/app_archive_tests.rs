@@ -19,32 +19,6 @@ fn todo_path(app: &App) -> PathBuf {
 }
 
 #[test]
-fn archivable_agrees_with_the_library() {
-    let dir = temp_dir("archive predicate");
-    let cutoff = Local::now().date_naive() - Days::new(7);
-    let lines = [
-        "Open".to_owned(),
-        format!("x {} Old", days_ago(30)),
-        format!("x {} Recent", days_ago(1)),
-        format!("x {} On the cutoff", days_ago(7)),
-        "x Undated".to_owned(),
-        format!("x {} {} With both dates", days_ago(8), days_ago(40)),
-    ];
-    let file = dir.join("todo.txt");
-    std::fs::write(&file, lines.join("\n")).unwrap();
-    let mut library = load_library(&file).unwrap();
-    let expected: Vec<TodoItem> = library
-        .items
-        .iter()
-        .filter(|item| archivable(item, cutoff))
-        .cloned()
-        .collect();
-    assert_eq!(library.archive(Some(cutoff)).unwrap(), expected);
-    assert_eq!(expected.len(), 3);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn the_commit_message_names_one_item_or_counts_them() {
     let item = |line: &str| line.parse::<TodoItem>().unwrap();
     let cutoff = Local::now().date_naive();
@@ -125,6 +99,45 @@ fn automatic_archiving_runs_on_open_and_then_once_a_day() {
         done_lines(&dir),
         [format!("x {old} First"), format!("x {old} Second")]
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_done_sub_item_of_an_open_parent_starts_no_archive() {
+    let dir = temp_dir("archive held sub-item");
+    let contents = format!(
+        "House uuid:00000000-0000-0000-0000-000000000001\n\
+         x {} Oven sub:00000000-0000-0000-0000-000000000001\n",
+        days_ago(60)
+    );
+    let mut app = app_with(&dir, &contents);
+
+    app.archive(&todo_path(&app), Instant::now());
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("todo.txt")).unwrap(),
+        contents
+    );
+    assert!(!dir.join("done.txt").exists());
+    assert!(app.file().unwrap().pending.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn automatic_archiving_moves_a_done_tree_whole() {
+    let dir = temp_dir("archive tree");
+    let (old, recent) = (days_ago(60), days_ago(1));
+    let house = format!("x {old} House uuid:00000000-0000-0000-0000-000000000001");
+    let oven = format!("x {old} Oven sub:00000000-0000-0000-0000-000000000001");
+    let garden = format!("x {old} Garden uuid:00000000-0000-0000-0000-000000000002");
+    let lawn = format!("x {recent} Lawn sub:00000000-0000-0000-0000-000000000002");
+    let mut app = app_with(&dir, &format!("{house}\n{garden}\n{oven}\n{lawn}\n"));
+    app.config.auto_archive = true;
+
+    app.archive_due(Instant::now());
+
+    assert_eq!(file_lines(&dir), [garden, lawn]);
+    assert_eq!(done_lines(&dir), [house, oven]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -355,28 +368,33 @@ fn an_archive_waits_for_the_answer_about_sub_items() {
                    sub:00000000-0000-0000-0000-000000000001";
     let oven = "Oven sub:00000000-0000-0000-0000-000000000002";
     let kitchen = format!("x {} {kitchen}", days_ago(60));
+    let paid = format!("x {} Paid", days_ago(60));
     for yes in [true, false] {
         let dir = temp_dir(&format!("archive held by question {yes}"));
-        let mut app = app_with(&dir, &format!("{house}\n{kitchen}\n{oven}\n"));
+        let mut app = app_with(&dir, &format!("{house}\n{kitchen}\n{oven}\n{paid}\n"));
         app.config.auto_archive = true;
 
         app.toggle(0);
         app.archive_due(Instant::now());
-        assert_eq!(file_lines(&dir), [house, &kitchen, oven]);
+        assert_eq!(file_lines(&dir), [house, &kitchen, oven, &paid]);
 
         app.answer_completion(yes);
 
         assert_eq!(errors(&app), Vec::<&str>::new());
-        assert_eq!(done_lines(&dir), [kitchen.as_str()]);
+        assert_eq!(done_lines(&dir), [paid.as_str()]);
         let lines = file_lines(&dir);
         if yes {
             let today = Local::now().date_naive();
             assert_eq!(
                 lines,
-                [format!("x {today} {house}"), format!("x {today} {oven}")]
+                [
+                    format!("x {today} {house}"),
+                    kitchen.clone(),
+                    format!("x {today} {oven}")
+                ]
             );
         } else {
-            assert_eq!(lines, [house, oven]);
+            assert_eq!(lines, [house, &kitchen, oven]);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

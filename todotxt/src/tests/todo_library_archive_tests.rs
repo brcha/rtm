@@ -127,3 +127,87 @@ fn archive_that_cannot_write_leaves_the_library_unchanged() {
     assert_eq!(lines(&lib), ["x Done", "Open"]);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn archive_keeps_a_tree_with_an_open_item() {
+    let (dir, mut lib) = scratch(
+        "Open parent uuid:00000000-0000-0000-0000-000000000001\n\
+         x Done sub-item sub:00000000-0000-0000-0000-000000000001\n\
+         x Done parent uuid:00000000-0000-0000-0000-000000000002\n\
+         Open sub-item sub:00000000-0000-0000-0000-000000000002\n",
+    );
+    let before = lines(&lib);
+    let found = lib.archivable(None);
+    assert_eq!((found.moved, found.held), (vec![], vec![1, 2]));
+    assert!(lib.archive(None).unwrap().is_empty());
+    assert_eq!(lines(&lib), before);
+    assert!(!dir.join("done.txt").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn archive_moves_a_done_tree_whole_in_file_order() {
+    let grandchild = "x Grandchild  +p sub:00000000-0000-0000-0000-000000000002";
+    let root = "x 2026-11-01 Root uuid:00000000-0000-0000-0000-000000000001";
+    let child = "x Child uuid:00000000-0000-0000-0000-000000000002 \
+                 sub:00000000-0000-0000-0000-000000000001";
+    let (dir, mut lib) = scratch(&format!("{grandchild}\nOpen\n{root}\n{child}\n"));
+    assert_eq!(lib.archive(None).unwrap().len(), 3);
+    assert_eq!(lines(&lib), ["Open"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("done.txt")).unwrap(),
+        format!("{grandchild}\n{root}\n{child}\n")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn archive_before_a_date_holds_a_tree_with_one_newer_item() {
+    let (dir, mut lib) = scratch(
+        "x 2026-11-01 Parent uuid:00000000-0000-0000-0000-000000000001\n\
+         x 2026-11-10 On the day sub:00000000-0000-0000-0000-000000000001\n\
+         x Undated sub:00000000-0000-0000-0000-000000000001\n\
+         x 2026-11-01 Old parent uuid:00000000-0000-0000-0000-000000000002\n\
+         x 2026-11-02 Old sub-item sub:00000000-0000-0000-0000-000000000002\n",
+    );
+    let cutoff = Some(date("2026-11-10"));
+    let found = lib.archivable(cutoff);
+    assert_eq!((&found.moved, &found.held), (&vec![3, 4], &vec![0, 2]));
+    assert!(!dir.join("done.txt").exists());
+    let named: Vec<TodoItem> = found.moved.iter().map(|&i| lib.items[i].clone()).collect();
+    assert_eq!(lib.archive(cutoff).unwrap(), named);
+    assert_eq!(lib.items.len(), 3);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn archive_treats_an_item_with_a_missing_parent_as_a_tree_of_its_own() {
+    let orphan = "x Orphan uuid:00000000-0000-0000-0000-000000000002 \
+                  sub:00000000-0000-0000-0000-000000000009";
+    let child = "x Its sub-item sub:00000000-0000-0000-0000-000000000002";
+    let (dir, mut lib) = scratch(&format!("Open\n{orphan}\n{child}\n"));
+    lib.archive(None).unwrap();
+    assert_eq!(lines(&lib), ["Open"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("done.txt")).unwrap(),
+        format!("{orphan}\n{child}\n")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn archive_treats_each_item_of_a_link_cycle_as_a_tree_of_its_own() {
+    let done = "x Done uuid:00000000-0000-0000-0000-000000000001 \
+                sub:00000000-0000-0000-0000-000000000002";
+    let open = "Open uuid:00000000-0000-0000-0000-000000000002 \
+                sub:00000000-0000-0000-0000-000000000001";
+    let below = "x Below sub:00000000-0000-0000-0000-000000000001";
+    let (dir, mut lib) = scratch(&format!("{done}\n{open}\n{below}\n"));
+    lib.archive(None).unwrap();
+    assert_eq!(lines(&lib), [open]);
+    assert_eq!(
+        fs::read_to_string(dir.join("done.txt")).unwrap(),
+        format!("{done}\n{below}\n")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

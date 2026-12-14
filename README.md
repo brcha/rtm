@@ -303,7 +303,13 @@ sub-items of its own. It counts as carrying its parents'
 Archiving moves the done items out of the todo.txt into `done.txt` next to it (a file with another
 name archives to `<name>.done.<ext>`, for example `notes.done.txt`). To keep recently completed
 items, give an age in days: items completed more recently stay, and a done item without a
-completion date always moves.
+completion date counts as old.
+
+An item and its [sub-items](#sub-items) are archived together, once every item of the tree is done
+and, with an age, old enough. Until then the done ones stay in the todo.txt, where the desktop app
+hides them unless completed items are shown, and `rtmcli archive` and an AI assistant's tool say
+how many stayed. An item whose parent is not in the file is archived on its own, with its
+sub-items. Archived lines keep their `uuid:` and `sub:` tags.
 
 `rtmcli archive` archives and lists what it moved. Give the age with `--older-than` or
 `RTM_ARCHIVE_DAYS`:
