@@ -59,6 +59,118 @@ fn uncompleting_clears_the_completion_date_on_disk() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+const TREE: &str = "House uuid:00000000-0000-0000-0000-000000000001\n\
+                    Kitchen sub:00000000-0000-0000-0000-000000000001\n\
+                    x 2026-01-05 Garden sub:00000000-0000-0000-0000-000000000001\n\
+                    Porch sub:00000000-0000-0000-0000-000000000001\n";
+
+#[test]
+fn completing_an_item_with_open_sub_items_asks_first() {
+    let dir = temp_dir("complete tree");
+    let mut app = app_with(&dir, TREE);
+    let original: Vec<&str> = TREE.lines().collect();
+
+    app.toggle(0);
+
+    let Some(super::Change::Toggle { completing, .. }) = &app.file().unwrap().completion else {
+        panic!("no question");
+    };
+    assert_eq!(completing.len(), 3);
+    assert_eq!(file_lines(&dir), original);
+
+    app.answer_completion(false);
+    assert!(!app.modal_open());
+    assert_eq!(file_lines(&dir), original);
+
+    app.toggle(0);
+    app.answer_completion(true);
+
+    assert!(!app.modal_open());
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let today = chrono::Local::now().date_naive();
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("x {today} {}", original[0]),
+            format!("x {today} {}", original[1]),
+            original[2].to_owned(),
+            format!("x {today} {}", original[3]),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn completing_an_item_whose_sub_items_are_done_does_not_ask() {
+    let dir = temp_dir("complete done tree");
+    let mut app = app_with(
+        &dir,
+        "House uuid:00000000-0000-0000-0000-000000000001\n\
+         x 2026-01-05 Kitchen sub:00000000-0000-0000-0000-000000000001\n",
+    );
+
+    app.toggle(0);
+
+    assert!(!app.modal_open());
+    assert!(
+        file_lines(&dir)[0].starts_with("x "),
+        "{:?}",
+        file_lines(&dir)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reopening_takes_the_parents_and_leaves_the_sub_items() {
+    let dir = temp_dir("reopen tree");
+    let house = "House uuid:00000000-0000-0000-0000-000000000001";
+    let kitchen = "Kitchen sub:00000000-0000-0000-0000-000000000001";
+    let mut app = app_with(
+        &dir,
+        &format!("x 2026-01-05 {house}\nx 2026-01-05 {kitchen}\n"),
+    );
+
+    app.toggle(1);
+    assert_eq!(file_lines(&dir), [house, kitchen]);
+
+    app.toggle(0);
+    app.answer_completion(true);
+    app.toggle(0);
+
+    assert!(!app.modal_open());
+    let lines = file_lines(&dir);
+    assert_eq!(lines[0], house);
+    assert!(lines[1].starts_with("x "), "{lines:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_with_repeated_uuids_is_not_asked_about() {
+    let dir = temp_dir("complete repeated");
+    let contents = "House uuid:00000000-0000-0000-0000-000000000001\n\
+                    Copy uuid:00000000-0000-0000-0000-000000000001\n\
+                    Kitchen sub:00000000-0000-0000-0000-000000000001\n";
+    let mut app = app_with(&dir, contents);
+
+    app.toggle(0);
+
+    assert!(!app.modal_open());
+    assert_eq!(file_lines(&dir), contents.lines().collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_question_counts_the_open_sub_items() {
+    assert_eq!(
+        super::complete_title(1),
+        "Complete this item and its 1 open sub-item?"
+    );
+    assert_eq!(
+        super::complete_title(2),
+        "Complete this item and its 2 open sub-items?"
+    );
+}
+
 #[test]
 fn toggling_an_index_past_the_end_changes_nothing() {
     let dir = temp_dir("past-end");

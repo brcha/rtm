@@ -104,13 +104,87 @@ fn test_completing_a_recurring_item_with_sub_items_does_not_report_a_copy_as_the
     let [completed, vacuum, dust, next, vacuum_copy, dust_copy] = saved.as_slice() else {
         panic!("three added lines: {saved:?}");
     };
-    assert_eq!(result, format!("Completed 1 {completed}\nNext: 4 {next}"));
+    assert_eq!(
+        result,
+        format!(
+            "Completed 3 items (the item and its open sub-items):\n\
+             1 {completed}\n2 {vacuum}\n3 {dust}\nNext: 4 {next}"
+        )
+    );
     assert_eq!(completed, &format!("x {today} {}", original[0]));
-    assert_eq!([vacuum, dust], [&original[1], &original[2]]);
+    for (sub, line) in [vacuum, dust].into_iter().zip(&original[1..]) {
+        assert_eq!(sub, &format!("x {today} {line}"));
+    }
     let uuid = next.parse::<TodoItem>().unwrap().uuid.unwrap();
     assert_ne!(uuid.to_string(), parent);
     assert_eq!(vacuum_copy, &format!("{today} Vacuum sub:{uuid}"));
     assert_eq!(dust_copy, &format!("{today} Dust sub:{uuid}"));
+    remove(source);
+}
+
+#[test]
+fn test_completing_a_parent_lists_every_item_completed() {
+    let parent = "00000000-0000-0000-0000-000000000001";
+    let original = [
+        format!("House uuid:{parent}"),
+        format!("Kitchen sub:{parent}"),
+        format!("x 2026-01-05 Garden sub:{parent}"),
+        format!("Porch sub:{parent}"),
+    ];
+    let source = source_with(&format!("{}\n", original.join("\n")));
+    let today = Local::now().date_naive();
+    let result = complete_item(&source, 1, &original[0]).unwrap();
+    assert_eq!(
+        result,
+        format!(
+            "Completed 3 items (the item and its open sub-items):\n\
+             1 x {today} {}\n2 x {today} {}\n4 x {today} {}",
+            original[0], original[1], original[3]
+        )
+    );
+    remove(source);
+}
+
+#[test]
+fn test_completing_recurring_sub_items_reports_each_next_occurrence() {
+    let parent = "00000000-0000-0000-0000-000000000001";
+    let original = [
+        format!("House uuid:{parent}"),
+        format!("Water rec:1d sub:{parent}"),
+        format!("Mop rec:1w sub:{parent}"),
+    ];
+    let source = source_with(&format!("{}\n", original.join("\n")));
+    let result = complete_item(&source, 1, &original[0]).unwrap();
+    let saved = lines(&source);
+    let [house, water, mop, next_water, next_mop] = saved.as_slice() else {
+        panic!("two added lines: {saved:?}");
+    };
+    assert_eq!(
+        result,
+        format!(
+            "Completed 3 items (the item and its open sub-items):\n\
+             1 {house}\n2 {water}\n3 {mop}\nNext: 4 {next_water}\nNext: 5 {next_mop}"
+        )
+    );
+    remove(source);
+}
+
+#[test]
+fn test_reopening_a_sub_item_lists_the_parents_reopened_with_it() {
+    let parent = "00000000-0000-0000-0000-000000000001";
+    let original = [
+        format!("x 2026-01-05 House uuid:{parent}"),
+        format!("x 2026-01-05 Kitchen sub:{parent}"),
+    ];
+    let source = source_with(&format!("{}\n", original.join("\n")));
+    let result = uncomplete_item(&source, 2, &original[1]).unwrap();
+    assert_eq!(
+        result,
+        format!(
+            "Reopened 2 items (the item and the completed items above it):\n\
+             2 Kitchen sub:{parent}\n1 House uuid:{parent}"
+        )
+    );
     remove(source);
 }
 

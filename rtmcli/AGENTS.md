@@ -8,6 +8,7 @@ The CLI (clap) on `todotxt`, `rtmsync`, `rtmupdate` and `rtmmcp`.
 - `mcp` takes the file from `-f` or `$TODOTXT` only, never the `todo.txt` fallback, and runs before the write lock and `Repo::find`: its server locks each change itself.
 - Every other command takes the write lock in `main` before `Repo::find` and holds it through its commit and push; `delete` releases it while asking and checks the repository and the item again after a yes.
 - `complete` and `delete` find their items before the pull and again, by equal line, after it; a changed or vanished item writes nothing.
+- `complete` completes only the selected items that are not below another selected one; the library completes what is below them.
 - `--commit-changes` deliberately has no environment variable.
 - No option may take `-V` as its short form (clap's `--version`).
 - Only one test in `tests/cli_mcp_tests.rs` may complete the MCP handshake: servers with one parent process count as one client.

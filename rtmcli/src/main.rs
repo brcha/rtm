@@ -59,7 +59,7 @@ enum Commands {
         /// Todo description in Todo.txt format
         description: String,
     },
-    /// Complete items by filter or identifier
+    /// Complete items and their sub-items, by filter or identifier
     Complete {
         /// First arg: filter or identifier
         arg1: String,
@@ -679,23 +679,42 @@ fn main() {
                 indices_to_complete.push(i);
             }
 
-            for &i in &indices_to_complete {
-                lib.complete_item(i).unwrap();
-            }
+            // Only the selected items that are not below another selected one: the library
+            // completes what is below them, so the order of the lines does not matter.
+            let tops: Vec<usize> = lib
+                .tree_order(&indices_to_complete)
+                .into_iter()
+                .filter(|row| row.depth == 0)
+                .map(|row| row.index)
+                .collect();
+            // Read before the line is completed.
+            let only = match tops.as_slice() {
+                [one] => Some(lib.list_items()[*one].without_links()),
+                _ => None,
+            };
+            // A tree is empty when an earlier one reached its item through a link cycle.
+            let trees: Vec<(usize, Vec<usize>)> = tops
+                .into_iter()
+                .map(|top| (top, lib.complete_item(top).unwrap().completed))
+                .filter(|(_, completed)| !completed.is_empty())
+                .collect();
+            let count: usize = trees.iter().map(|(_, completed)| completed.len()).sum();
 
             if !indices_to_complete.is_empty() {
                 if let Err(e) = lib.save() {
                     eprintln!("Error saving file: {}", e);
                     std::process::exit(1);
                 }
-                println!(
-                    "Completed {} item(s) in '{}'",
-                    indices_to_complete.len(),
-                    file_name
-                );
-                let message = match targets.as_slice() {
-                    [one] => format!("rtm: complete {}", one.without_links()),
-                    many => format!("rtm: complete {} items", many.len()),
+                println!("Completed {count} item(s) in '{file_name}':");
+                for (top, completed) in &trees {
+                    println!("{}", lib.list_items()[*top]);
+                    for &i in completed.iter().filter(|&i| i != top) {
+                        println!("  {}", lib.list_items()[i]);
+                    }
+                }
+                let message = match only {
+                    Some(item) => format!("rtm: complete {item}"),
+                    None => format!("rtm: complete {count} items"),
                 };
                 if let Some(repo) = repo {
                     repo.commit_and_sync(&message);

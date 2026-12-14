@@ -281,6 +281,23 @@ written, and each row shows only its own tags. Date filters and the desktop app'
 look at each item on its own. Other todo.txt programs do not know this rule and show fewer items
 for the same filter.
 
+## Sub-items
+
+An item whose `sub:` tag holds another item's `uuid:` is a sub-item of that item and can have
+sub-items of its own. It counts as carrying its parents'
+[projects and contexts](#projects-and-contexts).
+
+- Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
+  assistant do it at once and list what they completed; the desktop app asks first.
+- Completing the last open sub-item leaves the parent open.
+- Reopening a sub-item, in the desktop app or through an AI assistant, reopens the completed items
+  above it. Reopening a parent leaves its sub-items completed.
+- A recurring sub-item completed while its parent stays open gets its next occurrence under that
+  parent. Completed together with parents that do not recur, it gets its next occurrence as a
+  top-level item.
+- The next occurrence of a recurring item gets open copies of its sub-items, a recurring sub-item
+  among them once.
+
 ## Archiving done items
 
 Archiving moves the done items out of the todo.txt into `done.txt` next to it (a file with another
