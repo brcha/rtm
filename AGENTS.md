@@ -40,7 +40,7 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 - Verify Nix changes with the flake (`nix build .#…`, `nix develop`, `nix flake check`), not `nix-build` or `nix-shell`, which use the caller's channel.
 - Never run an installed `rtmapp` or `rtmcli`, not even `--version`; build from the checkout and use scratch todo files and a scratch config.
 - **Jira** (https://brcha.atlassian.net, space RTM): Open → In Progress → Code Review when the PR opens → Done after the merge; To Verify is for manual checks, never review.
-- Jira work types Epic, Story, Task, Bug, Spike; an epic is the parent field; links "depends on", "blocks", "relates to"; access through the Atlassian MCP or `~/.config/rtm-jira/env`.
+- Jira work types Epic, Story, Task, Bug, Spike; an epic is the parent field; links "depends on", "blocks", "relates to"; access through the Atlassian MCP or REST with the `JIRA_SITE`, `JIRA_EMAIL` and `JIRA_API_TOKEN` environment variables.
 - Bug examples in rtm: a label misspelt "Ldoa" for "Load"; a deviation from the todo.txt specification.
 - A Story in rtm is new or changed behaviour a user can see in rtmapp, rtmcli, the MCP server or the website (a new page or a visible change to one).
 - GitHub issues are user reports from `.github/ISSUE_TEMPLATE/` (change with `site/content/report.md`); work from one gets a Jira issue, the PR may say `Closes #N`; never link the private Jira in user-facing text.
