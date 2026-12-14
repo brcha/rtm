@@ -1,4 +1,8 @@
+use super::support_tests::library;
 use super::*;
+
+const HOUSE: &str = "00000000-0000-0000-0000-000000000001";
+const KITCHEN: &str = "00000000-0000-0000-0000-000000000002";
 
 #[test]
 fn test_complete_item() {
@@ -403,4 +407,56 @@ fn a_strict_recurrence_without_dates_is_due_from_today() {
     let today = chrono::Local::now().date_naive();
     assert_eq!(lib.items[1].due, Some(today + chrono::Duration::days(3)));
     assert_eq!(lib.items[1].threshold, None);
+}
+
+fn done(lib: &TodoLibrary) -> Vec<bool> {
+    lib.items.iter().map(|item| item.done).collect()
+}
+
+#[test]
+fn reopening_a_sub_item_reopens_every_done_item_above_it() {
+    let mut lib = library(&[
+        format!("x 2026-01-05 House uuid:{HOUSE}"),
+        format!("x 2026-01-05 Kitchen sub:{HOUSE} uuid:{KITCHEN}"),
+        format!("x 2026-01-05 Sink sub:{KITCHEN}"),
+    ]);
+    assert_eq!(lib.uncomplete_item(2), Some(vec![2, 1, 0]));
+    assert_eq!(done(&lib), [false, false, false]);
+    assert!(lib.items.iter().all(|item| item.completion_date.is_none()));
+}
+
+#[test]
+fn an_open_item_between_two_done_ones_is_not_reported_as_reopened() {
+    let mut lib = library(&[
+        format!("x 2026-01-05 House uuid:{HOUSE}"),
+        format!("Kitchen sub:{HOUSE} uuid:{KITCHEN}"),
+        format!("x 2026-01-05 Sink sub:{KITCHEN}"),
+    ]);
+    assert_eq!(lib.uncomplete_item(2), Some(vec![2, 0]));
+    assert_eq!(done(&lib), [false, false, false]);
+}
+
+#[test]
+fn reopening_a_parent_leaves_the_items_below_and_beside_it_done() {
+    let mut lib = library(&[
+        format!("x 2026-01-05 House uuid:{HOUSE}"),
+        format!("x 2026-01-05 Kitchen sub:{HOUSE} uuid:{KITCHEN}"),
+        format!("x 2026-01-05 Sink sub:{KITCHEN}"),
+        format!("x 2026-01-05 Garden sub:{HOUSE}"),
+    ]);
+    assert_eq!(lib.uncomplete_item(1), Some(vec![1, 0]));
+    assert_eq!(done(&lib), [false, false, true, true]);
+}
+
+#[test]
+fn an_item_with_a_missing_parent_or_on_a_cycle_reopens_alone() {
+    let mut lib = library(&[format!("x 2026-01-05 Sink sub:{KITCHEN}")]);
+    assert_eq!(lib.uncomplete_item(0), Some(vec![0]));
+
+    let mut lib = library(&[
+        format!("x 2026-01-05 House uuid:{HOUSE} sub:{KITCHEN}"),
+        format!("x 2026-01-05 Kitchen uuid:{KITCHEN} sub:{HOUSE}"),
+    ]);
+    assert_eq!(lib.uncomplete_item(0), Some(vec![0]));
+    assert_eq!(done(&lib), [false, true]);
 }

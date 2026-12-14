@@ -420,16 +420,22 @@ impl TodoLibrary {
             }));
     }
 
-    /// Reopens the item at `index`. Returns the indices of the items it reopened, or `None` if
-    /// `index` is out of bounds.
+    /// Reopens the item at `index` and every done item above it. Returns the indices of the items
+    /// it reopened, the item first and then nearest parent first, or `None` if `index` is out of
+    /// bounds.
     pub fn uncomplete_item(&mut self, index: usize) -> Option<Vec<usize>> {
         if index >= self.items.len() {
             return None;
         }
-        self.items[index].done = false;
-        self.items[index].completion_date = None;
-        // The priority stays; `Display` writes it as `(X)` again on an open line.
-        Some(vec![index])
+        let reopened: Vec<usize> = chain(&self.parents(), index)
+            .filter(|&i| self.items[i].done)
+            .collect();
+        for &i in &reopened {
+            self.items[i].done = false;
+            self.items[i].completion_date = None;
+            // The priority stays; `Display` writes it as `(X)` again on an open line.
+        }
+        Some(reopened)
     }
 
     /// Puts `item` in place of the item at `index`, keeping its position, and returns the old
