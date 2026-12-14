@@ -648,8 +648,9 @@ impl App {
 
     /// Moves the edit dialog's item, with its sub-items, to the open file at `target`. The dialog's
     /// fields are applied first, as Save does, and refused as Save refuses them. The target gets the
-    /// edited item and the sub-items (`Change::MoveIn`); the source loses the original item and its
-    /// sub-items (`Change::MoveOut`), written only once the target has been written.
+    /// edited item, as a top-level item without its `sub:`, and the sub-items (`Change::MoveIn`);
+    /// the source loses the original item and its sub-items (`Change::MoveOut`), written only once
+    /// the target has been written.
     fn move_item(&mut self, target: &Path) {
         if self.refuse_stale() {
             return;
@@ -712,6 +713,8 @@ impl App {
         let mut items = removing.clone();
         if let Some(item) = items.iter_mut().find(|item| **item == original) {
             *item = edited.clone();
+            // The parent stays in the source.
+            item.sub = None;
         }
         let target_library = target_file.and_then(|file| file.library.as_ref());
         if target_library.is_some_and(|library| holds_uuid(library, &items)) {
@@ -2850,8 +2853,8 @@ enum Change {
         original: TodoItem,
         removing: Vec<TodoItem>,
     },
-    /// The arriving half of move `id`: appends the moved items, unchanged, to the target; `from` is
-    /// the source's tab label.
+    /// The arriving half of move `id`: appends `items` to the target as they are here, the moved
+    /// item already without its `sub:`; `from` is the source's tab label.
     MoveIn {
         items: Vec<TodoItem>,
         from: String,
@@ -2915,8 +2918,8 @@ impl Change {
                 };
                 library.items[index] = edited.clone();
             }
-            // Not through `add_item`, which gives an item without one a creation date: a moved
-            // item arrives as it was.
+            // Not through `add_item`, which gives an item without one a creation date: a move
+            // adds none.
             Change::MoveIn { items, .. } => {
                 // A pull may have brought one of the uuids into the target since the move.
                 if holds_uuid(library, items) {
