@@ -10,6 +10,7 @@ fn a_commit_message_names_only_the_description() {
         index: 0,
         item,
         seed: Uuid::new_v4(),
+        completing: Vec::new(),
     };
     assert_eq!(change.describe(), "rtm: complete Pay bill");
 }
@@ -26,12 +27,30 @@ fn a_completion_redone_on_an_equal_list_makes_the_same_items() {
         index: 0,
         item: library.items[0].clone(),
         seed: Uuid::new_v4(),
+        completing: library.items.clone(),
     };
     let (mut first, mut again) = (library.clone(), library);
     assert!(change.redo(&mut first));
     assert!(change.redo(&mut again));
     assert_eq!(first.items.len(), 4);
     assert_eq!(first, again);
+}
+
+#[test]
+fn a_completion_that_would_take_another_sub_item_is_not_redone() {
+    let mut library = TodoLibrary::new("todo.txt".to_owned());
+    library.items = CHECKLIST.lines().map(|l| l.parse().unwrap()).collect();
+    let change = Change::Toggle {
+        index: 0,
+        item: library.items[0].clone(),
+        seed: Uuid::new_v4(),
+        completing: library.items.clone(),
+    };
+    let added = "Dust sub:00000000-0000-0000-0000-000000000001";
+    library.items.push(added.parse().unwrap());
+    let before = library.clone();
+    assert!(!change.redo(&mut library));
+    assert_eq!(library, before);
 }
 
 // Sync: scratch git remotes and clones on local paths, no network.
@@ -171,6 +190,57 @@ fn a_pending_change_is_redone_on_what_the_pull_brought() {
 }
 
 #[test]
+fn a_pull_that_adds_a_sub_item_closes_the_question_and_completes_nothing() {
+    let house = "House uuid:00000000-0000-0000-0000-000000000001";
+    let vacuum = "Vacuum sub:00000000-0000-0000-0000-000000000001";
+    let dust = "Dust sub:00000000-0000-0000-0000-000000000001";
+    let dir = remote_and_clones("sync question", &format!("Bravo\n{house}\n{vacuum}\n"));
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, &format!("{house}\n{vacuum}\n{dust}\n"));
+    sync(&mut app);
+    // Pending while the pull runs, and dropped with its item: both notes are shown.
+    app.toggle(0);
+    app.toggle(1);
+    assert!(app.modal_open());
+    wait(&mut app);
+    assert!(!app.modal_open());
+    assert_eq!(
+        errors(&app),
+        [
+            "A sync changed or removed the item of a change made meanwhile, which was not applied: \
+          rtm: complete Bravo\nA sync changed this item or its sub-items; nothing was completed."
+        ]
+    );
+    assert_eq!(file_lines(&dir.join("a")), [house, vacuum, dust]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pull_that_repeats_a_uuid_closes_the_question() {
+    let house = "House uuid:00000000-0000-0000-0000-000000000001";
+    let vacuum = "Vacuum sub:00000000-0000-0000-0000-000000000001";
+    let plan = "Plan uuid:11111111-1111-4111-8111-111111111111";
+    let copy = "Copy uuid:11111111-1111-4111-8111-111111111111";
+    let dir = remote_and_clones(
+        "sync question uuids",
+        &format!("{house}\n{vacuum}\n{plan}\n"),
+    );
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, &format!("{house}\n{vacuum}\n{plan}\n{copy}\n"));
+    sync(&mut app);
+    app.toggle(0);
+    assert!(app.modal_open());
+    wait(&mut app);
+    assert!(!app.modal_open());
+    assert_eq!(
+        errors(&app),
+        ["A sync changed this item or its sub-items; nothing was completed."]
+    );
+    assert_eq!(file_lines(&dir.join("a")), [house, vacuum, plan, copy]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
     let dir = remote_and_clones("sync replay copies", CHECKLIST);
     let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
@@ -178,6 +248,7 @@ fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
     sync(&mut app);
     let today = Local::now().date_naive();
     app.toggle(0);
+    app.answer_completion(true);
     // The copy of the sub-item, which the completion added.
     app.toggle(3);
     wait(&mut app);

@@ -191,6 +191,8 @@ struct OpenFile {
     /// so a pull that changed either is noticed.
     edited: Option<TodoItem>,
     deleting: Option<Vec<TodoItem>>,
+    /// A completion that takes sub-items too, applied only when `complete_question` is answered.
+    completion: Option<Change>,
     /// A pull changed the edit dialog's item, or what deleting it would remove; Save and Delete
     /// are refused.
     stale: bool,
@@ -1436,6 +1438,52 @@ impl App {
         }
     }
 
+    /// Asks before a completion that takes sub-items too (`toggle`).
+    fn complete_question(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(file) = self.file_mut() else {
+            return;
+        };
+        // A conflict or a declined question closed the file under it.
+        if file.library.is_none() {
+            file.completion = None;
+        }
+        let Some(Change::Toggle { completing, .. }) = &file.completion else {
+            return;
+        };
+        let title = complete_title(completing.len() - 1);
+        let mut answer = None;
+        let cancel = theme::question(
+            ctx,
+            p,
+            "complete-question",
+            &title,
+            "Reopening the item later does not reopen them.",
+            |ui| {
+                if theme::primary_button(ui, "Complete").clicked() {
+                    answer = Some(true);
+                }
+                if theme::secondary_button(ui, "Cancel").clicked() {
+                    answer = Some(false);
+                }
+            },
+        );
+        if cancel {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            self.answer_completion(yes);
+        }
+    }
+
+    fn answer_completion(&mut self, yes: bool) {
+        let change = self.file_mut().and_then(|file| file.completion.take());
+        if let Some(change) = change.filter(|_| yes) {
+            self.apply(change);
+        }
+        // Writes an archive held while the question was open.
+        self.flush();
+    }
+
     /// Shows the open file at `path`, a click on its tab; it is shown at the next start too.
     fn switch(&mut self, path: &Path) {
         if self.editing.is_some() {
@@ -1613,7 +1661,10 @@ impl App {
             || self.about
             || self.confirm_close.is_some()
             || self.file().is_some_and(|file| {
-                file.choose_vcs.is_some() || file.asking.is_some() || file.archive_asking
+                file.choose_vcs.is_some()
+                    || file.asking.is_some()
+                    || file.archive_asking
+                    || file.completion.is_some()
             })
     }
 
@@ -1816,11 +1867,32 @@ impl App {
         }
     }
 
+    /// Completes or reopens the item at `index`. A completion that takes sub-items too is kept
+    /// for `complete_question` instead.
     fn toggle(&mut self, index: usize) {
-        let item = self.library().and_then(|l| l.items.get(index));
-        if let Some(item) = item.cloned() {
-            let seed = Uuid::new_v4();
-            self.apply(Change::Toggle { index, item, seed });
+        let Some(library) = self.library() else {
+            return;
+        };
+        let Some(item) = library.items.get(index).cloned() else {
+            return;
+        };
+        let completing = if item.done {
+            Vec::new()
+        } else {
+            completion_takes(library, index)
+        };
+        let asks = completing.len() > 1;
+        let change = Change::Toggle {
+            index,
+            item,
+            seed: Uuid::new_v4(),
+            completing,
+        };
+        match self.file_mut() {
+            Some(file) if asks && file.repeated_uuids().is_empty() => {
+                file.completion = Some(change);
+            }
+            _ => self.apply(change),
         }
     }
 
@@ -2411,8 +2483,9 @@ impl OpenFile {
         // Nothing is committed while the todo file's question is open, so the archive waits for
         // the answer; written now, it would look like an outside change to the archive later.
         // It also waits while the edit dialog is open on an item here: the dialog keeps its item
-        // by position, which the archive would shift.
-        if self.asking.is_some() || self.edited.is_some() {
+        // by position, which the archive would shift. And while `complete_question` is open: a
+        // done item it moved away could cut sub-items off the item asked about.
+        if self.asking.is_some() || self.edited.is_some() || self.completion.is_some() {
             let (archives, rest) = changes
                 .into_iter()
                 .partition(|change| change.due_archive().is_some());
@@ -2486,12 +2559,24 @@ impl OpenFile {
             }
             redone
         });
+        let mut notes = Vec::new();
         if !dropped.is_empty() {
-            self.error = Some(format!(
+            notes.push(format!(
                 "A sync changed or removed the item of a change made meanwhile, which was not \
                  applied: {}",
                 dropped.join("; ")
             ));
+        }
+        if let Some(change) = &self.completion
+            && (!library.repeated_uuids().is_empty() || !change.redo(&mut library.clone()))
+        {
+            self.completion = None;
+            notes.push(
+                "A sync changed this item or its sub-items; nothing was completed.".to_owned(),
+            );
+        }
+        if !notes.is_empty() {
+            self.error = Some(notes.join("\n"));
         }
         // `edited` is set only while the dialog is open on this file's item.
         let (Some(form), Some(original)) = (form, &self.edited) else {
@@ -2649,6 +2734,7 @@ impl eframe::App for App {
         self.sync_question(&ui.ctx().clone(), p);
         self.archive_question(&ui.ctx().clone(), p);
         self.close_question(&ui.ctx().clone(), p);
+        self.complete_question(&ui.ctx().clone(), p);
         if let Some(form) = &mut self.editing {
             match edit::show(ui.ctx(), p, form) {
                 Some(Outcome::Save) => self.save_edit(),
@@ -2694,11 +2780,13 @@ impl eframe::App for App {
 #[derive(Clone)]
 enum Change {
     Add(TodoItem),
-    /// `seed` makes a redone completion write the same uuids.
+    /// `seed` makes a redone completion write the same uuids. `completing`: the items the
+    /// completion takes, as they were, in file order; empty for a reopening.
     Toggle {
         index: usize,
         item: TodoItem,
         seed: Uuid,
+        completing: Vec<TodoItem>,
     },
     Edit {
         index: usize,
@@ -2746,12 +2834,19 @@ impl Change {
         match self {
             // Sets the creation date when the item has none.
             Change::Add(item) => library.add_item(item.clone()),
-            Change::Toggle { index, item, seed } => {
+            Change::Toggle {
+                index,
+                item,
+                seed,
+                completing,
+            } => {
                 let Some(index) = find_item(&library.items, *index, item) else {
                     return false;
                 };
                 if item.done {
                     library.uncomplete_item(index);
+                } else if completion_takes(library, index) != *completing {
+                    return false;
                 } else {
                     // Appends the next occurrence of a recurring item.
                     library.complete_item_seeded(index, *seed);
@@ -2850,6 +2945,24 @@ impl Change {
             },
             Change::RemoveRepeatedUuids => "rtm: remove repeated uuids".to_owned(),
         }
+    }
+}
+
+/// The items completing the item at `index` takes, as they are now, in file order.
+fn completion_takes(library: &TodoLibrary, index: usize) -> Vec<TodoItem> {
+    let completion = library.clone().complete_item(index).unwrap_or_default();
+    completion
+        .completed
+        .iter()
+        .map(|&i| library.items[i].clone())
+        .collect()
+}
+
+/// The title of `complete_question` for an item with `subs` open sub-items.
+fn complete_title(subs: usize) -> String {
+    match subs {
+        1 => "Complete this item and its 1 open sub-item?".to_owned(),
+        n => format!("Complete this item and its {n} open sub-items?"),
     }
 }
 

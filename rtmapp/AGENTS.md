@@ -16,7 +16,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `system_theme::watch` starts in `main` only, never in `App::with_config`, so tests never read the desktop's colour scheme.
 - The UI thread never blocks (the one exception: at start, before the first frame, `system_theme::watch` waits at most 200 ms for the portal's first answer): git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
 - `flush` takes the write lock, then checks for outside changes, then saves, never in another order.
-- `Change::Toggle` carries the seed of the uuids its completion makes; a change that makes uuids must be redone with the same ones, or later changes lose their items.
+- `Change::Toggle` carries the seed of the uuids its completion makes and the items it takes; a change that makes uuids is redone with the same ones, or later changes lose their items, and a completion that would take other items is dropped.
 - Rows report the item's index in the file, never its place in the filtered list.
 - A file with repeated uuids takes no change but `Change::RemoveRepeatedUuids`: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it, and a new way for a change to enter a file must too.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.

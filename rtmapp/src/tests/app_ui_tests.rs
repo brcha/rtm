@@ -434,6 +434,40 @@ fn deleting_an_item_with_sub_items_asks_and_removes_them_all() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn the_checkbox_of_a_parent_asks_before_completing_its_sub_items() {
+    let dir = temp_dir("ui-complete-tree");
+    let uuid = "11111111-1111-1111-1111-111111111111";
+    let contents = format!("Parent uuid:{uuid}\nChild sub:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+    let title = "Complete this item and its 1 open sub-item?";
+    let tick = |harness: &mut Harness<'_, App>| {
+        harness
+            .get_by_role_and_label(Role::CheckBox, "Parent")
+            .click();
+        harness.run();
+        harness.get_by_label(title);
+    };
+
+    tick(&mut harness);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label(title).is_none());
+    assert_eq!(file_lines(&dir), contents.lines().collect::<Vec<_>>());
+
+    tick(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Complete")
+        .click();
+    harness.run();
+
+    assert!(harness.query_by_label(title).is_none());
+    let done = |line: &str| format!("x {} {line}", today());
+    let expected: Vec<String> = contents.lines().map(done).collect();
+    assert_eq!(file_lines(&dir), expected);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Two identical lines with another between them, so the file shows which of the two changed.
 const TWICE: &str = "Call dentist\nOther\nCall dentist\n";
 
