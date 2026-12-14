@@ -446,3 +446,15 @@ fn a_write_refused_for_a_repeated_uuid_creates_no_commit() {
     assert_eq!(last_subject(&dir.join("a")), "start");
     assert_eq!(git(&dir.join("a"), &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn fix_cycles_commits_and_pushes() {
+    let dir = remote_and_clones(
+        "fix cycles",
+        "Alpha uuid:00000000-0000-0000-0000-00000000000a \
+         sub:00000000-0000-0000-0000-00000000000a\n",
+    );
+    let output = rtmcli(&dir.join("a/todo.txt"), &["fix-cycles"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: remove link cycles");
+}

@@ -93,6 +93,8 @@ enum Commands {
     },
     /// Remove the uuid: tag from every item that repeats an earlier item's uuid
     FixUuids,
+    /// Remove the sub: tag from every item on a link cycle
+    FixCycles,
     /// Pull and push the repository holding the file
     Sync,
     /// Check whether a newer release of rtm exists (the only command that uses the network)
@@ -363,7 +365,15 @@ fn pull_and_reload(repo: Option<&Repo>, lib: &mut TodoLibrary, file_name: &str) 
         eprintln!("Error loading file '{}': {}", file_name, e);
         std::process::exit(1);
     }
-    refuse_repeated_uuids(lib, file_name);
+    refuse(broken_links_message(lib, file_name));
+}
+
+/// The lines of the items at `indices`, each indented on its own line.
+fn indented(lib: &TodoLibrary, indices: &[usize]) -> String {
+    indices
+        .iter()
+        .map(|&i| format!("  {}\n", lib.list_items()[i]))
+        .collect()
 }
 
 /// What to say about items sharing a uuid, or `None` when every uuid is unique.
@@ -372,10 +382,7 @@ fn repeated_uuids_message(lib: &TodoLibrary, file_name: &str) -> Option<String> 
         .repeated_uuids()
         .iter()
         .map(|group| {
-            let lines: String = group
-                .iter()
-                .map(|&i| format!("  {}\n", lib.list_items()[i]))
-                .collect();
+            let lines = indented(lib, group);
             format!(
                 "items in '{file_name}' share a uuid, so their sub-items cannot be told apart:\n\
                  {lines}Run 'rtmcli fix-uuids' on this file: the first of them keeps the uuid and \
@@ -386,16 +393,38 @@ fn repeated_uuids_message(lib: &TodoLibrary, file_name: &str) -> Option<String> 
     (!groups.is_empty()).then(|| groups.join("\n"))
 }
 
-/// Stops a write command on a file whose `sub:` links are ambiguous.
-fn refuse_repeated_uuids(lib: &TodoLibrary, file_name: &str) {
-    if let Some(message) = repeated_uuids_message(lib, file_name) {
+/// What to say about `sub:` link cycles, or `None` when there is none.
+fn link_cycles_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
+    let groups: Vec<String> = lib
+        .link_cycles()
+        .iter()
+        .map(|group| {
+            let lines = indented(lib, group);
+            format!(
+                "sub: links in '{file_name}' form a cycle through:\n\
+                 {lines}Run 'rtmcli fix-cycles' on this file: it removes the sub: tag from every \
+                 item on a cycle."
+            )
+        })
+        .collect();
+    (!groups.is_empty()).then(|| groups.join("\n"))
+}
+
+/// Why the file takes no change. Repeated uuids come before link cycles: one problem at a time.
+fn broken_links_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
+    repeated_uuids_message(lib, file_name).or_else(|| link_cycles_message(lib, file_name))
+}
+
+/// Stops a write command, when there is a `message`, before it changes anything.
+fn refuse(message: Option<String>) {
+    if let Some(message) = message {
         eprintln!("Error: {message}\nNothing was changed.");
         std::process::exit(1);
     }
 }
 
-fn warn_repeated_uuids(lib: &TodoLibrary, file_name: &str) {
-    if let Some(message) = repeated_uuids_message(lib, file_name) {
+fn warn_broken_links(lib: &TodoLibrary, file_name: &str) {
+    if let Some(message) = broken_links_message(lib, file_name) {
         eprintln!("Warning: {message}");
     }
 }
@@ -494,6 +523,7 @@ fn main() {
             | Commands::Delete { .. }
             | Commands::Archive { .. }
             | Commands::FixUuids
+            | Commands::FixCycles
             | Commands::Sync
     );
     let may_pull = !cli.no_sync && rtmsync::root(Path::new(&file_name)).is_some();
@@ -511,7 +541,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            warn_repeated_uuids(&lib, &file_name);
+            warn_broken_links(&lib, &file_name);
 
             let today = Local::now().date_naive();
             let filter = filter.unwrap_or_default();
@@ -539,7 +569,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            warn_repeated_uuids(&lib, &file_name);
+            warn_broken_links(&lib, &file_name);
             let (kind, tags): (&str, Vec<(String, usize)>) =
                 if matches!(cli.command, Commands::Projects) {
                     let tags = lib.projects().into_iter();
@@ -578,7 +608,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            refuse_repeated_uuids(&lib, &file_name);
+            refuse(broken_links_message(&lib, &file_name));
             if let Err(e) = item.check_dates() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -695,11 +725,9 @@ fn main() {
                 [one] => Some(lib.list_items()[*one].without_links()),
                 _ => None,
             };
-            // A tree is empty when an earlier one reached its item through a link cycle.
             let trees: Vec<(usize, Vec<usize>)> = tops
                 .into_iter()
                 .map(|top| (top, lib.complete_item(top).unwrap().completed))
-                .filter(|(_, completed)| !completed.is_empty())
                 .collect();
             let count: usize = trees.iter().map(|(_, completed)| completed.len()).sum();
 
@@ -794,7 +822,7 @@ fn main() {
                     eprintln!("Error loading file '{}': {}", file_name, e);
                     std::process::exit(1);
                 }
-                refuse_repeated_uuids(&lib, &file_name);
+                refuse(broken_links_message(&lib, &file_name));
                 let index = find_again(&lib, &target, &[]);
                 let mut again = lib.remove_item(index).unwrap();
                 again.remove(again.iter().position(|item| *item == target).unwrap());
@@ -826,7 +854,7 @@ fn main() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
-            refuse_repeated_uuids(&lib, &file_name);
+            refuse(broken_links_message(&lib, &file_name));
             let today = Local::now().date_naive();
             let cutoff = older_than.map(|days| {
                 today
@@ -908,6 +936,35 @@ fn main() {
             }
             if let Some(repo) = repo {
                 repo.commit_and_sync("rtm: remove repeated uuids");
+            }
+        }
+        Commands::FixCycles => {
+            if let Some(repo) = repo {
+                repo.sync();
+            }
+            if let Err(e) = lib.load() {
+                eprintln!("Error loading file '{}': {}", file_name, e);
+                std::process::exit(1);
+            }
+            // Only the uuids: the refusal of the other writes would refuse the file to be fixed.
+            refuse(repeated_uuids_message(&lib, &file_name));
+            let changed = lib.remove_link_cycles();
+            if changed.is_empty() {
+                println!("No link cycles in '{}'", file_name);
+                return;
+            }
+            if let Err(e) = lib.save() {
+                eprintln!("Error saving file: {}", e);
+                std::process::exit(1);
+            }
+            println!(
+                "Removed the sub: tag from {} item(s) in '{}':",
+                changed.len(),
+                file_name
+            );
+            print!("{}", indented(&lib, &changed));
+            if let Some(repo) = repo {
+                repo.commit_and_sync("rtm: remove link cycles");
             }
         }
         Commands::Sync => match repo {

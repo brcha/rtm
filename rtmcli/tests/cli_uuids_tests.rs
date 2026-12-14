@@ -250,26 +250,129 @@ fn complete_by_filter_does_not_depend_on_the_order_of_a_tree() {
     assert_eq!(parent_first, sub_first);
 }
 
+/// A cycle of two, an item below one of them and a done item `archive` would move.
+const CYCLE: &str = "Paint uuid:00000000-0000-0000-0000-000000000001 \
+    sub:00000000-0000-0000-0000-000000000002\n\
+    Sand uuid:00000000-0000-0000-0000-000000000002 sub:00000000-0000-0000-0000-000000000001\n\
+    Buy paper +home sub:00000000-0000-0000-0000-000000000001\n\
+    x 2026-01-05 Dust\n";
+
+const PAINT: &str = "Paint uuid:00000000-0000-0000-0000-000000000001";
+const SAND: &str = "Sand uuid:00000000-0000-0000-0000-000000000002";
+
+fn cycle(name: &str) -> PathBuf {
+    let file = scratch(name);
+    std::fs::write(&file, CYCLE).unwrap();
+    file
+}
+
+fn assert_names_the_cycle(stderr: &str) {
+    for expected in [
+        "form a cycle through:\n",
+        &format!("  {PAINT} sub:00000000-0000-0000-0000-000000000002\n"),
+        &format!("  {SAND} sub:00000000-0000-0000-0000-000000000001\n"),
+        "rtmcli fix-cycles",
+    ] {
+        assert!(stderr.contains(expected), "{expected:?} in {stderr}");
+    }
+    assert!(!stderr.contains("Buy paper"), "{stderr}");
+}
+
 #[test]
-fn complete_prints_a_link_cycle_once() {
-    let file = scratch("completed cycle");
-    let original = [
-        "A uuid:00000000-0000-0000-0000-000000000001 sub:00000000-0000-0000-0000-000000000002",
-        "B uuid:00000000-0000-0000-0000-000000000002 sub:00000000-0000-0000-0000-000000000001",
-    ];
-    std::fs::write(&file, format!("{}\n", original.join("\n"))).unwrap();
-    let today = Local::now().date_naive();
-    let output = rtmcli(&file, &["complete", "all"]);
+fn write_commands_refuse_a_link_cycle() {
+    let file = cycle("refused write");
+    for args in [
+        &["add", "Buy milk"][..],
+        &["complete", "1"],
+        &["delete", "1", "--yes"],
+        &["archive"],
+    ] {
+        let output = rtmcli(&file, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Error: sub: links in "), "{stderr}");
+        assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
+        assert_names_the_cycle(&stderr);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), CYCLE);
+        assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn read_commands_warn_about_a_link_cycle() {
+    let file = cycle("warned read");
+    for (command, shown) in [
+        ("list", "Buy paper"),
+        ("projects", "+home (1)"),
+        ("contexts", "No contexts found."),
+    ] {
+        let output = rtmcli(&file, &[command]);
+        assert!(output.status.success(), "{command}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(shown), "{command}: {stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Warning: sub: links in "), "{stderr}");
+        assert_names_the_cycle(&stderr);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CYCLE);
+}
+
+#[test]
+fn fix_cycles_removes_the_links_and_keeps_the_uuids() {
+    let file = cycle("fixed");
+    let fixed = CYCLE
+        .replace(" sub:00000000-0000-0000-0000-000000000002", "")
+        .replace(
+            &format!("{SAND} sub:00000000-0000-0000-0000-000000000001"),
+            SAND,
+        );
+    let output = rtmcli(&file, &["fix-cycles"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         format!(
-            "Completed 2 item(s) in '{}':\nx {today} {}\n  x {today} {}\n",
-            file.display(),
-            original[0],
-            original[1]
+            "Removed the sub: tag from 2 item(s) in '{}':\n  {PAINT}\n  {SAND}\n",
+            file.display()
         )
     );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), fixed);
+
+    let again = rtmcli(&file, &["fix-cycles"]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&again.stdout),
+        format!("No link cycles in '{}'\n", file.display())
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), fixed);
+
+    let added = rtmcli(&file, &["add", "Buy milk"]);
+    assert!(added.status.success(), "{added:?}");
+}
+
+#[test]
+fn a_repeated_uuid_is_reported_and_fixed_before_a_link_cycle() {
+    let file = scratch("both problems");
+    let both = format!(
+        "{PAINT} sub:00000000-0000-0000-0000-000000000002\n\
+         {SAND} sub:00000000-0000-0000-0000-000000000001\n\
+         Clean the house uuid:00000000-0000-0000-0000-000000000003\n\
+         Copied line uuid:00000000-0000-0000-0000-000000000003\n"
+    );
+    std::fs::write(&file, &both).unwrap();
+    for args in [&["add", "Buy milk"][..], &["fix-cycles"]] {
+        let output = rtmcli(&file, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Error: items in "), "{stderr}");
+        assert!(!stderr.contains("form a cycle"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), both);
+    }
+
+    let fixed = rtmcli(&file, &["fix-uuids"]);
+    assert!(fixed.status.success(), "{fixed:?}");
+    let output = rtmcli(&file, &["add", "Buy milk"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_names_the_cycle(&String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]
