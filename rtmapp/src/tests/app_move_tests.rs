@@ -242,3 +242,95 @@ fn a_move_whose_target_save_failed_waits_and_is_written_later() {
     assert!(app.files.iter().all(|file| file.pending.is_empty()));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A three-level tree whose leaf precedes the middle item, so the middle item is not the first of
+/// the items moved with it.
+fn tree() -> String {
+    format!(
+        "Plan the trip uuid:{PARENT}\nPay the deposit sub:{CHILD}\nOther\n\
+         Book the hotel uuid:{CHILD} sub:{PARENT}\n"
+    )
+}
+
+#[test]
+fn a_moved_sub_item_arrives_as_a_top_level_item() {
+    for (name, renamed, arrived) in [
+        ("as it was", None, "Book the hotel"),
+        ("renamed", Some("Book a hotel"), "Book a hotel"),
+    ] {
+        let dir = temp_dir(&format!("move middle {name}"));
+        let (mut app, work) = two_files(&dir, &tree(), "Report\n");
+
+        let form = open_editor(&mut app, 3);
+        if let Some(line) = renamed {
+            form.line = line.to_owned();
+        }
+        app.move_item(&work);
+
+        assert_eq!(
+            file_lines(&dir),
+            [format!("Plan the trip uuid:{PARENT}"), "Other".to_owned()],
+            "{name}"
+        );
+        assert_eq!(
+            lines(&work),
+            [
+                "Report".to_owned(),
+                format!("Pay the deposit sub:{CHILD}"),
+                format!("{arrived} uuid:{CHILD}"),
+            ],
+            "{name}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_moved_leaf_arrives_without_its_sub_tag() {
+    let dir = temp_dir("move leaf");
+    let (mut app, work) = two_files(&dir, &tree(), "Report\n");
+
+    open_editor(&mut app, 1);
+    app.move_item(&work);
+
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Plan the trip uuid:{PARENT}"),
+            "Other".to_owned(),
+            format!("Book the hotel uuid:{CHILD} sub:{PARENT}"),
+        ]
+    );
+    assert_eq!(lines(&work), ["Report", "Pay the deposit"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_move_keeps_the_item_under_its_parent() {
+    let dir = temp_dir("move failed link");
+    let (mut app, work) = two_files(&dir, &tree(), "Report\n");
+    let original = read_only(&work);
+
+    open_editor(&mut app, 3).line = "Book a hotel".to_owned();
+    app.move_item(&work);
+    // What a conflict in the target does: its half can no longer arrive.
+    app.files.last_mut().unwrap().library = None;
+    app.flush();
+
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Plan the trip uuid:{PARENT}"),
+            format!("Pay the deposit sub:{CHILD}"),
+            "Other".to_owned(),
+            format!("Book a hotel uuid:{CHILD} sub:{PARENT}"),
+        ]
+    );
+    let error = app.file().unwrap().error.as_deref().unwrap();
+    assert!(error.contains("stays here"), "{error}");
+    assert_eq!(lines(&work), ["Report"]);
+    assert!(app.files.iter().all(|file| file.pending.is_empty()));
+
+    std::fs::set_permissions(&work, original).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
