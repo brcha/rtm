@@ -30,8 +30,8 @@ pub struct AppConfig {
     pub contexts_collapsed: bool,
     /// Archive done items on open and once a day. Off unless set to true.
     pub auto_archive: bool,
-    /// Only done items completed more than this many days ago are archived, automatically or
-    /// from the menu; 0 archives everything completed before today.
+    /// An item tree is archived, automatically or from the menu, only when all its items were
+    /// completed more than this many days ago; 0 takes everything completed before today.
     pub archive_older_than_days: u64,
     /// `"system"`, `"dark"` or `"light"`: the colour theme. Anything else counts as system.
     pub theme: String,

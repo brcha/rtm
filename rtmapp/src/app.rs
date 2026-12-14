@@ -399,9 +399,10 @@ impl App {
         self.prune();
     }
 
-    /// Archives the done items of the open file at `path` completed more than the configured
-    /// number of days ago. A synced file's archive is checked for outside changes on the
-    /// repository's worker first (`archive_state`); nothing happens when no item would move.
+    /// Archives the item trees of the open file at `path` whose items were all completed more
+    /// than the configured number of days ago. A synced file's archive is checked for outside
+    /// changes on the repository's worker first (`archive_state`); nothing happens when no item
+    /// would move.
     fn archive(&mut self, path: &Path, now: Instant) {
         let (_, days) = self.config.archive_rule(path);
         let cutoff = Local::now()
@@ -418,7 +419,7 @@ impl App {
         let Some(library) = &file.library else {
             return;
         };
-        if !library.items.iter().any(|item| archivable(item, cutoff)) {
+        if library.archivable(Some(cutoff)).moved.is_empty() {
             return;
         }
         match find_repo(&mut self.repos, file.repo.as_ref()) {
@@ -2399,7 +2400,7 @@ impl OpenFile {
             .map_or_else(Vec::new, TodoLibrary::repeated_uuids)
     }
 
-    /// Queues an archive of the items completed before `cutoff`, written with the next flush.
+    /// Queues an archive of the item trees done before `cutoff`, written with the next flush.
     fn queue_archive(&mut self, cutoff: NaiveDate) {
         if !self.repeated_uuids().is_empty() {
             return;
@@ -2483,8 +2484,8 @@ impl OpenFile {
         // Nothing is committed while the todo file's question is open, so the archive waits for
         // the answer; written now, it would look like an outside change to the archive later.
         // It also waits while the edit dialog is open on an item here: the dialog keeps its item
-        // by position, which the archive would shift. And while `complete_question` is open: a
-        // done item it moved away could cut sub-items off the item asked about.
+        // by position, which the archive would shift. And while `complete_question` is open, as no
+        // archive is written under an open question about the file's items.
         if self.asking.is_some() || self.edited.is_some() || self.completion.is_some() {
             let (archives, rest) = changes
                 .into_iter()
@@ -2817,8 +2818,8 @@ enum Change {
         to: String,
         id: u64,
     },
-    /// Moves the done items completed before `cutoff` to the file's archive. Nothing changes in
-    /// the list until `OpenFile::flush` archives, which fills `archived` with the items moved; a
+    /// Moves the item trees done before `cutoff` to the file's archive. Nothing changes in the
+    /// list until `OpenFile::flush` archives, which fills `archived` with the items moved; a
     /// filled one stays pending when the save after it fails.
     Archive {
         cutoff: NaiveDate,
@@ -3008,15 +3009,6 @@ fn commit_message(changes: &[Change]) -> String {
             format!("rtm: {} changes\n\n{}", changes.len(), lines.join("\n"))
         }
     }
-}
-
-/// Whether `TodoLibrary::archive(Some(cutoff))` moves `item`: a done item completed before
-/// `cutoff`, or without a completion date.
-fn archivable(item: &TodoItem, cutoff: NaiveDate) -> bool {
-    item.done
-        && item
-            .completion_date
-            .is_none_or(|completed| completed < cutoff)
 }
 
 /// Loads every file of the saved session, in its order, and finds the one `file_name` names (else

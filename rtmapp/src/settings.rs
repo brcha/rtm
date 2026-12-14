@@ -145,7 +145,8 @@ fn archive_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) {
             ui,
             p,
             "Moves done items to done.txt (or <name>.done.txt) next to the file, on open and once \
-             a day. 0: everything completed before today.",
+             a day. 0: everything completed before today. An item with sub-items moves once all \
+             of them are done.",
         );
     });
 }
