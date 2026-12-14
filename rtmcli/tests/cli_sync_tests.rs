@@ -400,6 +400,23 @@ fn the_complete_subject_leaves_link_tags_out() {
 }
 
 #[test]
+fn the_complete_subject_names_one_tree_and_counts_the_items_of_several() {
+    for (name, lines, subject) in [
+        ("one tree", LINKED.to_owned(), "rtm: complete Alpha"),
+        (
+            "two trees",
+            format!("{LINKED}Charlie\n"),
+            "rtm: complete 3 items",
+        ),
+    ] {
+        let dir = remote_and_clones(name, &lines);
+        let output = rtmcli(&dir.join("a/todo.txt"), &["complete", "all"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(last_subject(&dir.join("remote")), subject);
+    }
+}
+
+#[test]
 fn the_delete_subject_leaves_link_tags_out() {
     let dir = remote_and_clones("linked delete", LINKED);
     let output = rtmcli(&dir.join("a/todo.txt"), &["delete", "2", "--yes"]);

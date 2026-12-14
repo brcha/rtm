@@ -1,5 +1,6 @@
 //! `uuid:` and `sub:` tags in rtmcli, on scratch files outside any repository.
 
+use chrono::Local;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -184,6 +185,91 @@ fn complete_gives_the_next_occurrence_copies_of_the_sub_items() {
             "{copy}"
         );
     }
+}
+
+#[test]
+fn complete_of_a_parent_completes_and_prints_its_tree() {
+    let file = scratch("completed tree");
+    let original = [
+        "Clean the house uuid:00000000-0000-0000-0000-000000000001",
+        "Vacuum uuid:00000000-0000-0000-0000-000000000002 \
+         sub:00000000-0000-0000-0000-000000000001",
+        "Empty the bag sub:00000000-0000-0000-0000-000000000002",
+        "Buy milk",
+    ];
+    std::fs::write(&file, format!("{}\n", original.join("\n"))).unwrap();
+    let today = Local::now().date_naive();
+    let output = rtmcli(&file, &["complete", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let [house, vacuum, bag] =
+        [original[0], original[1], original[2]].map(|line| format!("x {today} {line}"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "Completed 3 item(s) in '{}':\n{house}\n  {vacuum}\n  {bag}\n",
+            file.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{house}\n{vacuum}\n{bag}\nBuy milk\n")
+    );
+}
+
+#[test]
+fn complete_by_filter_does_not_depend_on_the_order_of_a_tree() {
+    let parent = "House uuid:00000000-0000-0000-0000-000000000001";
+    let sub = "Water rec:1d sub:00000000-0000-0000-0000-000000000001";
+    let [mut parent_first, mut sub_first] = [
+        ("parent first", [parent, sub]),
+        ("sub first", [sub, parent]),
+    ]
+    .map(|(name, lines)| {
+        let file = scratch(name);
+        std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+        let output = rtmcli(&file, &["complete", "all"]);
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let printed: Vec<&str> = stdout.lines().collect();
+        let [count, first, second] = printed[..] else {
+            panic!("one tree of two: {stdout}");
+        };
+        assert!(count.starts_with("Completed 2 item(s) "), "{count}");
+        assert!(first.ends_with(parent), "{first}");
+        assert!(
+            second.starts_with("  x ") && second.ends_with(sub),
+            "{second}"
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        saved.lines().map(String::from).collect::<Vec<_>>()
+    });
+    parent_first.sort();
+    sub_first.sort();
+    // One next occurrence of the sub-item, and the same lines.
+    assert_eq!(parent_first.len(), 3, "{parent_first:?}");
+    assert_eq!(parent_first, sub_first);
+}
+
+#[test]
+fn complete_prints_a_link_cycle_once() {
+    let file = scratch("completed cycle");
+    let original = [
+        "A uuid:00000000-0000-0000-0000-000000000001 sub:00000000-0000-0000-0000-000000000002",
+        "B uuid:00000000-0000-0000-0000-000000000002 sub:00000000-0000-0000-0000-000000000001",
+    ];
+    std::fs::write(&file, format!("{}\n", original.join("\n"))).unwrap();
+    let today = Local::now().date_naive();
+    let output = rtmcli(&file, &["complete", "all"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "Completed 2 item(s) in '{}':\nx {today} {}\n  x {today} {}\n",
+            file.display(),
+            original[0],
+            original[1]
+        )
+    );
 }
 
 #[test]
