@@ -10,6 +10,7 @@ The core library: parsing, printing and changing todo.txt files. No UI, no binar
 - Library mutations never save: the caller saves and, in a repository, commits.
 - `save` writes through `write_atomic`; never write a todo file in place.
 - `archive` appends to the archive before removing the items, so an interruption duplicates them, never loses them; the caller saves and commits both files.
+- `archive` moves an item only with its whole tree (its root by `parents`), once every item in it is done and old enough; `archivable` is the one statement of that rule, and frontends ask it, never repeat it.
 - `check_dates`, `check_links` and `check_one_line` are for entered text: every frontend calls them, the library never does, so existing lines load and save unchanged.
 - A `uuid:` is unique in a file and given to an item only when another item is first linked under it; `repeated_uuids` finds a file that breaks this, and only `remove_repeated_uuids` takes a `uuid:` off an item in a file.
 - An item's parent is the first item in file order whose `uuid` equals its `sub`; with a missing parent or on a link cycle it is top-level (`parents`), and every walk over the links terminates on a cycle.

@@ -355,28 +355,33 @@ fn an_archive_waits_for_the_answer_about_sub_items() {
                    sub:00000000-0000-0000-0000-000000000001";
     let oven = "Oven sub:00000000-0000-0000-0000-000000000002";
     let kitchen = format!("x {} {kitchen}", days_ago(60));
+    let paid = format!("x {} Paid", days_ago(60));
     for yes in [true, false] {
         let dir = temp_dir(&format!("archive held by question {yes}"));
-        let mut app = app_with(&dir, &format!("{house}\n{kitchen}\n{oven}\n"));
+        let mut app = app_with(&dir, &format!("{house}\n{kitchen}\n{oven}\n{paid}\n"));
         app.config.auto_archive = true;
 
         app.toggle(0);
         app.archive_due(Instant::now());
-        assert_eq!(file_lines(&dir), [house, &kitchen, oven]);
+        assert_eq!(file_lines(&dir), [house, &kitchen, oven, &paid]);
 
         app.answer_completion(yes);
 
         assert_eq!(errors(&app), Vec::<&str>::new());
-        assert_eq!(done_lines(&dir), [kitchen.as_str()]);
+        assert_eq!(done_lines(&dir), [paid.as_str()]);
         let lines = file_lines(&dir);
         if yes {
             let today = Local::now().date_naive();
             assert_eq!(
                 lines,
-                [format!("x {today} {house}"), format!("x {today} {oven}")]
+                [
+                    format!("x {today} {house}"),
+                    kitchen.clone(),
+                    format!("x {today} {oven}")
+                ]
             );
         } else {
-            assert_eq!(lines, [house, oven]);
+            assert_eq!(lines, [house, &kitchen, oven]);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
