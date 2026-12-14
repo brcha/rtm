@@ -3,6 +3,7 @@ use super::*;
 
 const OWN: Uuid = Uuid::from_u128(1);
 const PASSED: Uuid = Uuid::from_u128(2);
+const OTHER: Uuid = Uuid::from_u128(3);
 
 fn item(line: &str) -> TodoItem {
     line.parse().unwrap()
@@ -87,11 +88,15 @@ fn a_refused_call_leaves_the_library_as_it_was() {
         "Clean the house".to_string(),
         "x 2026-01-05 Dust".to_string(),
         format!("Shop uuid:{OWN}"),
+        format!("Wash sub:{PASSED}"),
+        format!("Iron sub:{OWN}"),
     ]);
     for (parent, uuid, refusal) in [
-        (3, None, AddSubItemError::OutOfBounds),
+        (5, None, AddSubItemError::OutOfBounds),
         (1, None, AddSubItemError::DoneParent),
         (0, Some(OWN), AddSubItemError::UuidInUse),
+        (3, Some(PASSED), AddSubItemError::LinkCycle),
+        (4, Some(OWN), AddSubItemError::UuidInUse),
     ] {
         let mut lib = original.clone();
         assert_eq!(lib.add_sub_item(parent, item("Milk"), uuid), Err(refusal));
@@ -104,4 +109,41 @@ fn a_uuid_in_use_is_ignored_for_a_parent_with_its_own() {
     let mut lib = library(&[format!("Shop uuid:{OWN}"), format!("Cook uuid:{PASSED}")]);
     assert_eq!(lib.add_sub_item(1, item("Milk"), Some(OWN)), Ok(PASSED));
     assert_eq!(lib.items[2].sub, Some(PASSED));
+}
+
+#[test]
+fn a_uuid_named_above_the_parent_is_refused() {
+    let original = library(&[
+        format!("Clean the house uuid:{OWN} sub:{PASSED}"),
+        format!("Vacuum sub:{OWN}"),
+    ]);
+    let mut lib = original.clone();
+    assert_eq!(
+        lib.add_sub_item(1, item("Empty the bag"), Some(PASSED)),
+        Err(AddSubItemError::LinkCycle)
+    );
+    assert_eq!(lib, original);
+    assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
+    lib.add_sub_item(1, item("Empty the bag"), None).unwrap();
+    assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn a_parent_with_its_own_uuid_takes_a_sub_item_whatever_is_named_above_it() {
+    let mut lib = library(&[
+        format!("Clean the house uuid:{OTHER} sub:{PASSED}"),
+        format!("Vacuum uuid:{OWN} sub:{OTHER}"),
+    ]);
+    assert_eq!(
+        lib.add_sub_item(1, item("Empty the bag"), Some(PASSED)),
+        Ok(OWN)
+    );
+    assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn a_uuid_named_only_by_an_unrelated_item_is_accepted() {
+    let mut lib = library(&["Clean the house".to_string(), format!("Wash sub:{PASSED}")]);
+    assert_eq!(lib.add_sub_item(0, item("Milk"), Some(PASSED)), Ok(PASSED));
+    assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
 }

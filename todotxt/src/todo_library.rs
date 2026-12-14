@@ -85,6 +85,10 @@ impl TodoLibrary {
     /// For every item, the index of its parent: the first item whose `uuid` is its `sub`.
     /// `None` without one, and for every item on a link cycle, so a walk up always ends.
     pub(crate) fn parents(&self) -> Vec<Option<usize>> {
+        self.links().parents
+    }
+
+    fn links(&self) -> Links {
         let mut first: HashMap<Uuid, usize> = HashMap::new();
         for (i, item) in self.items.iter().enumerate() {
             if let Some(uuid) = item.uuid {
@@ -98,6 +102,7 @@ impl TodoLibrary {
             .collect();
         // The item each walk up started from, so every item is followed once.
         let mut walk = vec![None; parents.len()];
+        let mut cycles = Vec::new();
         for start in 0..parents.len() {
             let mut next = Some(start);
             while let Some(i) = next
@@ -108,12 +113,39 @@ impl TodoLibrary {
             }
             // Arriving at an item of this same walk closes a cycle: unlink its members.
             if next.is_some_and(|i| walk[i] == Some(start)) {
+                let mut members = Vec::new();
                 while let Some(i) = next {
                     next = parents[i].take();
+                    // The walk returns to the first member, whose link is already taken.
+                    if next.is_some() {
+                        members.push(i);
+                    }
                 }
+                members.sort_unstable();
+                cycles.push(members);
             }
         }
-        parents
+        // A walk can lead into a later cycle before an earlier one is reached.
+        cycles.sort_unstable();
+        Links { parents, cycles }
+    }
+
+    /// The indices of the items on each `sub:` link cycle, one group per cycle: indices
+    /// ascending, groups ordered by their first. An item that is its own parent is a cycle of
+    /// one. The parent of an item is the one `parents` finds; items below a cycle are not listed.
+    pub fn link_cycles(&self) -> Vec<Vec<usize>> {
+        self.links().cycles
+    }
+
+    /// Removes the `sub:` of every item `link_cycles` lists and keeps every `uuid:`, so items
+    /// linked under them stay there. Returns the changed indices, ascending; does not save.
+    pub fn remove_link_cycles(&mut self) -> Vec<usize> {
+        let mut changed: Vec<usize> = self.link_cycles().into_iter().flatten().collect();
+        changed.sort_unstable();
+        for &index in &changed {
+            self.items[index].sub = None;
+        }
+        changed
     }
 
     /// The items at `indices` as a tree: each follows its nearest ancestor among them, one level
@@ -162,7 +194,8 @@ impl TodoLibrary {
     /// Appends `item` as a sub-item of the item at `parent` and returns the parent's uuid. A
     /// parent without one receives `uuid`, or a random one for `None`; otherwise `uuid` is
     /// ignored. To redo the call on the file read again, pass the uuid the first call returned.
-    /// `item` must carry no `uuid:` or `sub:`, and the file no repeated uuid.
+    /// `item` must carry no `uuid:` or `sub:`, and the file no repeated uuid. A `uuid` that the
+    /// parent, or an item above it, names in `sub:` is refused, as it would close a link cycle.
     pub fn add_sub_item(
         &mut self,
         parent: usize,
@@ -179,6 +212,11 @@ impl TodoLibrary {
             (Some(own), _) => own,
             (None, Some(passed)) if self.items.iter().any(|i| i.uuid == Some(passed)) => {
                 return Err(AddSubItemError::UuidInUse);
+            }
+            (None, Some(passed))
+                if chain(&self.parents(), parent).any(|i| self.items[i].sub == Some(passed)) =>
+            {
+                return Err(AddSubItemError::LinkCycle);
             }
             (None, passed) => passed.unwrap_or_else(Uuid::new_v4),
         };
@@ -561,6 +599,12 @@ fn next_occurrence(item: &TodoItem, today: NaiveDate) -> Option<TodoItem> {
     })
 }
 
+struct Links {
+    parents: Vec<Option<usize>>,
+    /// As `TodoLibrary::link_cycles` returns them.
+    cycles: Vec<Vec<usize>>,
+}
+
 /// What a completion changed, as ascending indices into `items`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Completion {
@@ -595,6 +639,8 @@ pub enum AddSubItemError {
     DoneParent,
     #[error("another item already has that uuid")]
     UuidInUse,
+    #[error("that uuid would close a link cycle")]
+    LinkCycle,
 }
 
 /// A todo file that is a symbolic link, refused because files kept next to the todo file (the
@@ -786,3 +832,7 @@ mod uuids_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_copies_tests.rs"]
 mod copies_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_cycles_tests.rs"]
+mod cycles_tests;
