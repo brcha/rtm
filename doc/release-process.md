@@ -99,7 +99,7 @@
     (RTM-130); nothing else is edited for it. The download links follow the newest stable post
     without `older_line`: they point at
     `https://github.com/brcha/rtm/releases/download/vX.Y.Z/<asset>`, with X.Y.Z from the post's
-    file name (names as under "Assets"; `platforms` in `site/templates/macros.html`). See
+    file name (names as under "Assets"; `platforms` in `site/templates/components.html`). See
     [the website](website.md).
   - **Announcement (RTM-154):** each stable release, minor or patch (a patch on an older line
     too), is announced on X through Buffer, linking to its website post, once the post is live, so

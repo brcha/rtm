@@ -3,6 +3,7 @@
 The project website (Zola), deployed by Vercel through `vercel.json`; building, previewing and publishing are in [doc/website.md](../doc/website.md).
 
 - Text in `content/`, layout in `templates/`; no third-party theme.
+- Templates are Tera 2 (Zola 0.23 or later), with components in `templates/components.html`, no macros or shortcodes; Zola renders Tera in `content/` too, code blocks included, so wrap a literal `{{`, `{%` or `{#` in `{% raw %}` … `{% endraw %}`.
 - The only JavaScript is the screenshot viewer in `templates/index.html`: keep it dependency-free and add no other scripts.
 - `scripts/site/prepare.sh` copies the images from their sources (the root screenshots, `rtmapp/assets/icons/`); edit them there and never commit the copies or `site/public/`.
 - Build site URLs with `get_url`, never root-relative `/path` links, which lychee cannot check offline.

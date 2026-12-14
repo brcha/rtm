@@ -14,4 +14,3 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - Canonical Windows paths lose their `\\?\` prefix, which git refuses as a working directory.
 - `tests/sync_pijul_tests.rs` holds exactly one test, as it sets process-wide environment variables; it skips without `pijul` unless `RTM_REQUIRE_PIJUL` is set.
 - Pijul from 1.0.0-beta.15 signs only through an SSH agent, a stub on Windows, so it cannot record there; Windows CI uses the prebuilt beta.11 (pijul does not build under MSVC).
-- The Pijul test on CI's version, locally: `nix develop -c nix shell github:NixOS/nixpkgs/nixos-unstable#pijul -c cargo test -p rtmsync --test sync_pijul_tests`.

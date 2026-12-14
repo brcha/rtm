@@ -45,7 +45,9 @@ in `vercel.json`:
   since the branch's last successful deployment (`VERCEL_GIT_PREVIOUS_SHA`), and builds when in
   doubt. Its list of inputs is `site.yml`'s `paths` without the workflow file itself.
 - **Zola version:** `vercel.json` pins the same Zola as `flake.lock`. After a nixpkgs bump, run
-  `scripts/site/sync-zola-version.sh`, which rewrites the version and checksum in `vercel.json`.
+  `scripts/site/sync-zola-version.sh`, which rewrites the version and checksum in `vercel.json`,
+  and `scripts/site/check.sh`, which must pass on the new Zola: a minor release can change the
+  template language.
 
 ## Pages copied from the README
 
@@ -69,11 +71,11 @@ links to it, and it lists what the issue forms in `.github/ISSUE_TEMPLATE/` ask 
 
 - Each release has a post, `content/news/X.Y.Z.md`, rendered with `news-post.html`, which opens
   with the downloads of that release, taken from the file name.
-- The download links are the `platforms` macro in `templates/macros.html`, given a version. The
-  landing page and the install guide show `latest_version`: the file name of the newest post that
-  sets neither `older_line = true` (a patch on an older line) nor `channel = "beta"` under
-  `[extra]`. The install guide's block also shows that release's Nix references, its tag and its
-  release branch (`releases/vYY.M`), in `page.html`.
+- The download links are the `platforms` component in `templates/components.html`, given a
+  version. The landing page and the install guide show `latest_version`: the file name of the
+  newest post that sets neither `older_line = true` (a patch on an older line) nor
+  `channel = "beta"` under `[extra]`. The install guide's block also shows that release's Nix
+  references, its tag and its release branch (`releases/vYY.M`), in `page.html`.
 - The notice at the top of the landing page's hero links to the same newest stable post (Zola's
   `get_section`); `check.sh` checks that both name the same release.
 - A beta post, `A.B.0-beta.N.md` with `channel = "beta"`, carries a Beta label in the news list and
