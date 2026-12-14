@@ -6,7 +6,7 @@
 //! calendar months (the day clamped to the month's end), and `b` counts business days.
 
 use chrono::{Days, Local, NaiveDate};
-use todotxt::{TodoItem, TodoLibrary, TodoPriority};
+use todotxt::{Completion, TodoItem, TodoLibrary, TodoPriority};
 
 fn parse(line: &str) -> TodoItem {
     line.parse()
@@ -280,7 +280,13 @@ fn monthly_recurrence_keeps_the_threshold_day_at_the_end_of_the_month() {
 #[test]
 fn a_recurring_task_without_a_due_date_recurs() {
     let mut library = library("Water the plants rec:1w");
-    assert_eq!(library.complete_item(0), Some(true));
+    assert_eq!(
+        library.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     assert_eq!(library.items.len(), 2);
     assert_eq!(library.items[1].due, Some(today() + Days::new(7)));
 }

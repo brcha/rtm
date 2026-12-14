@@ -39,7 +39,13 @@ fn the_next_occurrence_gets_open_copies_of_the_sub_items() {
         format!("x 2026-01-05 Dust sub:{PARENT}"),
     ];
     let mut lib = library(&original);
-    assert_eq!(lib.complete_item_seeded(0, SEED), Some(true));
+    assert_eq!(
+        lib.complete_item_seeded(0, SEED),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![3]
+        })
+    );
     let [completed, vacuum, dust, next, vacuum_copy, dust_copy] = lib.items.as_slice() else {
         panic!("three added items: {:?}", lines(&lib));
     };
@@ -294,11 +300,23 @@ fn only_a_recurring_item_with_sub_items_gets_copies() {
         format!("Vacuum sub:{PARENT}"),
     ];
     let mut lib = library(&not_recurring);
-    assert_eq!(lib.complete_item_seeded(0, SEED), Some(false));
+    assert_eq!(
+        lib.complete_item_seeded(0, SEED),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
     assert_eq!(lines(&lib)[1..], not_recurring[1..]);
 
     let mut lib = library(&["Water the plants rec:1w"]);
-    assert_eq!(lib.complete_item_seeded(0, SEED), Some(true));
+    assert_eq!(
+        lib.complete_item_seeded(0, SEED),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     let [_, next] = lib.items.as_slice() else {
         panic!("one added item: {:?}", lines(&lib));
     };

@@ -310,15 +310,15 @@ impl TodoLibrary {
     }
 
     /// Completes the item at `index`. A recurring item gets its next occurrence appended, with
-    /// copies of its sub-items. Returns whether it recurs, or `None` if `index` is out of bounds.
-    pub fn complete_item(&mut self, index: usize) -> Option<bool> {
+    /// copies of its sub-items. Returns what it changed, or `None` if `index` is out of bounds.
+    pub fn complete_item(&mut self, index: usize) -> Option<Completion> {
         self.complete_item_seeded(index, Uuid::new_v4())
     }
 
     /// `complete_item` with every uuid it makes decided by `seed`: a caller that redoes a
     /// completion on a file read again passes the same seed, and a new completion needs a new
     /// one, or it repeats the uuids of the first.
-    pub fn complete_item_seeded(&mut self, index: usize, seed: Uuid) -> Option<bool> {
+    pub fn complete_item_seeded(&mut self, index: usize, seed: Uuid) -> Option<Completion> {
         if index >= self.items.len() {
             return None;
         }
@@ -327,7 +327,7 @@ impl TodoLibrary {
             self.items[index].completion_date = Some(Local::now().date_naive());
         }
         self.items[index].done = true;
-        let has_recurrence = self.items[index].recurrence.is_some();
+        let mut next = Vec::new();
         if let Some(ref recurrence) = self.items[index].recurrence {
             let today = Local::now().date_naive();
             let advance = |from: NaiveDate| match recurrence.unit {
@@ -369,13 +369,17 @@ impl TodoLibrary {
                 sub: None,
                 ..self.items[index].clone()
             };
+            next.push(self.items.len());
             self.push_next_occurrence(index, new_item, seed);
         }
         // A done line reads `pri:X` as the priority: take the item as its saved line reads back.
         if let Ok(item) = self.items[index].to_string().parse() {
             self.items[index] = item;
         }
-        Some(has_recurrence)
+        Some(Completion {
+            completed: vec![index],
+            next,
+        })
     }
 
     /// Appends `next`, the next occurrence of the item at `index`, and then an open copy of every
@@ -416,14 +420,16 @@ impl TodoLibrary {
             }));
     }
 
-    pub fn uncomplete_item(&mut self, index: usize) -> Option<()> {
+    /// Reopens the item at `index`. Returns the indices of the items it reopened, or `None` if
+    /// `index` is out of bounds.
+    pub fn uncomplete_item(&mut self, index: usize) -> Option<Vec<usize>> {
         if index >= self.items.len() {
             return None;
         }
         self.items[index].done = false;
         self.items[index].completion_date = None;
         // The priority stays; `Display` writes it as `(X)` again on an open line.
-        Some(())
+        Some(vec![index])
     }
 
     /// Puts `item` in place of the item at `index`, keeping its position, and returns the old
@@ -483,6 +489,14 @@ impl TodoLibrary {
 /// The item at `index` and then its ancestors in `parents`, nearest first.
 fn chain(parents: &[Option<usize>], index: usize) -> impl Iterator<Item = usize> {
     std::iter::successors(Some(index), |&i| parents[i])
+}
+
+/// What a completion changed, as ascending indices into `items`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Completion {
+    pub completed: Vec<usize>,
+    /// The next occurrences appended; the copies of their sub-items are not listed.
+    pub next: Vec<usize>,
 }
 
 /// One row of `TodoLibrary::tree_order`: an index into `items` and its depth, 0 at the top.

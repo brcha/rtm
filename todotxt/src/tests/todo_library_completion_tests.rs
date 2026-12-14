@@ -5,7 +5,13 @@ fn test_complete_item() {
     let mut lib = TodoLibrary::new("dummy.txt".to_string());
     lib.add_item("Incomplete".parse().unwrap());
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(false));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
     assert!(lib.items[0].done);
 }
 
@@ -104,7 +110,13 @@ fn test_complete_item_with_priority_and_pri_tag_equals_its_line() {
 fn test_complete_item_next_occurrence_keeps_the_pri_tag() {
     let mut lib = TodoLibrary::new("dummy.txt".to_string());
     lib.items.push("Task pri:B rec:1w".parse().unwrap());
-    assert_eq!(lib.complete_item(0), Some(true));
+    assert_eq!(
+        lib.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     let next = &lib.items[1];
     assert!(!next.done);
     assert_eq!(next.priority.priority, None);
@@ -140,7 +152,7 @@ fn test_uncomplete_item_clears_done_and_completion_date() {
     assert!(lib.items[0].completion_date.is_some());
 
     let result = lib.uncomplete_item(0);
-    assert_eq!(result, Some(()));
+    assert_eq!(result, Some(vec![0]));
     assert!(!lib.items[0].done);
     assert_eq!(lib.items[0].completion_date, None);
 }
@@ -174,7 +186,13 @@ fn test_complete_item_success() {
     lib.add_item("Uncompleted".parse().unwrap());
     assert!(!lib.items[0].done);
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(false));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
     assert!(lib.items[0].done);
 }
 
@@ -192,7 +210,13 @@ fn test_complete_recurring_daily() {
     lib.add_item(item);
     assert_eq!(lib.item_count(), 1);
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(true));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     assert_eq!(lib.item_count(), 2);
     assert!(lib.items[0].done);
     assert_eq!(lib.items[0].completion_date, Some(today));
@@ -217,7 +241,13 @@ fn test_complete_recurring_weekly() {
     });
     lib.add_item(item);
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(true));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     assert_eq!(lib.item_count(), 2);
     assert_eq!(lib.items[1].due, Some(today + chrono::Duration::weeks(2)));
 }
@@ -228,7 +258,13 @@ fn test_complete_non_recurring() {
     let item = "Test non rec".parse().unwrap();
     lib.add_item(item);
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(false));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
     assert_eq!(lib.item_count(), 1);
     assert!(lib.items[0].done);
 }
@@ -248,7 +284,13 @@ fn test_complete_item_at_last_index() {
     lib.add_item("Task 1".parse().unwrap());
     lib.add_item("Task 2".parse().unwrap());
     let result = lib.complete_item(1);
-    assert_eq!(result, Some(false));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![1],
+            next: vec![]
+        })
+    );
     assert!(lib.items[1].done);
 }
 
@@ -260,7 +302,13 @@ fn test_complete_item_with_threshold() {
     lib.add_item(item);
 
     let result = lib.complete_item(0);
-    assert_eq!(result, Some(false));
+    assert_eq!(
+        result,
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
     assert!(lib.items[0].done);
 }
 
@@ -290,7 +338,13 @@ fn the_next_occurrence_of_an_item_with_a_uuid_gets_none() {
     );
     let uuid = lib.items[0].uuid;
     assert!(uuid.is_some());
-    assert_eq!(lib.complete_item(0), Some(true));
+    assert_eq!(
+        lib.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     assert_eq!(lib.items[0].uuid, uuid);
     assert_eq!(lib.items[1].uuid, None);
     assert!(!lib.items[1].to_string().contains("uuid:"));
@@ -320,7 +374,13 @@ fn a_normal_recurrence_with_only_a_threshold_moves_it_from_today() {
     let mut lib = TodoLibrary::new("dummy.txt".to_string());
     lib.items
         .push("Water the plants t:2026-01-05 rec:1w".parse().unwrap());
-    assert_eq!(lib.complete_item(0), Some(true));
+    assert_eq!(
+        lib.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     let today = chrono::Local::now().date_naive();
     assert_eq!(
         lib.items[1].threshold,
@@ -333,7 +393,13 @@ fn a_normal_recurrence_with_only_a_threshold_moves_it_from_today() {
 fn a_strict_recurrence_without_dates_is_due_from_today() {
     let mut lib = TodoLibrary::new("dummy.txt".to_string());
     lib.items.push("Water the plants rec:+3d".parse().unwrap());
-    assert_eq!(lib.complete_item(0), Some(true));
+    assert_eq!(
+        lib.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     let today = chrono::Local::now().date_naive();
     assert_eq!(lib.items[1].due, Some(today + chrono::Duration::days(3)));
     assert_eq!(lib.items[1].threshold, None);

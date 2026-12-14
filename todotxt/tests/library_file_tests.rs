@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use todotxt::{TodoItem, TodoLibrary};
+use todotxt::{Completion, TodoItem, TodoLibrary};
 
 const PARENT: &str = "12345678-1234-1234-1234-123456789abc";
 const CHILD: &str = "87654321-4321-4321-4321-abc123456789";
@@ -86,8 +86,14 @@ fn edits_are_written_and_read_back() {
 
     let mut library = load(&file);
     library.add_item("Call mom".parse::<TodoItem>().unwrap());
-    assert_eq!(library.complete_item(0), Some(false));
-    assert_eq!(library.uncomplete_item(2), Some(()));
+    assert_eq!(
+        library.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![]
+        })
+    );
+    assert_eq!(library.uncomplete_item(2), Some(vec![2]));
     library.save().unwrap();
 
     let today = today();
@@ -112,7 +118,13 @@ fn completing_a_recurring_item_saves_the_next_occurrence() {
     );
 
     let mut library = load(&file);
-    assert_eq!(library.complete_item(0), Some(true));
+    assert_eq!(
+        library.complete_item(0),
+        Some(Completion {
+            completed: vec![0],
+            next: vec![1]
+        })
+    );
     library.save().unwrap();
 
     // A strict recurrence counts from the old due date, not from today.
