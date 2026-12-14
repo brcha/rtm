@@ -71,13 +71,19 @@
   `inputs.rtm.inputs.crane.follows`. Outside the flake (`nix-build`), `default.nix` is called
   without `craneLib` and reads crane's locked revision from `flake.lock`, as `shell.nix` does for
   nixpkgs. crane needs Nix ≥ 2.31.2 and a nixpkgs newer than 25.11.
-- **nixpkgs pin:** the flake follows the stable `nixos-26.05` (rustc 1.95, the minimum egui 0.37
-  needs); consumers can override it with `inputs.rtm.inputs.nixpkgs.follows`. Move to
-  `nixos-26.11` when it is released (RTM-45). Outside the flake (`nix-build`), `default.nix` uses
-  the caller's `<nixpkgs>`, which must also have rustc ≥ 1.95. `shell.nix` called without `pkgs`
-  uses the revision locked in `flake.lock` instead (RTM-88). After a bump, run
-  `scripts/site/sync-zola-version.sh`: Vercel installs its own Zola for the website (pinned in
-  `vercel.json`, RTM-90), and the script moves it to the version the new pin has.
+- **nixpkgs pin:** the flake follows `nixos-unstable`, so no stable release needs a channel
+  switch; `flake.lock` pins the revision that CI and the dev shell build with. A consumer builds
+  rtm against their own nixpkgs, a stable channel included, with
+  `inputs.rtm.inputs.nixpkgs.follows = "nixpkgs";`. That nixpkgs must have rustc ≥ 1.95 (egui
+  0.37); CI builds only the locked revision. Outside the flake (`nix-build`), `default.nix` uses
+  the caller's `<nixpkgs>`, with the same minimum, while `shell.nix` called without `pkgs` uses
+  the revision locked in `flake.lock`.
+- **Bumping the lock:** by hand, with `nix flake update` (or one input,
+  `nix flake update nixpkgs`), in the dependency update before a minor release or when a newer
+  package is needed. Then run `scripts/site/sync-zola-version.sh` (Vercel installs its own Zola
+  for the website, pinned in `vercel.json`, and the script moves it to the lock's version),
+  `nix flake check` and `scripts/site/check.sh`. A new Zola minor release can change the template
+  language, as 0.23 did.
 - **Dev shell:** `nix develop`, direnv (`use flake` in `.envrc`) and, outside the flake,
   `nix-shell` all use `shell.nix` with the nixpkgs pinned in `flake.lock`: the flake passes its
   `pkgs`, and called without one `shell.nix` reads the lock file itself (finding the node through

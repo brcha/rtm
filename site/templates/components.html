@@ -1,23 +1,23 @@
 {#- The download links, shared by the landing page, the install guide and the release posts. #}
 
 {#- The version of a release post: its file name, `news/X.Y.Z.md` (the slug turns dots into dashes). #}
-{% macro release_version(post) -%}
-  {{ post.relative_path | split(pat="/") | last | trim_end_matches(pat=".md") }}
-{%- endmacro release_version %}
+{% component release_version(post) -%}
+  {{ post.relative_path | split(pat="/") | last | trim_end(pat=".md") }}
+{%- endcomponent release_version %}
 
 {#- The newest release's version: that of the newest release post. A patch on an older line
     sets `older_line = true` in its post's [extra], and a beta sets `channel = "beta"`, so neither
-    moves the downloads. Callers trim the result, since a macro returns text. #}
-{% macro latest_version() -%}
+    moves the downloads. Callers trim the result, since a component returns text. #}
+{% component latest_version() -%}
   {%- set news = get_section(path="news/_index.md") -%}
   {%- for post in news.pages -%}
-    {%- set channel = post.extra.channel | default(value="stable") -%}
-    {%- if not post.extra.older_line and channel == "stable" %}{{ self::release_version(post=post) }}{% break %}{% endif -%}
+    {%- set channel = post.extra.channel or "stable" -%}
+    {%- if not post.extra.older_line and channel == "stable" %}{{<release_version post={post} />}}{% break %}{% endif -%}
   {%- endfor -%}
-{%- endmacro latest_version %}
+{%- endcomponent latest_version %}
 
 {#- The files of release `version` for each platform. #}
-{% macro platforms(version) -%}
+{% component platforms(version) -%}
   {%- set files = "https://github.com/brcha/rtm/releases/download/v" ~ version ~ "/" -%}
   <ul class="platforms">
     <li>
@@ -45,4 +45,4 @@
         <a target="_blank" rel="noopener" href="{{ files }}rtmcli-{{ version }}-x64.exe">.exe</a></p>
     </li>
   </ul>
-{%- endmacro platforms %}
+{%- endcomponent platforms %}

@@ -1,17 +1,18 @@
 {% extends "base.html" %}
-{% import "macros.html" as downloads %}
 
 {% block title %}{{ page.title }} — {{ config.title }}{% endblock %}
-{% block description %}{{ page.description | default(value=config.description) }}{% endblock %}
+{% block description %}{{ page.description or config.description }}{% endblock %}
 
 {% block content %}
-{%- set version = downloads::release_version(post=page) | trim %}
+{%- set version = <release_version post={page} /> %}
+{%- set version = version | trim %}
+{%- set channel = page.extra.channel or "stable" %}
 <article class="page">
-  <h1>{{ page.title }}{% if page.extra.channel | default(value="stable") != "stable" %} <span class="badge">Beta</span>{% endif %}</h1>
+  <h1>{{ page.title }}{% if channel != "stable" %} <span class="badge">Beta</span>{% endif %}</h1>
   {% if page.date %}<p class="date"><time datetime="{{ page.date }}">{{ page.date | date(format="%Y-%m-%d") }}</time></p>{% endif %}
   <section class="release-downloads" aria-labelledby="release-downloads">
     <h2 id="release-downloads">Download rtm {{ version }}</h2>
-    {{ downloads::platforms(version=version) }}
+    {{<platforms version={version} />}}
     <p class="more">
       <a href="{{ get_url(path='@/install.md') }}">Install guide</a>, including Nix and NixOS
       ·
