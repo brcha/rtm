@@ -216,11 +216,21 @@ pub(crate) fn delete_item(source: &Source, number: usize, text: &str) -> Result<
     })
 }
 
-/// Moves the done items completed before `cutoff` (all of them without one; an undated done item
-/// always) to the file's archive, committed together with the file.
+/// Moves the item trees completed before `cutoff` (every done tree without one; an undated done
+/// item counts as old) to the file's archive, committed together with the file. The result counts
+/// the done items that stay with their tree.
 pub(crate) fn archive_items(source: &Source, cutoff: Option<NaiveDate>) -> Result<String, String> {
     let archive = TodoLibrary::new(source.path.to_string_lossy().into_owned()).archive_path();
     write(source, false, Some(&archive), |lib| {
+        let held = lib.archivable(cutoff).held.len();
+        let counted = |result: String| match held {
+            0 => result,
+            _ => format!(
+                "{result}\n{held} completed item(s) stay in '{}': an item and its sub-items move \
+                 only together, once every item of the tree is completed and old enough.",
+                source.path.display()
+            ),
+        };
         // shortcut: a failed append (a full disk) may leave part of the lines in the archive,
         // which "Nothing was changed." does not mention (the todo file keeps them all); word the
         // refusal apart if it is ever seen.
@@ -230,7 +240,7 @@ pub(crate) fn archive_items(source: &Source, cutoff: Option<NaiveDate>) -> Resul
         let message = match archived.as_slice() {
             [] => {
                 let none = format!("No items to archive in '{}'.", source.path.display());
-                return Ok((None, none));
+                return Ok((None, counted(none)));
             }
             [one] => format!("rtm: archive {}", one.description),
             many => format!("rtm: archive {} items", many.len()),
@@ -242,7 +252,7 @@ pub(crate) fn archive_items(source: &Source, cutoff: Option<NaiveDate>) -> Resul
             archive.display(),
             lines.join("\n")
         );
-        Ok((Some(message), result))
+        Ok((Some(message), counted(result)))
     })
 }
 

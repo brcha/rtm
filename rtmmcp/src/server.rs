@@ -344,9 +344,12 @@ impl Server {
     #[tool(
         description = "Moves completed items to the file's archive: done.txt next to todo.txt, \
             <name>.done.<ext> next to any other file. Open items never move, and nothing is lost: \
-            the items stay in the archive. Give older_than_days or completed_before, at most one, \
-            to keep recently completed items; a completed item without a completion date always \
-            moves. Returns the archive and the moved lines.",
+            the items stay in the archive. An item and its sub-items move only together, once \
+            every item of the tree is completed (and old enough, with an age); until then its \
+            completed items stay in the file, and the result says how many did. Give \
+            older_than_days or completed_before, at most one, to keep recently completed items; a \
+            completed item without a completion date counts as old. Returns the archive and the \
+            moved lines.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn archive_items(
