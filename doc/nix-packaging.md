@@ -4,8 +4,9 @@
   `nix build .#rtmapp`.
 - **`flake.nix`** — the flake entry point: `nix build .#rtmcli`, `nix build .#rtmapp`. It imports
   the packages from `default.nix` and the dev shell from `shell.nix`, both with its pinned nixpkgs,
-  and defines only the apps itself. It covers flake-utils' default systems: `x86_64-linux`,
-  `aarch64-linux` and `aarch64-darwin`, not Intel Macs (`x86_64-darwin`).
+  and defines the apps and the nixpkgs instance of the Android shell itself. It covers flake-utils'
+  default systems: `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`, not Intel Macs
+  (`x86_64-darwin`).
 - **`shell.nix`** — the dev shell, defined once (see Dev shell); it takes the toolchain and
   `eguiDeps` from `default.nix` (`toolchain` and `rtmapp.eguiDeps`, a `passthru`).
 - **`Cargo.lock` must stay committed** — crane's `vendorCargoDeps` reads it to fetch the crates.
@@ -88,12 +89,26 @@
   the compiler; CI builds only the locked revision. Outside the flake (`nix-build`), `default.nix`
   uses the caller's `<nixpkgs>`, while `shell.nix` called without `pkgs` uses the revision locked
   in `flake.lock`.
+- **Android shell:** `nix develop .#android`, for `x86_64-linux` only; direnv does not load it and
+  `nix-shell` does not offer it. It is the default shell plus the Android SDK and NDK from
+  nixpkgs' `androidenv` (platform, build-tools and NDK versions are the bindings at the top of
+  `shell.nix`; no emulator, system images or SDK cmake), the toolchain with the
+  `aarch64-linux-android` target, JDK 21, Gradle 9 running on it, `cargo-ndk` and `perl`. The SDK is
+  unfree: `flake.nix` creates a second nixpkgs instance that accepts its licence, and only its
+  `androidenv` is used, so the default shell and the packages stay free of it. Rust builds for
+  Android go through `cargo ndk -t arm64-v8a …`, which sets the compiler and linker; plain
+  `cargo build --target` does not find them. The SDK is in the read-only store: a Gradle project
+  must ask for exactly the platform, build-tools and, if it names one, NDK (`ndkVersion`) the shell
+  holds, or the plugin tries to install them and fails; the plugin's own default NDK is older. The
+  shell points the plugin at the SDK's `aapt2` through `GRADLE_OPTS`, because the plugin's own does
+  not run on NixOS. `adb` sees a phone only with the machine's own USB rules. `nix flake check`
+  evaluates the shell on Linux and builds nothing of it.
 - **Bumping the lock:** by hand, with `nix flake update` (or one input,
   `nix flake update nixpkgs`), in the dependency update before a minor release or when a newer
-  package is needed. Bumping rust-overlay moves the compiler of every Nix build. Then run
-  `scripts/site/sync-zola-version.sh` (Vercel installs its own Zola
-  for the website, pinned in `vercel.json`, and the script moves it to the lock's version),
-  `nix flake check` and `scripts/site/check.sh`. A new Zola minor release can change the template
+  package is needed. Bumping rust-overlay moves the compiler of every Nix build. An SDK version
+  missing after a nixpkgs bump fails evaluation of the Android shell; name a version the new pin
+  has. Then run `scripts/site/sync-zola-version.sh` (Vercel installs its own Zola for the website,
+  pinned in `vercel.json`, and the script moves it to the lock's version), `nix flake check` and `scripts/site/check.sh`. A new Zola minor release can change the template
   language, as 0.23 did.
 - **Dev shell:** `nix develop`, direnv (`use flake` in `.envrc`) and, outside the flake,
   `nix-shell` all use `shell.nix` with the nixpkgs pinned in `flake.lock`: the flake passes its

@@ -42,7 +42,19 @@
         # What nix.yml builds: both packages without LTO, tests included.
         checks = { inherit (ci) rtmcli rtmapp; };
 
-        devShells.default = import ./shell.nix { inherit pkgs rtm; };
+        devShells = {
+          default = import ./shell.nix { inherit pkgs rtm; };
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # The Android SDK is unfree: its licence is accepted for this shell only, through a
+          # second nixpkgs instance of which only androidenv is used.
+          android = import ./shell.nix {
+            inherit pkgs rtm;
+            inherit (import nixpkgs {
+              inherit system;
+              config = { android_sdk.accept_license = true; allowUnfree = true; };
+            }) androidenv;
+          };
+        };
       }
     );
 }

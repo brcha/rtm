@@ -36,7 +36,7 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 ## Important Notes
 
 - AGENTS.md files hold one-line conventions and constraints only; detailed reference goes to `doc/`.
-- Run cargo in the dev shell (`nix develop`) on NixOS.
+- Run cargo in the dev shell (`nix develop`) on NixOS; Android builds run in `nix develop .#android`, through `cargo ndk`.
 - Rust in every Nix build and shell is the toolchain defined in `default.nix` (rust-overlay's latest stable); never add nixpkgs' `rustc`, `cargo`, `clippy`, `rustfmt` or `rust-analyzer`.
 - Verify Nix changes with the flake (`nix build .#…`, `nix develop`, `nix flake check`), not `nix-build` or `nix-shell`, which use the caller's channel.
 - Never run an installed `rtmapp` or `rtmcli`, not even `--version`; build from the checkout and use scratch todo files and a scratch config.
