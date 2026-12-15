@@ -92,6 +92,7 @@ fn write_commands_refuse_a_repeated_uuid() {
     let file = repeated("write");
     for args in [
         &["add", "Buy milk"][..],
+        &["add", "--parent", "1", "Buy soap"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],
@@ -283,6 +284,7 @@ fn write_commands_refuse_a_link_cycle() {
     let file = cycle("refused write");
     for args in [
         &["add", "Buy milk"][..],
+        &["add", "--parent", "1", "Buy soap"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],
@@ -409,6 +411,7 @@ fn write_commands_refuse_a_missing_parent() {
     let file = missing("missing write");
     for args in [
         &["add", "Buy milk"][..],
+        &["add", "--parent", "1", "Buy soap"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],

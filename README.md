@@ -289,6 +289,30 @@ An item whose `sub:` tag holds another item's `uuid:` is a sub-item of that item
 sub-items of its own. It counts as carrying its parents'
 [projects and contexts](#projects-and-contexts).
 
+`rtmcli list` shows the tree: each sub-item under its parent, indented by two spaces per level
+after its number.
+
+```
+$ rtmcli list
+Items in 'todo.txt':
+1. Clean the house uuid:6f1c0a52-3c0e-4f5e-9c1e-0a1b2c3d4e01
+2.   Vacuum uuid:6f1c0a52-3c0e-4f5e-9c1e-0a1b2c3d4e02 sub:6f1c0a52-3c0e-4f5e-9c1e-0a1b2c3d4e01
+3.     Empty the bag sub:6f1c0a52-3c0e-4f5e-9c1e-0a1b2c3d4e02
+4.   Dust sub:6f1c0a52-3c0e-4f5e-9c1e-0a1b2c3d4e01
+5. Buy milk
+```
+
+With a filter, a sub-item whose parent is not listed appears under the nearest parent that is, or
+at the top level.
+
+`rtmcli add --parent <ID> "<line>"` (`-p`) adds a sub-item; `<ID>` is the parent's number in
+`rtmcli list` or its UUID. The parent gets its `uuid:` with its first sub-item. A completed item
+takes no new sub-item.
+
+`rtmcli complete`, `rtmcli delete` and `rtmcli add --parent` take the numbers `rtmcli list`
+prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
+those of `list -c`.
+
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.
 - Completing the last open sub-item leaves the parent open.

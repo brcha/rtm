@@ -205,8 +205,8 @@ fn list_includes_the_sub_items_of_a_tagged_item() {
         rows(&rtmcli(&file, &["list", "+travel"])),
         [
             format!("1. {}", lines[0]),
-            format!("2. {}", lines[1]),
-            format!("3. {}", lines[2])
+            format!("2.   {}", lines[1]),
+            format!("3.     {}", lines[2])
         ]
     );
     // Two tags from different levels.

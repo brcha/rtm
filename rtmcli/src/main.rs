@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use todotxt::TodoLibrary;
 use todotxt::WriteLock;
-use todotxt::{DateFilter, TodoItem};
+use todotxt::{DateFilter, TodoItem, TreeRow};
 use todotxt::{TodoContext, TodoProject};
 
 #[derive(Parser)]
@@ -37,7 +37,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// List items
+    /// List items, each sub-item indented under its parent
     List {
         /// List completed items
         #[arg(short, long)]
@@ -58,6 +58,10 @@ enum Commands {
     Add {
         /// Todo description in Todo.txt format
         description: String,
+
+        /// Add it as a sub-item of this item: its number as shown by `list`, or its UUID
+        #[arg(short, long, value_name = "ID")]
+        parent: Option<String>,
     },
     /// Complete items and their sub-items, by filter or identifier
     Complete {
@@ -476,6 +480,49 @@ fn parse_filter(s: &str) -> Option<DateFilter> {
     }
 }
 
+/// The rows `list` prints, in tree order: the open or the `completed` items that carry every one
+/// of `projects` and `contexts` and match the date `filter` today. An item number is a place in
+/// these rows, counted from 1; `list`, `complete` and `delete` all take their numbers from here.
+fn list_rows(
+    lib: &TodoLibrary,
+    completed: bool,
+    filter: DateFilter,
+    projects: &[TodoProject],
+    contexts: &[TodoContext],
+) -> Vec<TreeRow> {
+    let today = Local::now().date_naive();
+    let indices: Vec<usize> = lib
+        .filter_items(projects, contexts)
+        .into_iter()
+        .filter(|&i| lib.items[i].done == completed && filter.matches(&lib.items[i], today))
+        .collect();
+    lib.tree_order(&indices)
+}
+
+/// The index of the item `id` names: a number is a row of `list` (of `list -c` with `completed`),
+/// a UUID is the first item in the file that has it. Exits 1 with the reason otherwise.
+fn item_by_id(lib: &TodoLibrary, id: &str, completed: bool) -> usize {
+    if let Ok(n) = id.parse::<usize>() {
+        let rows = list_rows(lib, completed, DateFilter::All, &[], &[]);
+        if n == 0 || n > rows.len() {
+            eprintln!("Error: Invalid index: {}", n);
+            std::process::exit(1);
+        }
+        rows[n - 1].index
+    } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
+        lib.list_items()
+            .iter()
+            .position(|item| item.uuid == Some(uuid))
+            .unwrap_or_else(|| {
+                eprintln!("Error: UUID {} not found", uuid);
+                std::process::exit(1);
+            })
+    } else {
+        eprintln!("Error: Invalid arg: {}", id);
+        std::process::exit(1);
+    }
+}
+
 /// Sorts `list`'s terms into its date filter, projects and contexts, or exits 2 on an unknown
 /// term or a second date filter.
 fn list_filters(terms: &[String]) -> (Option<DateFilter>, Vec<TodoProject>, Vec<TodoContext>) {
@@ -562,21 +609,22 @@ fn main() {
             }
             warn_broken_links(&lib, &file_name);
 
-            let today = Local::now().date_naive();
-            let filter = filter.unwrap_or_default();
-            let filtered_items: Vec<_> = lib
-                .filter_items(&projects, &contexts)
-                .into_iter()
-                .map(|i| &lib.items[i])
-                .filter(|item| item.done == completed && filter.matches(item, today))
-                .collect();
+            let rows = list_rows(
+                &lib,
+                completed,
+                filter.unwrap_or_default(),
+                &projects,
+                &contexts,
+            );
 
             println!("Items in '{}':", file_name);
-            for (i, item) in filtered_items.iter().enumerate() {
-                println!("{}. {}", i + 1, item);
+            let width = rows.len().to_string().len();
+            for (i, row) in rows.iter().enumerate() {
+                let indent = "  ".repeat(row.depth);
+                println!("{:>width$}. {indent}{}", i + 1, lib.items[row.index]);
             }
 
-            if filtered_items.is_empty() {
+            if rows.is_empty() {
                 println!("No items found.");
             }
         }
@@ -605,7 +653,10 @@ fn main() {
                 println!("No {} found.", kind.to_lowercase());
             }
         }
-        Commands::Add { description } => {
+        Commands::Add {
+            description,
+            parent,
+        } => {
             if let Err(e) = TodoItem::check_one_line(&description) {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -618,21 +669,41 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
-            if let Some(repo) = repo {
-                repo.sync();
-            }
-            if let Err(e) = lib.load()
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("Error loading file '{}': {}", file_name, e);
-                std::process::exit(1);
-            }
-            refuse(broken_links_message(&lib, &file_name));
+            // The parent is resolved against the file before the pull, then looked up again after
+            // it. Without one, a missing file is created.
+            let parent = if let Some(id) = &parent {
+                if let Err(e) = lib.load() {
+                    eprintln!("Error loading file '{}': {}", file_name, e);
+                    std::process::exit(1);
+                }
+                let target = lib.list_items()[item_by_id(&lib, id, false)].clone();
+                pull_and_reload(repo, &mut lib, &file_name);
+                Some((find_again(&lib, &target, &[]), target))
+            } else {
+                if let Some(repo) = repo {
+                    repo.sync();
+                }
+                if let Err(e) = lib.load()
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("Error loading file '{}': {}", file_name, e);
+                    std::process::exit(1);
+                }
+                refuse(broken_links_message(&lib, &file_name));
+                None
+            };
             if let Err(e) = item.check_dates() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
-            lib.add_item(item);
+            match parent {
+                Some((index, target)) => {
+                    if let Err(e) = lib.add_sub_item(index, item, None) {
+                        refuse(Some(format!("{e}: {target}")));
+                    }
+                }
+                None => lib.add_item(item),
+            }
             if let Err(e) = lib.save() {
                 eprintln!("Error saving file: {}", e);
                 std::process::exit(1);
@@ -648,17 +719,14 @@ fn main() {
                 std::process::exit(1);
             }
 
-            let today = Local::now().date_naive();
             let items = lib.list_items();
             let mut indices_to_complete = Vec::new();
 
             let arg1_ref = &arg1;
             if let Some(filter) = parse_filter(arg1_ref) {
-                let filtered_indices: Vec<usize> = items
+                let filtered_indices: Vec<usize> = list_rows(&lib, false, filter, &[], &[])
                     .iter()
-                    .enumerate()
-                    .filter(|(_, item)| !item.done && filter.matches(item, today))
-                    .map(|(i, _)| i)
+                    .map(|row| row.index)
                     .collect();
 
                 if let Some(ref arg2) = arg2 {
@@ -691,8 +759,10 @@ fn main() {
                 }
             } else {
                 if let Ok(index) = arg1_ref.parse::<usize>() {
-                    let uncompleted: Vec<usize> =
-                        (0..items.len()).filter(|&i| !items[i].done).collect();
+                    let uncompleted: Vec<usize> = list_rows(&lib, false, DateFilter::All, &[], &[])
+                        .iter()
+                        .map(|row| row.index)
+                        .collect();
                     if index > 0 && index <= uncompleted.len() {
                         indices_to_complete.push(uncompleted[index - 1]);
                     } else {
@@ -780,27 +850,7 @@ fn main() {
             }
 
             let items = lib.list_items();
-            let index = if let Ok(n) = id.parse::<usize>() {
-                let rows: Vec<usize> = (0..items.len())
-                    .filter(|&i| items[i].done == completed)
-                    .collect();
-                if n == 0 || n > rows.len() {
-                    eprintln!("Invalid index: {}", n);
-                    std::process::exit(1);
-                }
-                rows[n - 1]
-            } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
-                items
-                    .iter()
-                    .position(|item| item.uuid == Some(uuid))
-                    .unwrap_or_else(|| {
-                        eprintln!("UUID {} not found", uuid);
-                        std::process::exit(1);
-                    })
-            } else {
-                eprintln!("Invalid arg: {}", id);
-                std::process::exit(1);
-            };
+            let index = item_by_id(&lib, &id, completed);
 
             // Resolved against the file before the pull, then looked up again after it.
             let target = items[index].clone();
