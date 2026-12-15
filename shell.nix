@@ -1,5 +1,6 @@
 # The development shell, used by `nix develop` and direnv (`use flake` in .envrc), which import it
-# from flake.nix with the flake's pinned nixpkgs, and by `nix-shell`.
+# from flake.nix with the flake's pinned nixpkgs, and by `nix-shell`. Its Rust toolchain is
+# rust-overlay's latest stable, defined in default.nix like the packages'.
 #
 # Called without `pkgs`, it uses the nixpkgs revision locked in flake.lock rather than the
 # caller's channel, so `nix-shell` gets the same packages as `nix develop` and the Nix builds in
@@ -19,19 +20,18 @@
       sha256 = nixpkgs.narHash;
     }
   ) {}
+  # flake.nix passes the result of its own default.nix call, so both share one evaluation.
+, rtm ? import ./default.nix { inherit pkgs; }
 }:
 
 let
   # The libraries rtmapp loads with dlopen, from its package in default.nix.
-  inherit (import ./default.nix { inherit pkgs; }) rtmapp;
+  inherit (rtm) rtmapp;
 in
 pkgs.mkShell {
   nativeBuildInputs = with pkgs; [
-    rustc
-    cargo
-    rustfmt
-    clippy
-    rust-analyzer
+    # rust-analyzer from nixpkgs would bring nixpkgs' own standard library source.
+    (rtm.toolchain.override { extensions = [ "rust-src" "rust-analyzer" ]; })
     pkg-config
     # CHANGELOG.md on release branches (scripts/changelog.sh)
     git-cliff

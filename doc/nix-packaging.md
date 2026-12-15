@@ -6,8 +6,8 @@
   the packages from `default.nix` and the dev shell from `shell.nix`, both with its pinned nixpkgs,
   and defines only the apps itself. It covers flake-utils' default systems: `x86_64-linux`,
   `aarch64-linux` and `aarch64-darwin`, not Intel Macs (`x86_64-darwin`).
-- **`shell.nix`** — the dev shell, defined once (see Dev shell); it takes `eguiDeps` from
-  `default.nix` (`rtmapp.eguiDeps`, a `passthru`).
+- **`shell.nix`** — the dev shell, defined once (see Dev shell); it takes the toolchain and
+  `eguiDeps` from `default.nix` (`toolchain` and `rtmapp.eguiDeps`, a `passthru`).
 - **`Cargo.lock` must stay committed** — crane's `vendorCargoDeps` reads it to fetch the crates.
 - **Two-stage build:** both packages are built with [crane](https://crane.dev) (`buildCrate` in
   `default.nix`). `buildDepsOnly` first compiles the dependencies from a copy of the workspace whose
@@ -66,21 +66,32 @@
   crates.
   CI builds `default.nix` only through the flake, with its pin; it never runs `nix-build`, which
   takes the caller's `<nixpkgs>`.
+- **Rust toolchain:** rust-overlay's latest stable (`stable.latest.default`) at the revision locked
+  in `flake.lock`, defined once in `default.nix` and the same for the packages, the flake's checks
+  and the dev shell; nixpkgs' `rustc` is not used. The shell adds the `rust-src` and
+  `rust-analyzer` components, so nixpkgs' `rust-analyzer` (which brings its own standard library
+  source) stays out. It is a flake input whose nixpkgs follows ours; consumers can override it with
+  `inputs.rtm.inputs.rust-overlay.follows`. Outside the flake, `default.nix` reads rust-overlay's
+  locked revision from `flake.lock`, as it does crane's. The compiler moves only when that input is
+  bumped. `rust.yml` and `release.yml` use rustup's stable toolchain, close to it but not pinned
+  with it. Release branches before this change take the compiler from nixpkgs.
 - **crane:** a flake input (`github:ipetkov/crane`, no inputs of its own), so it is locked in
   `flake.lock` with nixpkgs and moves with `nix flake update`; consumers can override it with
   `inputs.rtm.inputs.crane.follows`. Outside the flake (`nix-build`), `default.nix` is called
   without `craneLib` and reads crane's locked revision from `flake.lock`, as `shell.nix` does for
-  nixpkgs. crane needs Nix ≥ 2.31.2 and a nixpkgs newer than 25.11.
+  nixpkgs. crane builds with the Rust toolchain above, and needs Nix ≥ 2.31.2 and a nixpkgs newer than
+  25.11.
 - **nixpkgs pin:** the flake follows `nixos-unstable`, so no stable release needs a channel
   switch; `flake.lock` pins the revision that CI and the dev shell build with. A consumer builds
   rtm against their own nixpkgs, a stable channel included, with
-  `inputs.rtm.inputs.nixpkgs.follows = "nixpkgs";`. That nixpkgs must have rustc ≥ 1.95 (egui
-  0.37); CI builds only the locked revision. Outside the flake (`nix-build`), `default.nix` uses
-  the caller's `<nixpkgs>`, with the same minimum, while `shell.nix` called without `pkgs` uses
-  the revision locked in `flake.lock`.
+  `inputs.rtm.inputs.nixpkgs.follows = "nixpkgs";`. That nixpkgs decides the libraries, no longer
+  the compiler; CI builds only the locked revision. Outside the flake (`nix-build`), `default.nix`
+  uses the caller's `<nixpkgs>`, while `shell.nix` called without `pkgs` uses the revision locked
+  in `flake.lock`.
 - **Bumping the lock:** by hand, with `nix flake update` (or one input,
   `nix flake update nixpkgs`), in the dependency update before a minor release or when a newer
-  package is needed. Then run `scripts/site/sync-zola-version.sh` (Vercel installs its own Zola
+  package is needed. Bumping rust-overlay moves the compiler of every Nix build. Then run
+  `scripts/site/sync-zola-version.sh` (Vercel installs its own Zola
   for the website, pinned in `vercel.json`, and the script moves it to the lock's version),
   `nix flake check` and `scripts/site/check.sh`. A new Zola minor release can change the template
   language, as 0.23 did.
@@ -91,7 +102,7 @@
   the Nix builds in CI (`rust.yml` uses the runner's rustup toolchain instead).
   direnv's `use flake` watches only `flake.nix` and `flake.lock`, so `.envrc` also watches
   `shell.nix` and `default.nix`; nix-direnv adds a cached shell.
-  It has `rustfmt`, `clippy`, `rust-analyzer`,
+  It has the Rust toolchain above (`cargo`, `rustfmt`, `clippy`, `rust-analyzer`),
   `git-cliff`, `zola`, `lychee` and `jq` (the project website, `site/`, and its checks), and
   `pijul` and `openssh` (RTM-146), so `cargo test` in the shell runs the Pijul sync test instead of
   skipping it, and `nodejs_24` for the LLM eval of the MCP tools (RTM-159, `scripts/mcp-eval.sh`,

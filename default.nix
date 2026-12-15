@@ -2,9 +2,24 @@
 # Usage:
 #   nix build .#rtmcli
 #   nix build .#rtmapp   # desktop app
+#
+# It also defines the Rust toolchain of every Nix build and shell (`toolchain` in the result).
 
 { pkgs ? import <nixpkgs> {}
-  # flake.nix passes crane's library; without it, the revision locked in flake.lock is used.
+  # flake.nix passes rust-overlay's toolchains and crane's library; without them, the revisions
+  # locked in flake.lock are used.
+, rustBin ? (pkgs.extend (import (
+    let
+      lock = builtins.fromJSON (builtins.readFile ./flake.lock);
+      rustOverlay = lock.nodes.${lock.nodes.root.inputs.rust-overlay}.locked;
+    in
+    # The URL below is GitHub's; another input type needs another fetcher.
+    assert rustOverlay.type == "github";
+    fetchTarball {
+      url = "https://github.com/${rustOverlay.owner}/${rustOverlay.repo}/archive/${rustOverlay.rev}.tar.gz";
+      sha256 = rustOverlay.narHash;
+    }
+  ))).rust-bin
 , craneLib ? import (
     let
       lock = builtins.fromJSON (builtins.readFile ./flake.lock);
@@ -20,6 +35,12 @@
 }:
 
 let
+  # rust-overlay's newest stable release at the locked revision, the same for the packages, the
+  # checks and the shells (nixpkgs' rustc is not used).
+  toolchain = rustBin.stable.latest.default;
+  # crane's library, building with that toolchain.
+  crane = craneLib.overrideToolchain toolchain;
+
   # Filtered source — avoids copying build artefacts into the Nix store.
   src = builtins.path {
     path   = ./.;
@@ -75,14 +96,14 @@ let
         cargoBuildExtraArgs = "-p ${crate.pname}";
         cargoTestExtraArgs  = pkgs.lib.concatMapStringsSep " " (p: "-p ${p}") testPackages;
       } // pkgs.lib.optionalAttrs (profile != null) { CARGO_PROFILE = profile; };
-      cargoArtifacts = craneLib.buildDepsOnly (common // {
+      cargoArtifacts = crane.buildDepsOnly (common // {
         # Without crane's default `cargo check --all-targets`, which the package stage never runs.
         buildPhaseCargoCommand =
           "cargoWithProfile build ${common.cargoExtraArgs} ${common.cargoBuildExtraArgs}";
         cargoTestExtraArgs = "${common.cargoTestExtraArgs} --no-run";
       });
     in
-    craneLib.buildPackage (common // { inherit cargoArtifacts; } // args);
+    crane.buildPackage (common // { inherit cargoArtifacts; } // args);
 
   rtmcli = profile: let crate = fromCargo "rtmcli"; in buildCrate profile crate
     [ "rtmcli" "todotxt" "rtmsync" "rtmmcp" ] {
@@ -130,6 +151,7 @@ let
   };
 
 in {
+  inherit toolchain;
   rtmcli = rtmcli null;
   rtmapp = rtmapp null;
   # The flake's checks, which CI builds: [profile.ci] in Cargo.toml, no LTO.
