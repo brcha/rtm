@@ -6,9 +6,10 @@ use eframe::egui::{
     epaint::TextShape,
     text::{CCursor, LayoutJob, TextFormat},
 };
-use todotxt::{TodoContext, TodoItem, TodoProject, WordKind};
+use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, TreeRow, WordKind};
 
 use crate::config::AppConfig;
+use crate::edit::MoveTarget;
 use crate::theme::{self, Palette};
 
 /// Items without a due date first, then by due date (earliest first, latest with `reverse_sort`),
@@ -34,6 +35,34 @@ pub fn visible(items: &[TodoItem], config: &AppConfig, today: NaiveDate) -> Vec<
     indices
 }
 
+/// The rows to show: the items `visible` lists, narrowed to the tag selection (`projects`,
+/// `contexts`) when there is one, as a tree. The order among top-level items and among the
+/// sub-items of one parent is that of `visible`; an item whose parent is not shown hangs under its
+/// nearest shown parent.
+pub fn rows(
+    library: &TodoLibrary,
+    config: &AppConfig,
+    today: NaiveDate,
+    projects: &[TodoProject],
+    contexts: &[TodoContext],
+) -> Vec<TreeRow> {
+    let mut shown = visible(&library.items, config, today);
+    if !projects.is_empty() || !contexts.is_empty() {
+        let tagged = library.filter_items(projects, contexts);
+        shown.retain(|i| tagged.binary_search(i).is_ok());
+    }
+    library.tree_order(&shown)
+}
+
+/// How far a sub-item's row is moved right per level: the checkbox and the gap after it.
+const INDENT: f32 = 24.0;
+
+/// The space before a row at `depth` in a list `width` wide: never more than half of it, so a very
+/// deep tree keeps room for its text.
+fn indent(depth: usize, width: f32) -> f32 {
+    (depth as f32 * INDENT).min(width / 2.0)
+}
+
 /// What a click on a row asks for, by the item's index in the file.
 pub enum RowAction {
     /// The checkbox: complete or uncomplete.
@@ -44,6 +73,12 @@ pub enum RowAction {
     Project(TodoProject),
     /// A `@context` in the text: toggle it in the filter.
     Context(TodoContext),
+    /// The menu's Add sub-item: the add row adds sub-items of this item.
+    AddSubItem(usize),
+    /// The menu's Move to: ask to move the item to the file.
+    Move(usize, MoveTarget),
+    /// The menu's Delete: ask to delete the item.
+    Delete(usize),
 }
 
 /// A `+project`, `@context` or link in a row's text.
@@ -67,121 +102,147 @@ pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// Rows for `visible`, the file indices of the items to show, in that order, with the tags in the
-/// selection (`projects`, `contexts`) in bold. Returns what was clicked this frame.
+/// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level, with
+/// the tags in the selection (`projects`, `contexts`) in bold. A right click on a row opens its
+/// menu, which offers a move to each of `targets`; there is none for `None`. Returns what was
+/// clicked this frame.
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
     items: &[TodoItem],
-    visible: &[usize],
+    rows: &[TreeRow],
     projects: &[TodoProject],
     contexts: &[TodoContext],
+    targets: Option<&[MoveTarget]>,
 ) -> Option<RowAction> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (i, &index) in visible.iter().enumerate() {
+            for (i, &TreeRow { index, depth }) in rows.iter().enumerate() {
                 let item = &items[index];
                 let fill = if item.done {
                     p.done_bg
                 } else {
                     Color32::TRANSPARENT
                 };
-                let row = Frame::new()
-                    .fill(fill)
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(25.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            if checkbox(ui, p, item, index) {
-                                clicked = Some(RowAction::Toggle(index));
-                            }
-                            ui.add_space(10.0);
-                            // Filled in below once the label's rect is known.
-                            let hover_bg = ui.painter().add(Shape::Noop);
-                            let wrap = ui.available_width() - 8.0;
-                            let (job, tags) = row_job(p, item, wrap, projects, contexts);
-                            // Labels inside a horizontal layout do not wrap unless told to. Not
-                            // selectable, or a click would start a text selection instead. Laid
-                            // out here and painted below, as `Label::ui` does, so that a click can
-                            // be mapped to the tag under the pointer.
-                            let (pos, galley, text) = egui::Label::new(job)
-                                .wrap_mode(egui::TextWrapMode::Wrap)
-                                .selectable(false)
-                                .sense(Sense::click())
-                                .layout_in_ui(ui);
-                            text.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Label,
-                                    ui.is_enabled(),
-                                    galley.text(),
-                                )
-                            });
-                            let text = text.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let hovered =
-                                (text.hover_pos()).and_then(|at| tag_at(&galley, pos, at, &tags));
-                            if ui.is_rect_visible(text.rect) {
-                                // The hovered tag is underlined glyph by glyph: `LayoutJob`
-                                // merges it with the space before it into one section. Links
-                                // are always underlined, through their format.
-                                let underlined = hovered.and_then(|span| match &span.tag {
-                                    RowTag::Project(_) => Some((span, p.project)),
-                                    RowTag::Context(_) => Some((span, p.context)),
-                                    RowTag::Link { .. } => None,
-                                });
-                                if let Some((span, color)) = underlined {
-                                    for glyph in glyph_rects(&galley, span.chars.clone()) {
-                                        let glyph = glyph.translate(pos.to_vec2());
-                                        ui.painter().hline(
-                                            glyph.x_range(),
-                                            glyph.bottom() - 1.5,
-                                            Stroke::new(1.0, color),
+                // Senses clicks itself, below the row's widgets, so a right click on the blank part
+                // of the row reaches the menu while the checkbox and the text keep theirs.
+                let row = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("row", index))
+                        .sense(Sense::CLICK),
+                    |ui| {
+                        Frame::new()
+                            .fill(fill)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(25.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.add_space(indent(depth, ui.available_width()));
+                                    if checkbox(ui, p, item, index) {
+                                        clicked = Some(RowAction::Toggle(index));
+                                    }
+                                    ui.add_space(10.0);
+                                    // Filled in below once the label's rect is known.
+                                    let hover_bg = ui.painter().add(Shape::Noop);
+                                    let wrap = ui.available_width() - 8.0;
+                                    let (job, tags) = row_job(p, item, wrap, projects, contexts);
+                                    // Labels inside a horizontal layout do not wrap unless told
+                                    // to. Not selectable, or a click would start a text selection
+                                    // instead. Laid out here and painted below, as `Label::ui`
+                                    // does, so that a click can be mapped to the tag under the
+                                    // pointer.
+                                    let (pos, galley, text) = egui::Label::new(job)
+                                        .wrap_mode(egui::TextWrapMode::Wrap)
+                                        .selectable(false)
+                                        .sense(Sense::click())
+                                        .layout_in_ui(ui);
+                                    text.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            ui.is_enabled(),
+                                            galley.text(),
+                                        )
+                                    });
+                                    let text = text.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if let Some(targets) = targets {
+                                        text.context_menu(|ui| {
+                                            row_menu(ui, item, index, targets, &mut clicked)
+                                        });
+                                    }
+                                    let hovered = (text.hover_pos())
+                                        .and_then(|at| tag_at(&galley, pos, at, &tags));
+                                    if ui.is_rect_visible(text.rect) {
+                                        // The hovered tag is underlined glyph by glyph:
+                                        // `LayoutJob` merges it with the space before it into one
+                                        // section. Links are always underlined, through their
+                                        // format.
+                                        let underlined = hovered.and_then(|span| match &span.tag {
+                                            RowTag::Project(_) => Some((span, p.project)),
+                                            RowTag::Context(_) => Some((span, p.context)),
+                                            RowTag::Link { .. } => None,
+                                        });
+                                        if let Some((span, color)) = underlined {
+                                            for glyph in glyph_rects(&galley, span.chars.clone()) {
+                                                let glyph = glyph.translate(pos.to_vec2());
+                                                ui.painter().hline(
+                                                    glyph.x_range(),
+                                                    glyph.bottom() - 1.5,
+                                                    Stroke::new(1.0, color),
+                                                );
+                                            }
+                                        }
+                                        // `Label::ui`'s underline while the text has keyboard
+                                        // focus.
+                                        let color = ui.style().interact(&text).text_color();
+                                        let underline = if text.has_focus() || text.highlighted() {
+                                            Stroke::new(1.0, color)
+                                        } else {
+                                            Stroke::NONE
+                                        };
+                                        ui.painter().add(
+                                            TextShape::new(pos, galley, color)
+                                                .with_underline(underline),
                                         );
                                     }
-                                }
-                                // `Label::ui`'s underline while the text has keyboard focus.
-                                let color = ui.style().interact(&text).text_color();
-                                let underline = if text.has_focus() || text.highlighted() {
-                                    Stroke::new(1.0, color)
-                                } else {
-                                    Stroke::NONE
-                                };
-                                ui.painter().add(
-                                    TextShape::new(pos, galley, color).with_underline(underline),
-                                );
-                            }
-                            if text.hovered() {
-                                ui.painter().set(
-                                    hover_bg,
-                                    Shape::rect_filled(
-                                        text.rect.expand(2.0),
-                                        2.0,
-                                        Color32::from_black_alpha(8),
-                                    ),
-                                );
-                            }
-                            if text.clicked() {
-                                match hovered.map(|span| &span.tag) {
-                                    Some(RowTag::Project(project)) => {
-                                        clicked = Some(RowAction::Project(project.clone()));
+                                    if text.hovered() {
+                                        ui.painter().set(
+                                            hover_bg,
+                                            Shape::rect_filled(
+                                                text.rect.expand(2.0),
+                                                2.0,
+                                                Color32::from_black_alpha(8),
+                                            ),
+                                        );
                                     }
-                                    Some(RowTag::Context(context)) => {
-                                        clicked = Some(RowAction::Context(context.clone()));
+                                    if text.clicked() {
+                                        match hovered.map(|span| &span.tag) {
+                                            Some(RowTag::Project(project)) => {
+                                                clicked = Some(RowAction::Project(project.clone()));
+                                            }
+                                            Some(RowTag::Context(context)) => {
+                                                clicked = Some(RowAction::Context(context.clone()));
+                                            }
+                                            // Handed to the OS's handler; the item is left alone.
+                                            Some(RowTag::Link(url)) => {
+                                                ui.ctx().open_url(egui::OpenUrl::new_tab(url))
+                                            }
+                                            None => clicked = Some(RowAction::Edit(index)),
+                                        }
                                     }
-                                    // Handed to the OS's handler; the item is left alone.
-                                    Some(RowTag::Link(url)) => {
-                                        ui.ctx().open_url(egui::OpenUrl::new_tab(url))
-                                    }
-                                    None => clicked = Some(RowAction::Edit(index)),
-                                }
-                            }
-                        });
-                    });
-                if i + 1 < visible.len() {
+                                });
+                            })
+                    },
+                );
+                if let Some(targets) = targets {
+                    (row.response)
+                        .context_menu(|ui| row_menu(ui, item, index, targets, &mut clicked));
+                }
+                if i + 1 < rows.len() {
                     let rect = row.response.rect;
                     ui.painter().hline(
                         rect.x_range(),
@@ -192,6 +253,35 @@ pub fn show(
             }
         });
     clicked
+}
+
+/// The entries of a row's menu; each closes it. Move to is left out without `targets`.
+fn row_menu(
+    ui: &mut Ui,
+    item: &TodoItem,
+    index: usize,
+    targets: &[MoveTarget],
+    clicked: &mut Option<RowAction>,
+) {
+    let add = ui.add_enabled(!item.done, egui::Button::new("Add sub-item"));
+    if add.clicked() {
+        *clicked = Some(RowAction::AddSubItem(index));
+        ui.close();
+    }
+    if !targets.is_empty() {
+        ui.menu_button("Move to", |ui| {
+            for target in targets {
+                if ui.button(&target.name).clicked() {
+                    *clicked = Some(RowAction::Move(index, target.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+    if ui.button("Delete").clicked() {
+        *clicked = Some(RowAction::Delete(index));
+        ui.close();
+    }
 }
 
 /// Painted, because the ☐ and ☑ glyphs are missing from most fonts (see "Look" in
@@ -407,3 +497,7 @@ mod rows_tests;
 #[cfg(test)]
 #[path = "tests/list_links_tests.rs"]
 mod links_tests;
+
+#[cfg(test)]
+#[path = "tests/list_tree_tests.rs"]
+mod tree_tests;

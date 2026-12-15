@@ -17,13 +17,14 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The UI thread never blocks (the one exception: at start, before the first frame, `system_theme::watch` waits at most 200 ms for the portal's first answer): git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
 - `flush` takes the write lock, then checks for outside changes, then saves, never in another order.
 - `Change::Toggle` carries the seed of the uuids its completion makes and the items it takes; a change that makes uuids is redone with the same ones, or later changes lose their items, and a completion that would take other items is dropped.
+- `Change::AddSub` carries the parent as it was and the uuid the parent has or receives, made when the change is created; the add row's sub-item mode finds its parent by index and equal item (`sub_item_parent`) and takes the changed parent after its own add and after a Save of it.
+- The item menu's Move to and Delete open the edit dialog at its question (`open_editor`, then `ask_move` or `ask_delete`) and never move or delete on their own.
 - A move takes the `sub:` off the moved item only in the copy the target gets (`Change::MoveIn`), when the change is made; `Change::MoveOut` keeps it in `original`, `edited` and `removing`, so its redo still finds the item and a failed move puts it back under its parent.
 - Rows report the item's index in the file, never its place in the filtered list.
 - A file with repeated uuids, a link cycle or a missing parent takes no change but the fix of the problem `OpenFile::broken_links` names, in that order: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it through that method, and a new way for a change to enter a file must too.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
 - `main` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
 - Release builds use the Windows subsystem, so no console and no log; use a debug build to see `rfd`'s errors.
-- The look reproduces the 0.1.x app's CSS at commit `5076649`.
 - Inter's licence (`assets/fonts/Inter-LICENSE.txt`) ships in every package.
 - Edit only the SVG masters in `assets/icons/`; the other files there are generated and keep their names.
 - To run it without your own config, point `XDG_CONFIG_HOME` at a scratch directory; a scratch config with `theme = "light"` or `"dark"` in `rtm/config.toml` forces a theme.
