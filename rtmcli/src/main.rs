@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use todotxt::TodoLibrary;
 use todotxt::WriteLock;
-use todotxt::{DateFilter, TodoItem};
+use todotxt::{DateFilter, TodoItem, TreeRow};
 use todotxt::{TodoContext, TodoProject};
 
 #[derive(Parser)]
@@ -37,7 +37,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// List items
+    /// List items, each sub-item indented under its parent
     List {
         /// List completed items
         #[arg(short, long)]
@@ -476,6 +476,25 @@ fn parse_filter(s: &str) -> Option<DateFilter> {
     }
 }
 
+/// The rows `list` prints, in tree order: the open or the `completed` items that carry every one
+/// of `projects` and `contexts` and match the date `filter` today. An item number is a place in
+/// these rows, counted from 1; `list`, `complete` and `delete` all take their numbers from here.
+fn list_rows(
+    lib: &TodoLibrary,
+    completed: bool,
+    filter: DateFilter,
+    projects: &[TodoProject],
+    contexts: &[TodoContext],
+) -> Vec<TreeRow> {
+    let today = Local::now().date_naive();
+    let indices: Vec<usize> = lib
+        .filter_items(projects, contexts)
+        .into_iter()
+        .filter(|&i| lib.items[i].done == completed && filter.matches(&lib.items[i], today))
+        .collect();
+    lib.tree_order(&indices)
+}
+
 /// Sorts `list`'s terms into its date filter, projects and contexts, or exits 2 on an unknown
 /// term or a second date filter.
 fn list_filters(terms: &[String]) -> (Option<DateFilter>, Vec<TodoProject>, Vec<TodoContext>) {
@@ -562,21 +581,22 @@ fn main() {
             }
             warn_broken_links(&lib, &file_name);
 
-            let today = Local::now().date_naive();
-            let filter = filter.unwrap_or_default();
-            let filtered_items: Vec<_> = lib
-                .filter_items(&projects, &contexts)
-                .into_iter()
-                .map(|i| &lib.items[i])
-                .filter(|item| item.done == completed && filter.matches(item, today))
-                .collect();
+            let rows = list_rows(
+                &lib,
+                completed,
+                filter.unwrap_or_default(),
+                &projects,
+                &contexts,
+            );
 
             println!("Items in '{}':", file_name);
-            for (i, item) in filtered_items.iter().enumerate() {
-                println!("{}. {}", i + 1, item);
+            let width = rows.len().to_string().len();
+            for (i, row) in rows.iter().enumerate() {
+                let indent = "  ".repeat(row.depth);
+                println!("{:>width$}. {indent}{}", i + 1, lib.items[row.index]);
             }
 
-            if filtered_items.is_empty() {
+            if rows.is_empty() {
                 println!("No items found.");
             }
         }
@@ -648,17 +668,14 @@ fn main() {
                 std::process::exit(1);
             }
 
-            let today = Local::now().date_naive();
             let items = lib.list_items();
             let mut indices_to_complete = Vec::new();
 
             let arg1_ref = &arg1;
             if let Some(filter) = parse_filter(arg1_ref) {
-                let filtered_indices: Vec<usize> = items
+                let filtered_indices: Vec<usize> = list_rows(&lib, false, filter, &[], &[])
                     .iter()
-                    .enumerate()
-                    .filter(|(_, item)| !item.done && filter.matches(item, today))
-                    .map(|(i, _)| i)
+                    .map(|row| row.index)
                     .collect();
 
                 if let Some(ref arg2) = arg2 {
@@ -691,8 +708,10 @@ fn main() {
                 }
             } else {
                 if let Ok(index) = arg1_ref.parse::<usize>() {
-                    let uncompleted: Vec<usize> =
-                        (0..items.len()).filter(|&i| !items[i].done).collect();
+                    let uncompleted: Vec<usize> = list_rows(&lib, false, DateFilter::All, &[], &[])
+                        .iter()
+                        .map(|row| row.index)
+                        .collect();
                     if index > 0 && index <= uncompleted.len() {
                         indices_to_complete.push(uncompleted[index - 1]);
                     } else {
@@ -781,14 +800,12 @@ fn main() {
 
             let items = lib.list_items();
             let index = if let Ok(n) = id.parse::<usize>() {
-                let rows: Vec<usize> = (0..items.len())
-                    .filter(|&i| items[i].done == completed)
-                    .collect();
+                let rows = list_rows(&lib, completed, DateFilter::All, &[], &[]);
                 if n == 0 || n > rows.len() {
                     eprintln!("Invalid index: {}", n);
                     std::process::exit(1);
                 }
-                rows[n - 1]
+                rows[n - 1].index
             } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
                 items
                     .iter()
