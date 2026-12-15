@@ -102,8 +102,9 @@ To try a release without installing it, run it:
 
 To install them on NixOS from a flake-based configuration:
 
-1. Add the `rtm` input to your system `flake.nix`, following your `nixpkgs`, which must have rustc
-   1.95 or later (`nixos-26.05` does). For a release, use one of the references above as its `url`.
+1. Add the `rtm` input to your system `flake.nix`, following your `nixpkgs`. Releases up to 26.3
+   take the compiler from that nixpkgs, which must then have rustc 1.95 or later (`nixos-26.05`
+   does); later ones bring their own. For a release, use one of the references above as its `url`.
 2. Add the packages to `environment.systemPackages` (or to `home.packages` with Home Manager):
 
    ```nix
