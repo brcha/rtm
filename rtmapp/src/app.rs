@@ -532,6 +532,9 @@ impl App {
             None => true,
             Some(BrokenLinks::RepeatedUuids(_)) => matches!(change, Change::RemoveRepeatedUuids),
             Some(BrokenLinks::Cycles(_)) => matches!(change, Change::RemoveLinkCycles),
+            Some(BrokenLinks::MissingParents(_)) => {
+                matches!(change, Change::RemoveMissingParents)
+            }
         };
         if !allowed {
             return;
@@ -692,6 +695,11 @@ impl App {
                 }
                 BrokenLinks::Cycles(_) => {
                     format!("{target_name} has a link cycle; fix it there first.")
+                }
+                BrokenLinks::MissingParents(_) => {
+                    format!(
+                        "{target_name} has an item whose parent is not in it; fix it there first."
+                    )
                 }
             });
             form.confirm_move = None;
@@ -1064,6 +1072,10 @@ impl App {
             }
             Some(BrokenLinks::Cycles(_)) => {
                 "Items in this file form a link cycle; close the dialog and fix it first."
+            }
+            Some(BrokenLinks::MissingParents(_)) => {
+                "An item in this file names a parent that is not in it; close the dialog and fix \
+                 it first."
             }
             None if file.stale => {
                 "A sync changed this item, or the sub-items that go with it; close the dialog and \
@@ -2272,6 +2284,15 @@ impl App {
                 let lines = groups.iter().map(line).collect();
                 (lines, "Fix cycles", Clicked::FixCycles)
             }
+            BrokenLinks::MissingParents(items) => {
+                let line = format!(
+                    "sub: names a parent that is not in this file, on: {}. Nothing in this file \
+                     can be changed until that is fixed: Fix parents removes the sub: tag from \
+                     every such item.",
+                    names(&items)
+                );
+                (vec![line], "Fix parents", Clicked::FixParents)
+            }
         })
     }
 }
@@ -2320,16 +2341,22 @@ fn ensure_repo<'a>(
 enum BrokenLinks {
     RepeatedUuids(Vec<Vec<usize>>),
     Cycles(Vec<Vec<usize>>),
+    MissingParents(Vec<usize>),
 }
 
-/// The problem that blocks `library`: repeated uuids come before link cycles, one at a time.
+/// The problem that blocks `library`: repeated uuids come before link cycles, and those before
+/// missing parents, one at a time.
 fn broken_links(library: &TodoLibrary) -> Option<BrokenLinks> {
     let repeated = library.repeated_uuids();
     if !repeated.is_empty() {
         return Some(BrokenLinks::RepeatedUuids(repeated));
     }
     let cycles = library.link_cycles();
-    (!cycles.is_empty()).then_some(BrokenLinks::Cycles(cycles))
+    if !cycles.is_empty() {
+        return Some(BrokenLinks::Cycles(cycles));
+    }
+    let missing = library.missing_parents();
+    (!missing.is_empty()).then_some(BrokenLinks::MissingParents(missing))
 }
 
 impl OpenFile {
@@ -2778,6 +2805,7 @@ impl eframe::App for App {
             }
             Some(Clicked::FixUuids) => self.apply(Change::RemoveRepeatedUuids),
             Some(Clicked::FixCycles) => self.apply(Change::RemoveLinkCycles),
+            Some(Clicked::FixParents) => self.apply(Change::RemoveMissingParents),
             None => {}
         }
         if held {
@@ -2882,6 +2910,8 @@ enum Change {
     RemoveRepeatedUuids,
     /// Takes the `sub:` off every item on a link cycle.
     RemoveLinkCycles,
+    /// Takes the `sub:` off every item whose parent is not in the file.
+    RemoveMissingParents,
 }
 
 impl Change {
@@ -2962,6 +2992,9 @@ impl Change {
             Change::RemoveLinkCycles => {
                 library.remove_link_cycles();
             }
+            Change::RemoveMissingParents => {
+                library.remove_missing_parents();
+            }
         }
         true
     }
@@ -3004,6 +3037,7 @@ impl Change {
             },
             Change::RemoveRepeatedUuids => "rtm: remove repeated uuids".to_owned(),
             Change::RemoveLinkCycles => "rtm: remove link cycles".to_owned(),
+            Change::RemoveMissingParents => "rtm: remove missing parents".to_owned(),
         }
     }
 }
@@ -3420,6 +3454,7 @@ enum Clicked {
     Menu(MenuAction),
     FixUuids,
     FixCycles,
+    FixParents,
 }
 
 /// The tab of `file`, painted: its name (red while it has a file line), the full path on hover,
@@ -3676,3 +3711,7 @@ mod uuids_tests;
 #[cfg(test)]
 #[path = "tests/app_cycles_tests.rs"]
 mod cycles_tests;
+
+#[cfg(test)]
+#[path = "tests/app_missing_parents_tests.rs"]
+mod missing_parents_tests;

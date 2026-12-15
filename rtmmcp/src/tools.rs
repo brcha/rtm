@@ -357,9 +357,25 @@ fn link_cycles_message(lib: &TodoLibrary) -> Option<String> {
     (!groups.is_empty()).then(|| groups.join("\n"))
 }
 
-/// Why `lib` takes no change. Repeated uuids come before link cycles: one problem at a time.
+/// What to tell the client about `sub:` tags that name no item, or `None` when there is none.
+fn missing_parents_message(lib: &TodoLibrary) -> Option<String> {
+    let missing = lib.missing_parents();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "sub: names a parent that is not in the file, on:{}\n\
+             No change is possible until the user has fixed this. Ask them to run \
+             'rtmcli fix-parents' on this\nfile, or to use Fix parents in rtmapp.",
+            numbered_lines(lib, &missing)
+        )
+    })
+}
+
+/// Why `lib` takes no change. Repeated uuids come before link cycles, and those before missing
+/// parents: one problem at a time.
 fn broken_links_message(lib: &TodoLibrary) -> Option<String> {
-    repeated_uuids_message(lib).or_else(|| link_cycles_message(lib))
+    repeated_uuids_message(lib)
+        .or_else(|| link_cycles_message(lib))
+        .or_else(|| missing_parents_message(lib))
 }
 
 /// `result`, followed by what blocks changes to `lib`, if anything does.
@@ -463,3 +479,7 @@ mod uuids_tests;
 #[cfg(test)]
 #[path = "tests/tools_cycles_tests.rs"]
 mod cycles_tests;
+
+#[cfg(test)]
+#[path = "tests/tools_missing_parents_tests.rs"]
+mod missing_parents_tests;

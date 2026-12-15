@@ -375,6 +375,8 @@ fn test_adding_to_a_symlinked_file_is_refused_and_changes_nothing() {
 
 const UUID: &str = "uuid:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f";
 const SUB: &str = "sub:1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+/// The item `SUB` names.
+const PARENT: &str = "Parent uuid:1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 
 #[test]
 fn test_add_refuses_a_typed_link_tag() {
@@ -395,7 +397,7 @@ fn test_add_refuses_a_typed_link_tag() {
 
 #[test]
 fn test_edit_accepts_the_items_own_link_tags() {
-    let source = source_with(&format!("2026-01-01 Buy milk {UUID} {SUB}\n"));
+    let source = source_with(&format!("2026-01-01 Buy milk {UUID} {SUB}\n{PARENT}\n"));
     edit_item(
         &source,
         1,
@@ -405,7 +407,10 @@ fn test_edit_accepts_the_items_own_link_tags() {
     .unwrap();
     assert_eq!(
         lines(&source),
-        [format!("2026-01-01 Buy oat milk {UUID} {SUB}")]
+        [
+            format!("2026-01-01 Buy oat milk {UUID} {SUB}"),
+            PARENT.to_owned()
+        ]
     );
     remove(source);
 }
@@ -413,7 +418,7 @@ fn test_edit_accepts_the_items_own_link_tags() {
 #[test]
 fn test_edit_refuses_a_changed_link_tag() {
     let linked = format!("Buy milk {UUID} {SUB}");
-    let source = source_with(&format!("{linked}\nCall mom\n"));
+    let source = source_with(&format!("{linked}\nCall mom\n{PARENT}\n"));
     for (number, old, tag) in [
         (
             1,
@@ -432,14 +437,14 @@ fn test_edit_refuses_a_changed_link_tag() {
         assert!(error.contains("cannot be typed"), "{tag}: {error}");
         assert!(error.ends_with("Nothing was changed."), "{error}");
     }
-    assert_eq!(lines(&source), [linked.as_str(), "Call mom"]);
+    assert_eq!(lines(&source), [linked.as_str(), "Call mom", PARENT]);
     remove(source);
 }
 
 #[test]
 fn test_commit_subjects_leave_link_tags_out() {
     let linked = format!("2026-01-01 Buy milk {UUID} {SUB}");
-    let source = synced_source_with(&format!("{linked}\n"));
+    let source = synced_source_with(&format!("{linked}\n{PARENT}\n"));
     let dir = source.path.parent().unwrap().to_owned();
     let subject = || git(&dir, &["log", "-1", "--format=%s"]);
     let today = Local::now().date_naive();

@@ -375,6 +375,148 @@ fn a_repeated_uuid_is_reported_and_fixed_before_a_link_cycle() {
     assert_names_the_cycle(&String::from_utf8_lossy(&output.stderr));
 }
 
+/// A parent and its sub-item, an item whose parent is not in the file with an item below it, and
+/// a done item `archive` would move.
+const MISSING: &str = "Clean the house uuid:00000000-0000-0000-0000-000000000001\n\
+    Vacuum sub:00000000-0000-0000-0000-000000000001\n\
+    Lost +home uuid:00000000-0000-0000-0000-000000000002 sub:00000000-0000-0000-0000-00000000000f\n\
+    Below the lost one sub:00000000-0000-0000-0000-000000000002\n\
+    x 2026-01-05 Dust\n";
+
+const LOST: &str = "Lost +home uuid:00000000-0000-0000-0000-000000000002";
+
+fn missing(name: &str) -> PathBuf {
+    let file = scratch(name);
+    std::fs::write(&file, MISSING).unwrap();
+    file
+}
+
+fn assert_names_the_missing_parent(stderr: &str) {
+    for expected in [
+        "names a parent that is not in the file, on:\n",
+        &format!("  {LOST} sub:00000000-0000-0000-0000-00000000000f\n"),
+        "rtmcli fix-parents",
+    ] {
+        assert!(stderr.contains(expected), "{expected:?} in {stderr}");
+    }
+    for other in ["Vacuum", "Below the lost one"] {
+        assert!(!stderr.contains(other), "{stderr}");
+    }
+}
+
+#[test]
+fn write_commands_refuse_a_missing_parent() {
+    let file = missing("missing write");
+    for args in [
+        &["add", "Buy milk"][..],
+        &["complete", "1"],
+        &["delete", "1", "--yes"],
+        &["archive"],
+    ] {
+        let output = rtmcli(&file, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Error: sub: in "), "{stderr}");
+        assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
+        assert_names_the_missing_parent(&stderr);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), MISSING);
+        assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn read_commands_warn_about_a_missing_parent() {
+    let file = missing("missing read");
+    for (command, shown) in [
+        ("list", "Lost"),
+        ("projects", "+home (2)"),
+        ("contexts", "No contexts found."),
+    ] {
+        let output = rtmcli(&file, &[command]);
+        assert!(output.status.success(), "{command}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(shown), "{command}: {stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Warning: sub: in "), "{stderr}");
+        assert_names_the_missing_parent(&stderr);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), MISSING);
+}
+
+#[test]
+fn fix_parents_removes_the_tag_and_keeps_the_uuid() {
+    let file = missing("missing fixed");
+    let fixed = MISSING.replace(" sub:00000000-0000-0000-0000-00000000000f", "");
+    let output = rtmcli(&file, &["fix-parents"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "Removed the sub: tag from 1 item(s) in '{}':\n  {LOST}\n",
+            file.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), fixed);
+
+    let again = rtmcli(&file, &["fix-parents"]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&again.stdout),
+        format!("No missing parents in '{}'\n", file.display())
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), fixed);
+
+    let added = rtmcli(&file, &["add", "Buy milk"]);
+    assert!(added.status.success(), "{added:?}");
+}
+
+#[test]
+fn a_missing_parent_is_reported_and_fixed_after_the_other_two_problems() {
+    let file = scratch("three problems");
+    let all = format!(
+        "{PAINT} sub:00000000-0000-0000-0000-000000000002\n\
+         {SAND} sub:00000000-0000-0000-0000-000000000001\n\
+         Clean the house uuid:00000000-0000-0000-0000-000000000003\n\
+         Copied line uuid:00000000-0000-0000-0000-000000000003\n\
+         Lost sub:00000000-0000-0000-0000-00000000000f\n"
+    );
+    std::fs::write(&file, &all).unwrap();
+    for args in [&["add", "Buy milk"][..], &["fix-parents"]] {
+        let output = rtmcli(&file, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Error: items in "), "{stderr}");
+        assert!(!stderr.contains("form a cycle"), "{stderr}");
+        assert!(!stderr.contains("names a parent"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), all);
+    }
+
+    let fixed = rtmcli(&file, &["fix-uuids"]);
+    assert!(fixed.status.success(), "{fixed:?}");
+    let unique = std::fs::read_to_string(&file).unwrap();
+    for args in [&["add", "Buy milk"][..], &["fix-parents"]] {
+        let output = rtmcli(&file, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("Error: sub: links in "), "{stderr}");
+        assert!(!stderr.contains("names a parent"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), unique);
+    }
+
+    let fixed = rtmcli(&file, &["fix-cycles"]);
+    assert!(fixed.status.success(), "{fixed:?}");
+    let output = rtmcli(&file, &["add", "Buy milk"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error: sub: in "), "{stderr}");
+    assert!(stderr.contains("  Lost sub:"), "{stderr}");
+
+    let fixed = rtmcli(&file, &["fix-parents"]);
+    assert!(fixed.status.success(), "{fixed:?}");
+    let added = rtmcli(&file, &["add", "Buy milk"]);
+    assert!(added.status.success(), "{added:?}");
+}
+
 #[test]
 fn delete_refuses_a_uuid_repeated_during_its_question() {
     let file = scratch("asking");

@@ -19,7 +19,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `Change::Toggle` carries the seed of the uuids its completion makes and the items it takes; a change that makes uuids is redone with the same ones, or later changes lose their items, and a completion that would take other items is dropped.
 - A move takes the `sub:` off the moved item only in the copy the target gets (`Change::MoveIn`), when the change is made; `Change::MoveOut` keeps it in `original`, `edited` and `removing`, so its redo still finds the item and a failed move puts it back under its parent.
 - Rows report the item's index in the file, never its place in the filtered list.
-- A file with repeated uuids or a link cycle takes no change but the fix of the problem `OpenFile::broken_links` names, repeated uuids first: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it through that method, and a new way for a change to enter a file must too.
+- A file with repeated uuids, a link cycle or a missing parent takes no change but the fix of the problem `OpenFile::broken_links` names, in that order: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it through that method, and a new way for a change to enter a file must too.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
 - `main` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
 - Release builds use the Windows subsystem, so no console and no log; use a debug build to see `rfd`'s errors.

@@ -95,6 +95,8 @@ enum Commands {
     FixUuids,
     /// Remove the sub: tag from every item on a link cycle
     FixCycles,
+    /// Remove the sub: tag from every item whose parent is not in the file
+    FixParents,
     /// Pull and push the repository holding the file
     Sync,
     /// Check whether a newer release of rtm exists (the only command that uses the network)
@@ -410,9 +412,25 @@ fn link_cycles_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
     (!groups.is_empty()).then(|| groups.join("\n"))
 }
 
-/// Why the file takes no change. Repeated uuids come before link cycles: one problem at a time.
+/// What to say about `sub:` tags that name no item, or `None` when there is none.
+fn missing_parents_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
+    let missing = lib.missing_parents();
+    (!missing.is_empty()).then(|| {
+        let lines = indented(lib, &missing);
+        format!(
+            "sub: in '{file_name}' names a parent that is not in the file, on:\n\
+             {lines}Run 'rtmcli fix-parents' on this file: it removes the sub: tag from every \
+             such item."
+        )
+    })
+}
+
+/// Why the file takes no change. Repeated uuids come before link cycles, and those before missing
+/// parents: one problem at a time.
 fn broken_links_message(lib: &TodoLibrary, file_name: &str) -> Option<String> {
-    repeated_uuids_message(lib, file_name).or_else(|| link_cycles_message(lib, file_name))
+    repeated_uuids_message(lib, file_name)
+        .or_else(|| link_cycles_message(lib, file_name))
+        .or_else(|| missing_parents_message(lib, file_name))
 }
 
 /// Stops a write command, when there is a `message`, before it changes anything.
@@ -524,6 +542,7 @@ fn main() {
             | Commands::Archive { .. }
             | Commands::FixUuids
             | Commands::FixCycles
+            | Commands::FixParents
             | Commands::Sync
     );
     let may_pull = !cli.no_sync && rtmsync::root(Path::new(&file_name)).is_some();
@@ -965,6 +984,39 @@ fn main() {
             print!("{}", indented(&lib, &changed));
             if let Some(repo) = repo {
                 repo.commit_and_sync("rtm: remove link cycles");
+            }
+        }
+        Commands::FixParents => {
+            if let Some(repo) = repo {
+                repo.sync();
+            }
+            if let Err(e) = lib.load() {
+                eprintln!("Error loading file '{}': {}", file_name, e);
+                std::process::exit(1);
+            }
+            // Only the two problems before it: the refusal of the other writes would refuse the
+            // file to be fixed.
+            refuse(
+                repeated_uuids_message(&lib, &file_name)
+                    .or_else(|| link_cycles_message(&lib, &file_name)),
+            );
+            let changed = lib.remove_missing_parents();
+            if changed.is_empty() {
+                println!("No missing parents in '{}'", file_name);
+                return;
+            }
+            if let Err(e) = lib.save() {
+                eprintln!("Error saving file: {}", e);
+                std::process::exit(1);
+            }
+            println!(
+                "Removed the sub: tag from {} item(s) in '{}':",
+                changed.len(),
+                file_name
+            );
+            print!("{}", indented(&lib, &changed));
+            if let Some(repo) = repo {
+                repo.commit_and_sync("rtm: remove missing parents");
             }
         }
         Commands::Sync => match repo {

@@ -100,6 +100,9 @@ impl TodoLibrary {
             .iter()
             .map(|item| item.sub.and_then(|sub| first.get(&sub).copied()))
             .collect();
+        let missing = (0..parents.len())
+            .filter(|&i| self.items[i].sub.is_some() && parents[i].is_none())
+            .collect();
         // The item each walk up started from, so every item is followed once.
         let mut walk = vec![None; parents.len()];
         let mut cycles = Vec::new();
@@ -127,7 +130,11 @@ impl TodoLibrary {
         }
         // A walk can lead into a later cycle before an earlier one is reached.
         cycles.sort_unstable();
-        Links { parents, cycles }
+        Links {
+            parents,
+            cycles,
+            missing,
+        }
     }
 
     /// The indices of the items on each `sub:` link cycle, one group per cycle: indices
@@ -142,6 +149,23 @@ impl TodoLibrary {
     pub fn remove_link_cycles(&mut self) -> Vec<usize> {
         let mut changed: Vec<usize> = self.link_cycles().into_iter().flatten().collect();
         changed.sort_unstable();
+        for &index in &changed {
+            self.items[index].sub = None;
+        }
+        changed
+    }
+
+    /// The indices, ascending, of the items whose `sub:` holds a uuid no item has. An item on a
+    /// link cycle has a parent and is not listed.
+    pub fn missing_parents(&self) -> Vec<usize> {
+        self.links().missing
+    }
+
+    /// Removes the `sub:` of every item `missing_parents` lists and keeps every `uuid:`; no
+    /// item's parent changes, as those had none. Returns the changed indices, ascending; does
+    /// not save.
+    pub fn remove_missing_parents(&mut self) -> Vec<usize> {
+        let changed = self.missing_parents();
         for &index in &changed {
             self.items[index].sub = None;
         }
@@ -603,6 +627,8 @@ struct Links {
     parents: Vec<Option<usize>>,
     /// As `TodoLibrary::link_cycles` returns them.
     cycles: Vec<Vec<usize>>,
+    /// As `TodoLibrary::missing_parents` returns them.
+    missing: Vec<usize>,
 }
 
 /// What a completion changed, as ascending indices into `items`.
@@ -836,3 +862,7 @@ mod copies_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_cycles_tests.rs"]
 mod cycles_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_missing_parents_tests.rs"]
+mod missing_parents_tests;

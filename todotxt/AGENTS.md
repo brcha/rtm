@@ -15,6 +15,7 @@ The core library: parsing, printing and changing todo.txt files. No UI, no binar
 - A `uuid:` is unique in a file and given to an item only when another item is first linked under it; `repeated_uuids` finds a file that breaks this, and only `remove_repeated_uuids` takes a `uuid:` off an item in a file.
 - An item's parent is the first item in file order whose `uuid` equals its `sub`; with a missing parent or on a link cycle it is top-level (`parents`), and every walk over the links terminates on a cycle.
 - `link_cycles` reports the cycles `parents` unlinks, from the same pass, so the two never disagree; `remove_link_cycles` takes the `sub:` off their items and leaves every `uuid:`, and `add_sub_item` refuses a uuid that would close one.
+- `missing_parents` reports the items whose `sub:` names no item, from the pass that resolves `parents`; `remove_missing_parents` takes that `sub:` off and changes no item's parent.
 - Completing an item completes the open items below it and reopening one reopens the done items above it, never the reverse; a completion does not touch an item already done.
 - A next occurrence keeps its `sub` only under a parent that stays open; an item copied to a next occurrence above it gets none of its own, and a recurring sub-item done before the completion is not copied, with everything below it.
 - A sub-item carries its parents' projects and contexts only in `filter_items`, `projects` and `contexts`, never in a line; `TodoItem::matches` judges one item alone, so frontends filter by tag through `filter_items`.
