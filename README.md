@@ -302,9 +302,15 @@ Items in 'todo.txt':
 ```
 
 With a filter, a sub-item whose parent is not listed appears under the nearest parent that is, or
-at the top level. `rtmcli complete` and `rtmcli delete` take the numbers `rtmcli list` prints;
-`complete` with a date filter takes those of `list` with that filter, and `delete -c` those of
-`list -c`.
+at the top level.
+
+`rtmcli add --parent <ID> "<line>"` (`-p`) adds a sub-item; `<ID>` is the parent's number in
+`rtmcli list` or its UUID. The parent gets its `uuid:` with its first sub-item. A completed item
+takes no new sub-item.
+
+`rtmcli complete`, `rtmcli delete` and `rtmcli add --parent` take the numbers `rtmcli list`
+prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
+those of `list -c`.
 
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.

@@ -274,6 +274,10 @@ fn test_cli_delete_invalid_index() {
         None,
     );
     assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: Invalid index: 5\n"
+    );
     assert_eq!(after, OPEN_AND_DONE);
 }
 

@@ -121,6 +121,32 @@ fn delete_is_rejected_when_the_pull_removed_its_item() {
 }
 
 #[test]
+fn add_parent_follows_its_item_when_the_pull_renumbers() {
+    let dir = remote_and_clones("parent renumber", "Alpha\nBravo\n");
+    push_from_b(&dir, "First\nAlpha\nBravo\n");
+    // Number 2 is Bravo in the list `a` saw before the pull.
+    let output = rtmcli(&dir.join("a/todo.txt"), &["add", "--parent", "2", "Sub"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    let uuid = lines[2].strip_prefix("Bravo uuid:").expect(&text);
+    assert!(lines[3].ends_with(&format!("Sub sub:{uuid}")), "{text}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: add Sub");
+}
+
+#[test]
+fn add_parent_is_rejected_when_the_pull_changed_its_parent() {
+    let dir = remote_and_clones("parent changed", "Alpha\nBravo\n");
+    push_from_b(&dir, "Alpha\nBravo, renamed\n");
+    let output = rtmcli(&dir.join("a/todo.txt"), &["add", "--parent", "2", "Sub"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
+    assert!(!text.contains("Sub"), "{text}");
+    assert_eq!(last_subject(&dir.join("remote")), "from b");
+}
+
+#[test]
 fn no_sync_neither_commits_nor_pushes() {
     let dir = remote_and_clones("no sync", "Buy milk\n");
     let output = rtmcli(&dir.join("a/todo.txt"), &["--no-sync", "add", "Call mom"]);

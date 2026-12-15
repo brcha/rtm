@@ -58,6 +58,10 @@ enum Commands {
     Add {
         /// Todo description in Todo.txt format
         description: String,
+
+        /// Add it as a sub-item of this item: its number as shown by `list`, or its UUID
+        #[arg(short, long, value_name = "ID")]
+        parent: Option<String>,
     },
     /// Complete items and their sub-items, by filter or identifier
     Complete {
@@ -495,6 +499,30 @@ fn list_rows(
     lib.tree_order(&indices)
 }
 
+/// The index of the item `id` names: a number is a row of `list` (of `list -c` with `completed`),
+/// a UUID is the first item in the file that has it. Exits 1 with the reason otherwise.
+fn item_by_id(lib: &TodoLibrary, id: &str, completed: bool) -> usize {
+    if let Ok(n) = id.parse::<usize>() {
+        let rows = list_rows(lib, completed, DateFilter::All, &[], &[]);
+        if n == 0 || n > rows.len() {
+            eprintln!("Error: Invalid index: {}", n);
+            std::process::exit(1);
+        }
+        rows[n - 1].index
+    } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
+        lib.list_items()
+            .iter()
+            .position(|item| item.uuid == Some(uuid))
+            .unwrap_or_else(|| {
+                eprintln!("Error: UUID {} not found", uuid);
+                std::process::exit(1);
+            })
+    } else {
+        eprintln!("Error: Invalid arg: {}", id);
+        std::process::exit(1);
+    }
+}
+
 /// Sorts `list`'s terms into its date filter, projects and contexts, or exits 2 on an unknown
 /// term or a second date filter.
 fn list_filters(terms: &[String]) -> (Option<DateFilter>, Vec<TodoProject>, Vec<TodoContext>) {
@@ -625,7 +653,10 @@ fn main() {
                 println!("No {} found.", kind.to_lowercase());
             }
         }
-        Commands::Add { description } => {
+        Commands::Add {
+            description,
+            parent,
+        } => {
             if let Err(e) = TodoItem::check_one_line(&description) {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -638,21 +669,41 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
-            if let Some(repo) = repo {
-                repo.sync();
-            }
-            if let Err(e) = lib.load()
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("Error loading file '{}': {}", file_name, e);
-                std::process::exit(1);
-            }
-            refuse(broken_links_message(&lib, &file_name));
+            // The parent is resolved against the file before the pull, then looked up again after
+            // it. Without one, a missing file is created.
+            let parent = if let Some(id) = &parent {
+                if let Err(e) = lib.load() {
+                    eprintln!("Error loading file '{}': {}", file_name, e);
+                    std::process::exit(1);
+                }
+                let target = lib.list_items()[item_by_id(&lib, id, false)].clone();
+                pull_and_reload(repo, &mut lib, &file_name);
+                Some((find_again(&lib, &target, &[]), target))
+            } else {
+                if let Some(repo) = repo {
+                    repo.sync();
+                }
+                if let Err(e) = lib.load()
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("Error loading file '{}': {}", file_name, e);
+                    std::process::exit(1);
+                }
+                refuse(broken_links_message(&lib, &file_name));
+                None
+            };
             if let Err(e) = item.check_dates() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
-            lib.add_item(item);
+            match parent {
+                Some((index, target)) => {
+                    if let Err(e) = lib.add_sub_item(index, item, None) {
+                        refuse(Some(format!("{e}: {target}")));
+                    }
+                }
+                None => lib.add_item(item),
+            }
             if let Err(e) = lib.save() {
                 eprintln!("Error saving file: {}", e);
                 std::process::exit(1);
@@ -799,25 +850,7 @@ fn main() {
             }
 
             let items = lib.list_items();
-            let index = if let Ok(n) = id.parse::<usize>() {
-                let rows = list_rows(&lib, completed, DateFilter::All, &[], &[]);
-                if n == 0 || n > rows.len() {
-                    eprintln!("Invalid index: {}", n);
-                    std::process::exit(1);
-                }
-                rows[n - 1].index
-            } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
-                items
-                    .iter()
-                    .position(|item| item.uuid == Some(uuid))
-                    .unwrap_or_else(|| {
-                        eprintln!("UUID {} not found", uuid);
-                        std::process::exit(1);
-                    })
-            } else {
-                eprintln!("Invalid arg: {}", id);
-                std::process::exit(1);
-            };
+            let index = item_by_id(&lib, &id, completed);
 
             // Resolved against the file before the pull, then looked up again after it.
             let target = items[index].clone();
