@@ -23,7 +23,6 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
 - `main` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
 - Release builds use the Windows subsystem, so no console and no log; use a debug build to see `rfd`'s errors.
-- The look reproduces the 0.1.x app's CSS at commit `5076649`.
 - Inter's licence (`assets/fonts/Inter-LICENSE.txt`) ships in every package.
 - Edit only the SVG masters in `assets/icons/`; the other files there are generated and keep their names.
 - To run it without your own config, point `XDG_CONFIG_HOME` at a scratch directory; a scratch config with `theme = "light"` or `"dark"` in `rtm/config.toml` forces a theme.

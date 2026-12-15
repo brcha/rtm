@@ -6,7 +6,7 @@ use eframe::egui::{
     epaint::TextShape,
     text::{CCursor, LayoutJob, TextFormat},
 };
-use todotxt::{TodoContext, TodoItem, TodoProject, WordKind};
+use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, TreeRow, WordKind};
 
 use crate::config::AppConfig;
 use crate::theme::{self, Palette};
@@ -32,6 +32,34 @@ pub fn visible(items: &[TodoItem], config: &AppConfig, today: NaiveDate) -> Vec<
         (date, item.priority.priority.unwrap_or(u8::MAX))
     });
     indices
+}
+
+/// The rows to show: the items `visible` lists, narrowed to the tag selection (`projects`,
+/// `contexts`) when there is one, as a tree. The order among top-level items and among the
+/// sub-items of one parent is that of `visible`; an item whose parent is not shown hangs under its
+/// nearest shown parent.
+pub fn rows(
+    library: &TodoLibrary,
+    config: &AppConfig,
+    today: NaiveDate,
+    projects: &[TodoProject],
+    contexts: &[TodoContext],
+) -> Vec<TreeRow> {
+    let mut shown = visible(&library.items, config, today);
+    if !projects.is_empty() || !contexts.is_empty() {
+        let tagged = library.filter_items(projects, contexts);
+        shown.retain(|i| tagged.binary_search(i).is_ok());
+    }
+    library.tree_order(&shown)
+}
+
+/// How far a sub-item's row is moved right per level: the checkbox and the gap after it.
+const INDENT: f32 = 24.0;
+
+/// The space before a row at `depth` in a list `width` wide: never more than half of it, so a very
+/// deep tree keeps room for its text.
+fn indent(depth: usize, width: f32) -> f32 {
+    (depth as f32 * INDENT).min(width / 2.0)
 }
 
 /// What a click on a row asks for, by the item's index in the file.
@@ -67,13 +95,13 @@ pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// Rows for `visible`, the file indices of the items to show, in that order, with the tags in the
-/// selection (`projects`, `contexts`) in bold. Returns what was clicked this frame.
+/// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level, with
+/// the tags in the selection (`projects`, `contexts`) in bold. Returns what was clicked this frame.
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
     items: &[TodoItem],
-    visible: &[usize],
+    rows: &[TreeRow],
     projects: &[TodoProject],
     contexts: &[TodoContext],
 ) -> Option<RowAction> {
@@ -82,7 +110,7 @@ pub fn show(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (i, &index) in visible.iter().enumerate() {
+            for (i, &TreeRow { index, depth }) in rows.iter().enumerate() {
                 let item = &items[index];
                 let fill = if item.done {
                     p.done_bg
@@ -97,6 +125,7 @@ pub fn show(
                         ui.set_min_height(25.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.add_space(indent(depth, ui.available_width()));
                             if checkbox(ui, p, item, index) {
                                 clicked = Some(RowAction::Toggle(index));
                             }
@@ -181,7 +210,7 @@ pub fn show(
                             }
                         });
                     });
-                if i + 1 < visible.len() {
+                if i + 1 < rows.len() {
                     let rect = row.response.rect;
                     ui.painter().hline(
                         rect.x_range(),
@@ -407,3 +436,7 @@ mod rows_tests;
 #[cfg(test)]
 #[path = "tests/list_links_tests.rs"]
 mod links_tests;
+
+#[cfg(test)]
+#[path = "tests/list_tree_tests.rs"]
+mod tree_tests;

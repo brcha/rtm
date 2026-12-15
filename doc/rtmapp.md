@@ -5,22 +5,18 @@ in [`rtmapp/AGENTS.md`](../rtmapp/AGENTS.md).
 
 ## Look
 
-`theme.rs` and the widgets reproduce the palettes, spacing, radii, borders and shadows of the
-0.1.x app's `rtmapp/src/styles.css` at commit `5076649` (the last commit holding that app's
-sources), in both themes. The theme is the Settings dialog's Theme choice, stored as `theme` in
+`theme.rs` and the widgets define the palettes, spacing, radii, borders and shadows, in both
+themes. The theme is the Settings dialog's Theme choice, stored as `theme` in
 `config.toml` (`system`, `dark` or `light`; anything else counts as `system`). Follow system uses
 the system's theme: winit reports it on Windows and macOS. On Linux, where winit reports none,
 rtmapp reads `org.freedesktop.appearance` `color-scheme` from the XDG Settings portal and follows
 its changes: dark when it is 1, light otherwise and when no portal answers.
 
-- **Reference sizes,** read from the DOM of the app at `5076649`: header 50 px, sidebar 220 px,
-  text input 37 px, list rows 46 px, dialog 500 px wide. The sidebar and dialog widths are set
-  directly; the others follow from the CSS paddings and font sizes the code reproduces.
-- **How it was compared:** the unmodified frontend at `5076649` in Chromium with its backend
-  mocked, against screenshots of an egui prototype with the same sample items. Chromium is not the
-  webview that frontend ran in, so small text-rendering differences were expected.
+- **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide.
+  The sidebar and dialog widths are set directly; the others follow from the paddings and font
+  sizes.
 - **Focus ring:** a 3 px translucent stroke painted outside the input's border.
-- **Dialogs** share `theme::dialog_frame` (the edit dialog's CSS frame). The questions (Git or
+- **Dialogs** share `theme::dialog_frame` (the edit dialog's frame). The questions (Git or
   Pijul, outside changes, untracked, closing a tab) go through `theme::question`: a bold title, a
   muted explanation, and the buttons on the right with the main answer rightmost.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
@@ -31,21 +27,20 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   sync) is held back, and the window is shaded (black at 50 % opacity) with a 48 px spinner named
   "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
   window again exits without waiting for the sync. A file without a repository closes at once.
+- **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
+  without connector lines, up to half the row's width.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
-- **The calendar** popup is drawn at the sizes of the 0.1.x app's flatpickr popup
-  (`rtmapp/src/assets/flatpickr.min.css` at `5076649`). Deliberate differences: a dark theme, a
-  Clear button, the week starting on the locale's first day, month arrows instead of the month
-  dropdown, the mouse wheel stepping the year, English names, no keyboard navigation of the grid.
-- **Known differences from `styles.css`:**
+- **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first
+  day, month arrows, the mouse wheel stepping the year and English names; its grid has no keyboard
+  navigation.
+- **egui's limits:**
   - egui has no font weights: Inter Regular is the text face and SemiBold is the `bold` family
-    (title, headings, priorities). The CSS weight 500 of the labels rendered regular under
-    `font-synthesis: none`, so labels are regular.
+    (title, headings, priorities); labels are regular.
   - The ☐ and ☑ glyphs are missing from most fonts, so the list's checkboxes are painted, and so is
     the edit dialog's trash button (`theme::trash_button`, with an accessible name). The sidebar
     filters use egui's checkbox with a grey outline, and the dialog's priority a `ComboBox` styled
-    like the text inputs, in place of the native checkbox and `<select>`.
-  - The CSS 0.2 s hover transition and egui's modal fade are not matched.
+    like the text inputs.
 
 ## Fonts and licence
 

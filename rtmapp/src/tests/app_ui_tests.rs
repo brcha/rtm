@@ -2395,6 +2395,79 @@ fn a_link_cycle_is_shown_and_fixed_before_a_missing_parent() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// The item tree.
+
+/// The items shown, in list order, with the left edge of each checkbox.
+fn row_lefts(harness: &Harness<'_, App>) -> Vec<(String, f32)> {
+    harness
+        .get_all_by_role(Role::CheckBox)
+        .filter_map(|node| Some((node.accesskit_node().label()?, node.rect().left())))
+        .filter(|(label, _)| !FILTERS.contains(&label.as_str()))
+        .collect()
+}
+
+#[test]
+fn the_list_is_a_tree_indented_a_checkbox_column_per_level() {
+    let dir = temp_dir("ui-tree");
+    let a = "uuid:00000000-0000-0000-0000-00000000000a";
+    let b = "uuid:00000000-0000-0000-0000-00000000000b";
+    let contents = format!(
+        "Root due:2020-03-01 {a}\nGrandchild sub:00000000-0000-0000-0000-00000000000b\n\
+         Unrelated due:2020-02-01\nChild due:2020-01-01 {b} sub:00000000-0000-0000-0000-00000000000a\n"
+    );
+    let mut harness = harness(&dir, &contents, |_| {});
+
+    let levels = |harness: &Harness<'_, App>| {
+        let lefts = row_lefts(harness);
+        let edge = lefts.iter().map(|(_, x)| *x).fold(f32::MAX, f32::min);
+        let levels: Vec<_> = lefts
+            .into_iter()
+            .map(|(label, x)| {
+                (
+                    label,
+                    ((x - edge) / 24.0).round() as usize,
+                    (x - edge) % 24.0,
+                )
+            })
+            .collect();
+        assert!(
+            levels.iter().all(|(_, _, rest)| rest.abs() < 0.5),
+            "{levels:?}"
+        );
+        levels
+            .into_iter()
+            .map(|(label, level, _)| (label, level))
+            .collect::<Vec<_>>()
+    };
+    let expect = |rows: &[(&str, usize)]| -> Vec<(String, usize)> {
+        rows.iter()
+            .map(|&(label, level)| (label.to_owned(), level))
+            .collect()
+    };
+    assert_eq!(
+        levels(&harness),
+        expect(&[
+            ("Unrelated", 0),
+            ("Root", 0),
+            ("Child", 1),
+            ("Grandchild", 2)
+        ])
+    );
+
+    harness.get_by_label("Reverse sort order").click();
+    harness.run();
+    assert_eq!(
+        levels(&harness),
+        expect(&[
+            ("Root", 0),
+            ("Child", 1),
+            ("Grandchild", 2),
+            ("Unrelated", 0)
+        ])
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Sub-items under their parents' tags.
 
 #[test]

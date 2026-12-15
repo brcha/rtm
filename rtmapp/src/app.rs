@@ -2222,26 +2222,14 @@ impl App {
                     return None;
                 };
                 let today = chrono::Local::now().date_naive();
-                let mut visible = list::visible(&library.items, &self.config, today);
-                // The sidebar's selection, after the view settings.
-                if !file.projects.is_empty() || !file.contexts.is_empty() {
-                    let tagged = library.filter_items(&file.projects, &file.contexts);
-                    visible.retain(|i| tagged.binary_search(i).is_ok());
-                }
-                if visible.is_empty() {
+                let rows = list::rows(library, &self.config, today, &file.projects, &file.contexts);
+                if rows.is_empty() {
                     // Also when every item is filtered out.
                     empty_state(ui, p, "No items found.");
                     None
                 } else {
-                    list::show(
-                        ui,
-                        p,
-                        &library.items,
-                        &visible,
-                        &file.projects,
-                        &file.contexts,
-                    )
-                    .map(Clicked::Row)
+                    list::show(ui, p, &library.items, &rows, &file.projects, &file.contexts)
+                        .map(Clicked::Row)
                 }
             })
             .inner;

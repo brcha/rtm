@@ -313,6 +313,10 @@ takes no new sub-item.
 prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
 those of `list -c`.
 
+The desktop app shows the same tree: each sub-item is indented under its parent and sorted among
+its parent's sub-items by due date and priority. An item whose parent a view setting or the tag
+filter hides appears under the nearest parent shown, or at the top level.
+
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.
 - Completing the last open sub-item leaves the parent open.
