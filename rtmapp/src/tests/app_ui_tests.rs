@@ -2348,6 +2348,53 @@ fn repeated_uuids_are_shown_and_fixed_before_a_link_cycle() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_link_cycle_is_shown_and_fixed_before_a_missing_parent() {
+    let dir = temp_dir("ui-missing-parent");
+    let [a, b, gone] = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "99999999-9999-4999-8999-999999999999",
+    ];
+    let todo = format!("Paint uuid:{a} sub:{b}\nSand uuid:{b} sub:{a}\nLost sub:{gone}\n");
+    let mut harness = harness(&dir, &todo, |_| {});
+
+    harness.get_by_label_contains("A sub: link cycle runs through: Paint; Sand.");
+    assert!(
+        harness
+            .query_by_label_contains("not in this file")
+            .is_none()
+    );
+    assert!(harness.query_by_label("Fix parents").is_none());
+    assert!(!add_row_enabled(&harness));
+
+    harness.get_by_label("Fix cycles").click();
+    harness.run();
+
+    assert!(harness.query_by_label_contains("link cycle").is_none());
+    harness.get_by_label_contains("sub: names a parent that is not in this file, on: Lost.");
+    assert!(!add_row_enabled(&harness));
+
+    harness.get_by_label("Fix parents").click();
+    harness.run();
+
+    assert!(
+        harness
+            .query_by_label_contains("not in this file")
+            .is_none()
+    );
+    assert!(add_row_enabled(&harness));
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Paint uuid:{a}"),
+            format!("Sand uuid:{b}"),
+            "Lost".to_owned(),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Sub-items under their parents' tags.
 
 #[test]
