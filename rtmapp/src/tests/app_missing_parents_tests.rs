@@ -46,6 +46,13 @@ fn a_file_with_a_missing_parent_takes_no_change() {
 
     app.add_item();
     app.apply(Change::Add("Other".parse().unwrap()));
+    app.start_sub_items(0);
+    app.apply(Change::AddSub {
+        index: 0,
+        parent: items[0].clone(),
+        item: "Sub".parse().unwrap(),
+        uuid: Uuid::new_v4(),
+    });
     app.toggle(0);
     let path = app.active.clone().unwrap();
     app.archive(&path, Instant::now());
@@ -53,6 +60,7 @@ fn a_file_with_a_missing_parent_takes_no_change() {
 
     assert_eq!(app.library().unwrap().items, items);
     assert_eq!(app.new_item, "Other");
+    assert!(app.sub_item_mode.is_none());
     assert!(app.editing.is_none());
     let file = app.file().unwrap();
     assert!(file.completion.is_none() && file.pending.is_empty());

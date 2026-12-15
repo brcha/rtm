@@ -66,6 +66,8 @@ pub struct App {
     config_error: Option<String>,
     /// The quick-add input.
     new_item: String,
+    /// The add row adds sub-items of one item (`sub_item_parent` says whether it still holds).
+    sub_item_mode: Option<SubItemMode>,
     editing: Option<EditForm>,
     settings: Option<SettingsForm>,
     /// A file's archive settings, opened from its tab's context menu.
@@ -101,6 +103,18 @@ pub struct App {
     /// The exit sequence, from the moment the app starts to leave (`exit_step`).
     exit: Option<Exit>,
     ctx: egui::Context,
+}
+
+/// The sub-item mode of the add row: whose sub-items it adds.
+struct SubItemMode {
+    /// The file the parent is in.
+    path: PathBuf,
+    /// The parent's index in it, as last found.
+    parent: usize,
+    /// The parent as it is now, to find it again when the list is renumbered.
+    item: TodoItem,
+    /// The add row's input still has to take the focus.
+    focus: bool,
 }
 
 /// Where the exit is and when it gives up waiting; see `App::exit_step`.
@@ -255,6 +269,7 @@ impl App {
             error: None,
             config_error,
             new_item: String::new(),
+            sub_item_mode: None,
             editing: None,
             settings: None,
             archive_settings: None,
@@ -1524,6 +1539,7 @@ impl App {
             return;
         }
         self.active = Some(path.to_owned());
+        self.sub_item_mode = None;
         self.config.set_active(&path.to_string_lossy());
         self.save_config();
     }
@@ -1952,7 +1968,10 @@ impl App {
                     .and_then(|()| item.check_dates().map_err(|e| e.to_string()));
                 match checked {
                     Ok(()) => {
-                        self.apply(Change::Add(item));
+                        match self.sub_item_parent() {
+                            Some(parent) => self.add_sub_item(parent, item),
+                            None => self.apply(Change::Add(item)),
+                        }
                         self.new_item.clear();
                     }
                     Err(e) => self.error = Some(format!("Could not add the item: {e}")),
@@ -1962,11 +1981,93 @@ impl App {
         }
     }
 
+    /// Adds `item` as a sub-item of the item at `parent`, which gets its `uuid:` with the first
+    /// one. The mode goes on with the parent as it is then.
+    fn add_sub_item(&mut self, parent: usize, item: TodoItem) {
+        let Some(above) = self.library().and_then(|library| library.items.get(parent)) else {
+            return;
+        };
+        let above = above.clone();
+        // Made here, so redoing the change on the file a pull brought writes the same uuid.
+        let uuid = above.uuid.unwrap_or_else(Uuid::new_v4);
+        let mut linked = above.clone();
+        linked.uuid = Some(uuid);
+        self.apply(Change::AddSub {
+            index: parent,
+            parent: above,
+            item,
+            uuid,
+        });
+        // Not read back from the list: applying may have reloaded it, and `sub_item_parent` ends
+        // the mode when this item is not there.
+        if let Some(mode) = &mut self.sub_item_mode {
+            mode.item = linked;
+        }
+    }
+
+    /// Starts the sub-item mode on the open item at `index` of the shown file; anything else
+    /// leaves the mode as it is.
+    fn start_sub_items(&mut self, index: usize) {
+        let Some(file) = self.file() else {
+            return;
+        };
+        let item = file.library.as_ref().and_then(|l| l.items.get(index));
+        let Some(item) = item.filter(|item| !item.done && file.broken_links().is_none()) else {
+            return;
+        };
+        self.sub_item_mode = Some(SubItemMode {
+            path: file.path.clone(),
+            parent: index,
+            item: item.clone(),
+            focus: true,
+        });
+    }
+
+    /// The index of the mode's parent, or `None` after ending the mode when it no longer holds:
+    /// another file is shown or the file is not loaded, or the parent is not there as it was
+    /// (completed, edited, deleted or moved away). Run every frame and before every add.
+    fn sub_item_parent(&mut self) -> Option<usize> {
+        let mode = self.sub_item_mode.as_ref()?;
+        let library = self.file().filter(|file| file.is(&mode.path));
+        let library = library.and_then(|file| file.library.as_ref());
+        let found = library.and_then(|library| find_item(&library.items, mode.parent, &mode.item));
+        match found {
+            Some(index) => {
+                if let Some(mode) = &mut self.sub_item_mode {
+                    mode.parent = index;
+                }
+            }
+            None => self.sub_item_mode = None,
+        }
+        found
+    }
+
     /// Greyed out while `blocked`, and while no loaded file is shown, since there is nothing to
     /// add to.
     fn add_row(&mut self, ui: &mut Ui, p: &Palette, blocked: bool) {
         let mut submit = false;
         let loaded = self.library().is_some();
+        if let Some(mode) = &self.sub_item_mode {
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                if !loaded || blocked {
+                    ui.disable();
+                }
+                // Room for the cross after the text, which is cut to what is left.
+                let room = ui.available_width() - 16.0 - ui.spacing().item_spacing.x;
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    let text = format!("Sub-item of {}", mode.item.description);
+                    let text = RichText::new(text).size(11.9).color(p.muted);
+                    ui.add(egui::Label::new(text).truncate());
+                });
+                stop = theme::close_button(ui, p, "Stop adding sub-items", true).clicked();
+            });
+            ui.add_space(6.0);
+            if stop {
+                self.sub_item_mode = None;
+            }
+        }
         // Top-aligned: a centred cross axis would centre the row in all the space below it.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if !loaded || blocked {
@@ -1983,6 +2084,12 @@ impl App {
                 10,
                 theme::BLUE,
             );
+            if let Some(mode) = &mut self.sub_item_mode
+                && mode.focus
+            {
+                input.request_focus();
+                mode.focus = false;
+            }
             // Enter ends the edit and drops focus; give it back for the next item.
             if input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
@@ -2021,6 +2128,12 @@ impl App {
         }
         let index = form.index;
         self.close_editor();
+        // Editing the parent does not end the mode.
+        let parent =
+            (self.sub_item_mode.as_mut()).filter(|m| m.parent == index && m.item == original);
+        if let Some(mode) = parent {
+            mode.item = edited.clone();
+        }
         self.apply(Change::Edit {
             index,
             original,
@@ -2201,6 +2314,7 @@ impl App {
             }
             ui.add_space(8.0);
         }
+        self.sub_item_parent();
         self.add_row(ui, p, blocked);
         let row = Frame::new()
             .fill(p.panel)
@@ -2228,7 +2342,8 @@ impl App {
                     empty_state(ui, p, "No items found.");
                     None
                 } else {
-                    list::show(ui, p, &library.items, &rows, &file.projects, &file.contexts)
+                    let (projects, contexts) = (&file.projects, &file.contexts);
+                    list::show(ui, p, &library.items, &rows, projects, contexts, !blocked)
                         .map(Clicked::Row)
                 }
             })
@@ -2781,6 +2896,7 @@ impl eframe::App for App {
             }
             Some(Clicked::Row(RowAction::Toggle(index))) => self.toggle(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
+            Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
             Some(Clicked::Row(RowAction::Project(tag))) => {
                 if let Some(file) = self.file_mut() {
                     toggle_tag(&mut file.projects, &tag, |t| &t.name);
@@ -2850,6 +2966,14 @@ impl eframe::App for App {
 #[derive(Clone)]
 enum Change {
     Add(TodoItem),
+    /// Adds `item` as a sub-item of `parent`, the item as it was at `index`. `uuid` is the one the
+    /// parent has or receives, made with the change so a redo writes the same one.
+    AddSub {
+        index: usize,
+        parent: TodoItem,
+        item: TodoItem,
+        uuid: Uuid,
+    },
     /// `seed` makes a redone completion write the same uuids. `completing`: the items the
     /// completion takes, as they were, in file order; empty for a reopening.
     Toggle {
@@ -2908,6 +3032,22 @@ impl Change {
         match self {
             // Sets the creation date when the item has none.
             Change::Add(item) => library.add_item(item.clone()),
+            Change::AddSub {
+                index,
+                parent,
+                item,
+                uuid,
+            } => {
+                let Some(index) = find_item(&library.items, *index, parent) else {
+                    return false;
+                };
+                if library
+                    .add_sub_item(index, item.clone(), Some(*uuid))
+                    .is_err()
+                {
+                    return false;
+                }
+            }
             Change::Toggle {
                 index,
                 item,
@@ -3005,7 +3145,9 @@ impl Change {
     /// The commit message: what was done and the item's description, without dates or tags.
     fn describe(&self) -> String {
         match self {
-            Change::Add(item) => format!("rtm: add {}", item.description),
+            Change::Add(item) | Change::AddSub { item, .. } => {
+                format!("rtm: add {}", item.description)
+            }
             Change::Toggle { item, .. } if item.done => {
                 format!("rtm: uncomplete {}", item.description)
             }
@@ -3703,3 +3845,7 @@ mod cycles_tests;
 #[cfg(test)]
 #[path = "tests/app_missing_parents_tests.rs"]
 mod missing_parents_tests;
+
+#[cfg(test)]
+#[path = "tests/app_sub_items_tests.rs"]
+mod sub_items_tests;

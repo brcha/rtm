@@ -190,6 +190,64 @@ fn a_pending_change_is_redone_on_what_the_pull_brought() {
 }
 
 #[test]
+fn sub_items_added_while_a_pull_runs_are_written_after_it_under_one_uuid() {
+    let dir = remote_and_clones("sync sub items", "Alpha\nBravo\n");
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, "First\nAlpha\nBravo\n");
+    sync(&mut app);
+    app.start_sub_items(0);
+    for text in ["One", "Two"] {
+        app.new_item = text.to_owned();
+        app.add_item();
+    }
+    wait(&mut app);
+
+    // The pull moved the parent down a line.
+    let uuid = app.library().unwrap().items[1].uuid.unwrap();
+    let today = Local::now().date_naive();
+    assert_eq!(
+        file_lines(&dir.join("a")),
+        [
+            "First".to_owned(),
+            format!("Alpha uuid:{uuid}"),
+            "Bravo".to_owned(),
+            format!("{today} One sub:{uuid}"),
+            format!("{today} Two sub:{uuid}"),
+        ]
+    );
+    assert_eq!(
+        git(&dir.join("a"), &["log", "-1", "--format=%B"]),
+        "rtm: 2 changes\n\nrtm: add One\nrtm: add Two"
+    );
+    assert_eq!(app.sub_item_parent(), Some(1));
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pull_that_changed_the_parent_drops_the_sub_item_and_ends_the_mode() {
+    let dir = remote_and_clones("sync sub items changed", "Alpha\nBravo\n");
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    push_from_b(&dir, "Alpha, changed\nBravo\n");
+    sync(&mut app);
+    app.start_sub_items(0);
+    app.new_item = "One".to_owned();
+    app.add_item();
+    wait(&mut app);
+
+    assert_eq!(
+        errors(&app),
+        [
+            "A sync changed or removed the item of a change made meanwhile, which was not applied: \
+          rtm: add One"
+        ]
+    );
+    assert_eq!(file_lines(&dir.join("a")), ["Alpha, changed", "Bravo"]);
+    assert_eq!(app.sub_item_parent(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_pull_that_adds_a_sub_item_closes_the_question_and_completes_nothing() {
     let house = "House uuid:00000000-0000-0000-0000-000000000001";
     let vacuum = "Vacuum sub:00000000-0000-0000-0000-000000000001";

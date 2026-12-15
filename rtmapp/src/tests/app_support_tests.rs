@@ -31,6 +31,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         error: None,
         config_error: None,
         new_item: String::new(),
+        sub_item_mode: None,
         editing: None,
         settings: None,
         archive_settings: None,

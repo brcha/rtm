@@ -2468,6 +2468,189 @@ fn the_list_is_a_tree_indented_a_checkbox_column_per_level() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// The item menu.
+
+const MENU_FILE: &str = "Parent\nOther\n";
+
+/// Right-clicks `pos`, a point of the window.
+fn right_click_at(harness: &Harness<'_, App>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+    }
+}
+
+/// Right-clicks the text of the row `text` and opens its Add sub-item.
+fn add_sub_item_from_menu(harness: &mut Harness<'_, App>, text: &str) {
+    harness
+        .get_by_role_and_label(Role::Label, text)
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Add sub-item")
+        .click();
+    harness.run();
+}
+
+fn type_in_add_row(harness: &mut Harness<'_, App>, text: &str) {
+    harness.get_by_role(Role::TextInput).type_text(text);
+    harness.key_press(Key::Enter);
+    harness.run();
+}
+
+#[test]
+fn a_right_click_on_the_text_and_on_the_blank_part_of_a_row_opens_its_menu() {
+    let dir = temp_dir("ui-item-menu");
+    let mut harness = harness(&dir, MENU_FILE, |_| {});
+
+    harness
+        .get_by_role_and_label(Role::Label, "Parent")
+        .click_secondary();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Add sub-item");
+
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Add sub-item").is_none());
+
+    let rect = harness.get_by_role_and_label(Role::Label, "Parent").rect();
+    right_click_at(&harness, egui::pos2(rect.right() + 300.0, rect.center().y));
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Add sub-item");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_rows_menu_sense_adds_no_tab_stop() {
+    let dir = temp_dir("ui-item-menu-tab");
+    let mut harness = harness(&dir, MENU_FILE, |_| {});
+
+    harness.get_by_role_and_label(Role::Label, "Parent").focus();
+    harness.key_press(Key::Tab);
+    harness.run();
+
+    let next = harness.get_by_role_and_label(Role::CheckBox, "Other");
+    assert!(next.accesskit_node().is_focused());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_row_checkbox_and_text_keep_their_clicks_under_the_menus_click_sense() {
+    let dir = temp_dir("ui-item-menu-clicks");
+    let mut harness = harness(&dir, MENU_FILE, |_| {});
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Parent")
+        .click();
+    harness.run();
+    assert!(file_lines(&dir)[0].starts_with("x "));
+    assert!(harness.query_by_label("Add sub-item").is_none());
+
+    click_row(&harness, "Other", Side::Start);
+    harness.run();
+    harness.get_by_label("Save");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn add_sub_item_adds_sub_items_one_per_enter_until_stopped() {
+    let dir = temp_dir("ui-add-sub-items");
+    let mut harness = harness(&dir, MENU_FILE, |_| {});
+
+    add_sub_item_from_menu(&mut harness, "Parent");
+    harness.get_by_label("Sub-item of Parent");
+    assert!(harness.query_by_label("Add sub-item").is_none());
+    assert!(
+        harness
+            .get_by_role(Role::TextInput)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    type_in_add_row(&mut harness, "One");
+    type_in_add_row(&mut harness, "Two");
+
+    let today = today();
+    let lines = file_lines(&dir);
+    let uuid = lines[0].strip_prefix("Parent uuid:").expect("{lines:?}");
+    assert_eq!(
+        lines[1..],
+        [
+            "Other".to_owned(),
+            format!("{today} One sub:{uuid}"),
+            format!("{today} Two sub:{uuid}"),
+        ]
+    );
+    assert_eq!(rows(&harness), ["Parent", "One", "Two", "Other"]);
+    let lefts = row_lefts(&harness);
+    assert_eq!(lefts[1].1, lefts[0].1 + 24.0);
+    assert_eq!(lefts[2].1, lefts[1].1);
+    harness.get_by_label("Sub-item of Parent");
+
+    harness.get_by_label("Stop adding sub-items").click();
+    harness.run();
+    assert!(harness.query_by_label("Sub-item of Parent").is_none());
+    harness.get_by_role(Role::TextInput).focus();
+    type_in_add_row(&mut harness, "Three");
+    assert_eq!(file_lines(&dir)[4], format!("{today} Three"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn add_sub_item_is_disabled_on_a_done_item() {
+    let dir = temp_dir("ui-add-sub-item-done");
+    let contents = "x 2026-01-02 2026-01-01 Done\nOpen\n";
+    let mut harness = harness(&dir, contents, |config| config.show_completed_items = true);
+
+    harness
+        .get_by_role_and_label(Role::Label, "Done")
+        .click_secondary();
+    harness.run();
+    let add = harness.get_by_role_and_label(Role::Button, "Add sub-item");
+    assert!(add.accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_entry_picked_by_keyboard_closes_the_item_menu() {
+    let dir = temp_dir("ui-item-menu-keyboard");
+    let mut harness = harness(&dir, MENU_FILE, |_| {});
+
+    harness
+        .get_by_role_and_label(Role::Label, "Parent")
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Add sub-item")
+        .focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    harness.get_by_label("Sub-item of Parent");
+    assert!(harness.query_by_label("Add sub-item").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_with_a_repeated_uuid_offers_no_item_menu() {
+    let dir = temp_dir("ui-item-menu-broken");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!("Plan uuid:{uuid}\nCopy uuid:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+
+    harness
+        .get_by_role_and_label(Role::Label, "Plan")
+        .click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Add sub-item").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Sub-items under their parents' tags.
 
 #[test]

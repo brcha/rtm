@@ -23,6 +23,8 @@ What works today:
   tab each.
 - [Projects and contexts](#projects-and-contexts): listed with their open-item counts and used as
   filters, in both programs.
+- [Sub-items](#sub-items): items under other items, at any depth, shown as a tree and added in
+  both programs.
 - [Syncing](#syncing-through-git-or-pijul) a todo.txt through its Git or Pijul repository.
 - [AI assistants](#using-rtm-with-ai-assistants-mcp) (Claude Desktop, Claude Code and other MCP
   clients) reading and changing your todo.txt, through `rtmcli` or the desktop app.
@@ -316,6 +318,10 @@ those of `list -c`.
 The desktop app shows the same tree: each sub-item is indented under its parent and sorted among
 its parent's sub-items by due date and priority. An item whose parent a view setting or the tag
 filter hides appears under the nearest parent shown, or at the top level.
+
+To add sub-items there, right-click the parent and choose **Add sub-item**: the add row then adds
+sub-items of that item, one per Enter, until the × beside "Sub-item of …" is clicked, the item is
+completed, or another tab is shown.
 
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.
