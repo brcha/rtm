@@ -1047,17 +1047,7 @@ impl App {
     /// Opens the edit dialog on the item at `index`, with the other open, loaded files to move it
     /// to.
     fn open_editor(&mut self, index: usize) {
-        let active = self.active.as_deref();
-        let targets: Vec<_> = self
-            .files
-            .iter()
-            .filter(|file| file.library.is_some() && active.is_none_or(|path| !file.is(path)))
-            .filter(|file| file.broken_links().is_none())
-            .map(|file| MoveTarget {
-                path: file.path.clone(),
-                name: file.name.clone(),
-            })
-            .collect();
+        let targets = self.move_targets();
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
@@ -1073,6 +1063,20 @@ impl App {
         file.edited = Some(item.clone());
         file.deleting = None;
         file.stale = false;
+    }
+
+    /// The other open files an item of the shown file can be moved to: the loaded ones without
+    /// broken links.
+    fn move_targets(&self) -> Vec<MoveTarget> {
+        let active = self.active.as_deref();
+        (self.files.iter())
+            .filter(|file| file.library.is_some() && active.is_none_or(|path| !file.is(path)))
+            .filter(|file| file.broken_links().is_none())
+            .map(|file| MoveTarget {
+                path: file.path.clone(),
+                name: file.name.clone(),
+            })
+            .collect()
     }
 
     /// Refuses Save, Delete or Move when a pull changed the dialog's item or broke the links of its
@@ -2343,7 +2347,9 @@ impl App {
                     None
                 } else {
                     let (projects, contexts) = (&file.projects, &file.contexts);
-                    list::show(ui, p, &library.items, &rows, projects, contexts, !blocked)
+                    let targets = (!blocked).then(|| self.move_targets());
+                    let targets = targets.as_deref();
+                    list::show(ui, p, &library.items, &rows, projects, contexts, targets)
                         .map(Clicked::Row)
                 }
             })
@@ -2897,6 +2903,15 @@ impl eframe::App for App {
             Some(Clicked::Row(RowAction::Toggle(index))) => self.toggle(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
             Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
+            // The dialog asks, and its own buttons delete or move.
+            Some(Clicked::Row(RowAction::Delete(index))) => {
+                self.open_editor(index);
+                self.ask_delete();
+            }
+            Some(Clicked::Row(RowAction::Move(index, target))) => {
+                self.open_editor(index);
+                self.ask_move(target);
+            }
             Some(Clicked::Row(RowAction::Project(tag))) => {
                 if let Some(file) = self.file_mut() {
                     toggle_tag(&mut file.projects, &tag, |t| &t.name);

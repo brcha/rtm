@@ -29,8 +29,9 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   window again exits without waiting for the sync. A file without a repository closes at once.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
   without connector lines, up to half the row's width.
-- **Item menu:** egui's context menu on a row, as on a tab, with Add sub-item. The "Sub-item of …"
-  line above the add row is muted 11.9 px text with the tab's close cross.
+- **Item menu:** egui's context menu on a row, as on a tab, with Add sub-item, Move to and
+  Delete. The "Sub-item of …" line above the add row is muted 11.9 px text with the tab's close
+  cross.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first

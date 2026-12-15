@@ -236,8 +236,9 @@ last clicked. They are saved in `rtm/config.toml` as `[[files]]` tables, one per
 the file's `path`. To label a tab, right-click it and choose **Rename tab**; the label is saved as
 the entry's `name`, and an empty one shows the file name again. The file itself keeps its name.
 `file_name` names the shown file, so an older version of the app still opens that one. Each file syncs through its own repository. To move an item, with its sub-items, to
-another open file, use **Move to…** in its edit dialog. A moved sub-item becomes a top-level item in
-that file.
+another open file, right-click the item and choose **Move to**, or use **Move to…** in its edit
+dialog. A moved sub-item becomes a top-level item in that file. **Delete** in the same menu deletes
+an item with its sub-items, after asking.
 
 ## Projects and contexts
 

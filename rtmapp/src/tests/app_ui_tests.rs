@@ -2602,17 +2602,29 @@ fn add_sub_item_adds_sub_items_one_per_enter_until_stopped() {
 }
 
 #[test]
-fn add_sub_item_is_disabled_on_a_done_item() {
+fn add_sub_item_is_disabled_on_a_done_item_and_move_to_and_delete_are_not() {
     let dir = temp_dir("ui-add-sub-item-done");
+    let work = dir.join("work.txt");
+    std::fs::write(&work, "Report\n").unwrap();
     let contents = "x 2026-01-02 2026-01-01 Done\nOpen\n";
-    let mut harness = harness(&dir, contents, |config| config.show_completed_items = true);
+    let mut harness = harness(&dir, contents, |config| {
+        let todo = config.file_name.clone().unwrap();
+        config.add_file(&todo);
+        config.add_file(&work.to_string_lossy());
+        config.show_completed_items = true;
+    });
 
     harness
         .get_by_role_and_label(Role::Label, "Done")
         .click_secondary();
     harness.run();
-    let add = harness.get_by_role_and_label(Role::Button, "Add sub-item");
-    assert!(add.accesskit_node().is_disabled());
+    let enabled = |harness: &Harness<'_, App>, name: &str| {
+        let entry = harness.get_by_role_and_label(Role::Button, name);
+        !entry.accesskit_node().is_disabled()
+    };
+    assert!(!enabled(&harness, "Add sub-item"));
+    assert!(enabled(&harness, "Move to"));
+    assert!(enabled(&harness, "Delete"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2648,6 +2660,132 @@ fn a_file_with_a_repeated_uuid_offers_no_item_menu() {
         .click_secondary();
     harness.run();
     assert!(harness.query_by_label("Add sub-item").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Right-clicks the text of the row `text` and picks `entry`.
+fn pick_from_menu(harness: &mut Harness<'_, App>, text: &str, entry: &str) {
+    harness
+        .get_by_role_and_label(Role::Label, text)
+        .click_secondary();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, entry).click();
+    harness.run();
+}
+
+#[test]
+fn the_menus_delete_asks_in_the_edit_dialog_before_removing_the_item_and_its_sub_items() {
+    let dir = temp_dir("ui-menu-delete");
+    let uuid = "11111111-1111-1111-1111-111111111111";
+    let contents =
+        format!("Parent uuid:{uuid}\nChild one sub:{uuid}\nUnrelated\nChild two sub:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+
+    pick_from_menu(&mut harness, "Parent", "Delete");
+    harness.get_by_label("Delete this item and 2 sub-items?");
+    harness.get_by_role_and_label(Role::Button, "Keep").click();
+    harness.run();
+    assert_eq!(file_lines(&dir).len(), 4);
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click();
+    harness.run();
+
+    pick_from_menu(&mut harness, "Parent", "Delete");
+    harness
+        .get_by_role_and_label(Role::Button, "Delete")
+        .click();
+    harness.run();
+
+    assert_eq!(file_lines(&dir), ["Unrelated"]);
+    assert!(harness.query_by_label("Edit Item").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_menus_move_to_asks_in_the_edit_dialog_before_moving_the_item() {
+    let dir = temp_dir("ui-menu-move");
+    let mut harness = two_tabs(&dir, false);
+
+    harness
+        .get_by_role_and_label(Role::Label, "Alpha")
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Move to")
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Work").click();
+    harness.run();
+    harness.get_by_label("Move this item to Work?");
+    assert!(harness.query_by_label("Delete").is_none());
+    harness.get_by_role_and_label(Role::Button, "Keep").click();
+    harness.run();
+    assert_eq!(file_lines(&dir), ["Alpha"]);
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click();
+    harness.run();
+
+    harness
+        .get_by_role_and_label(Role::Label, "Alpha")
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Move to")
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Work").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Move").click();
+    harness.run();
+
+    assert!(harness.query_by_label("Edit Item").is_none());
+    assert_eq!(file_lines(&dir), Vec::<String>::new());
+    let work = std::fs::read_to_string(dir.join("work.txt")).unwrap();
+    assert!(
+        work.lines().nth(1).is_some_and(|l| l.ends_with("Alpha")),
+        "{work}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_item_menu_has_no_move_to_with_a_single_file() {
+    let dir = temp_dir("ui-menu-move-single");
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+
+    harness
+        .get_by_role_and_label(Role::Label, "Alpha")
+        .click_secondary();
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Button, "Add sub-item");
+    harness.get_by_role_and_label(Role::Button, "Delete");
+    assert!(harness.query_by_label("Move to").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_picked_under_move_to_by_keyboard_closes_the_whole_menu() {
+    let dir = temp_dir("ui-menu-move-keyboard");
+    let mut harness = two_tabs(&dir, false);
+
+    harness
+        .get_by_role_and_label(Role::Label, "Alpha")
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Move to")
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Work").focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    harness.get_by_label("Move this item to Work?");
+    assert!(harness.query_by_label("Add sub-item").is_none());
+    assert!(harness.query_by_label("Move to").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

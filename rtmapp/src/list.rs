@@ -9,6 +9,7 @@ use eframe::egui::{
 use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, TreeRow, WordKind};
 
 use crate::config::AppConfig;
+use crate::edit::MoveTarget;
 use crate::theme::{self, Palette};
 
 /// Items without a due date first, then by due date (earliest first, latest with `reverse_sort`),
@@ -74,6 +75,10 @@ pub enum RowAction {
     Context(TodoContext),
     /// The menu's Add sub-item: the add row adds sub-items of this item.
     AddSubItem(usize),
+    /// The menu's Move to: ask to move the item to the file.
+    Move(usize, MoveTarget),
+    /// The menu's Delete: ask to delete the item.
+    Delete(usize),
 }
 
 /// A `+project`, `@context` or link in a row's text.
@@ -99,7 +104,8 @@ pub fn same_tag(a: &str, b: &str) -> bool {
 
 /// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level, with
 /// the tags in the selection (`projects`, `contexts`) in bold. A right click on a row opens its
-/// menu, unless `menu` is false. Returns what was clicked this frame.
+/// menu, which offers a move to each of `targets`; there is none for `None`. Returns what was
+/// clicked this frame.
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
@@ -107,7 +113,7 @@ pub fn show(
     rows: &[TreeRow],
     projects: &[TodoProject],
     contexts: &[TodoContext],
-    menu: bool,
+    targets: Option<&[MoveTarget]>,
 ) -> Option<RowAction> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -163,9 +169,9 @@ pub fn show(
                                         )
                                     });
                                     let text = text.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if menu {
+                                    if let Some(targets) = targets {
                                         text.context_menu(|ui| {
-                                            row_menu(ui, item, index, &mut clicked)
+                                            row_menu(ui, item, index, targets, &mut clicked)
                                         });
                                     }
                                     let hovered = (text.hover_pos())
@@ -232,9 +238,9 @@ pub fn show(
                             })
                     },
                 );
-                if menu {
-                    row.response
-                        .context_menu(|ui| row_menu(ui, item, index, &mut clicked));
+                if let Some(targets) = targets {
+                    (row.response)
+                        .context_menu(|ui| row_menu(ui, item, index, targets, &mut clicked));
                 }
                 if i + 1 < rows.len() {
                     let rect = row.response.rect;
@@ -249,11 +255,31 @@ pub fn show(
     clicked
 }
 
-/// The entries of a row's menu; each closes it.
-fn row_menu(ui: &mut Ui, item: &TodoItem, index: usize, clicked: &mut Option<RowAction>) {
+/// The entries of a row's menu; each closes it. Move to is left out without `targets`.
+fn row_menu(
+    ui: &mut Ui,
+    item: &TodoItem,
+    index: usize,
+    targets: &[MoveTarget],
+    clicked: &mut Option<RowAction>,
+) {
     let add = ui.add_enabled(!item.done, egui::Button::new("Add sub-item"));
     if add.clicked() {
         *clicked = Some(RowAction::AddSubItem(index));
+        ui.close();
+    }
+    if !targets.is_empty() {
+        ui.menu_button("Move to", |ui| {
+            for target in targets {
+                if ui.button(&target.name).clicked() {
+                    *clicked = Some(RowAction::Move(index, target.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+    if ui.button("Delete").clicked() {
+        *clicked = Some(RowAction::Delete(index));
         ui.close();
     }
 }
