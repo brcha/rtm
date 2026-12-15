@@ -458,3 +458,17 @@ fn fix_cycles_commits_and_pushes() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(last_subject(&dir.join("remote")), "rtm: remove link cycles");
 }
+
+#[test]
+fn fix_parents_commits_and_pushes() {
+    let dir = remote_and_clones(
+        "fix parents",
+        "Alpha sub:00000000-0000-0000-0000-00000000000a\n",
+    );
+    let output = rtmcli(&dir.join("a/todo.txt"), &["fix-parents"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        last_subject(&dir.join("remote")),
+        "rtm: remove missing parents"
+    );
+}
