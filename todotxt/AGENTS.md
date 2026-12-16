@@ -14,7 +14,8 @@ The core library: parsing, printing and changing todo.txt files. No UI, no binar
 - `check_dates`, `check_links` and `check_one_line` are for entered text: every frontend calls them, the library never does, so existing lines load and save unchanged.
 - A `uuid:` is unique in a file and given to an item only when another item is first linked under it; `repeated_uuids` finds a file that breaks this, and only `remove_repeated_uuids` takes a `uuid:` off an item in a file.
 - An item's parent is the first item in file order whose `uuid` equals its `sub`; with a missing parent or on a link cycle it is top-level (`parents`), and every walk over the links terminates on a cycle.
-- `link_cycles` reports the cycles `parents` unlinks, from the same pass, so the two never disagree; `remove_link_cycles` takes the `sub:` off their items and leaves every `uuid:`, and `add_sub_item` refuses a uuid that would close one.
+- `link_cycles` reports the cycles `parents` unlinks, from the same pass, so the two never disagree; `remove_link_cycles` takes the `sub:` off their items and leaves every `uuid:`, and `add_sub_item` and `set_parent` refuse a uuid that would close one.
+- A move within a file goes through `set_parent`, never through writing `sub`, as it alone refuses a done item, a done parent and the item's own tree; the line keeps its place and the former parent its `uuid:`.
 - `missing_parents` reports the items whose `sub:` names no item, from the pass that resolves `parents`; `remove_missing_parents` takes that `sub:` off and changes no item's parent.
 - Completing an item completes the open items below it and reopening one reopens the done items above it, never the reverse; a completion does not touch an item already done.
 - A next occurrence keeps its `sub` only under a parent that stays open; an item copied to a next occurrence above it gets none of its own, and a recurring sub-item done before the completion is not copied, with everything below it.
