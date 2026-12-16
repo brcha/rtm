@@ -28,7 +28,12 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
   window again exits without waiting for the sync. A file without a repository closes at once.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
-  without connector lines, up to half the row's width.
+  without connector lines, up to half the row's width. Every row leaves a 24 px column before its
+  checkbox, also in a file without sub-items, so the list starts further right than in 0.1.x. The
+  column holds the painted arrow of an item with sub-items in the list (down: shown, right:
+  hidden), which puts a sub-item's arrow under its parent's checkbox. The arrow's accessible name
+  carries the action ("Collapse …", "Expand …"), because egui does not respond to assistive
+  technology's Expand and Collapse actions.
 - **Item menu:** egui's context menu on a row, as on a tab, with Add sub-item, Move to and
   Delete. The "Sub-item of …" line above the add row is muted 11.9 px text with the tab's close
   cross.

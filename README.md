@@ -320,9 +320,12 @@ The desktop app shows the same tree: each sub-item is indented under its parent 
 its parent's sub-items by due date and priority. An item whose parent a view setting or the tag
 filter hides appears under the nearest parent shown, or at the top level.
 
+The arrow before an item's checkbox hides its sub-items and shows them again. The app keeps the
+hidden ones for each tab until it closes; with a tag selected, a collapsed item stays collapsed.
+
 To add sub-items there, right-click the parent and choose **Add sub-item**: the add row then adds
 sub-items of that item, one per Enter, until the × beside "Sub-item of …" is clicked, the item is
-completed, or another tab is shown.
+completed, or another tab is shown. On a collapsed item it also shows the item's sub-items.
 
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.

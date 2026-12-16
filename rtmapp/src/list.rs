@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::Range;
 
 use chrono::{Datelike, NaiveDate};
@@ -6,7 +7,7 @@ use eframe::egui::{
     epaint::TextShape,
     text::{CCursor, LayoutJob, TextFormat},
 };
-use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, TreeRow, WordKind};
+use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, TreeRow, Uuid, WordKind};
 
 use crate::config::AppConfig;
 use crate::edit::MoveTarget;
@@ -54,6 +55,56 @@ pub fn rows(
     library.tree_order(&shown)
 }
 
+/// What an item has under it in the list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SubItems {
+    /// No sub-item is in the list.
+    None,
+    /// Its sub-items are shown below it.
+    Shown,
+    /// Its sub-items are collapsed: this many rows, at every level, are left out.
+    Hidden(usize),
+}
+
+/// A row to draw: an item's file index, its depth and what it has under it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Row {
+    pub index: usize,
+    pub depth: usize,
+    pub sub_items: SubItems,
+}
+
+/// `rows` without what the items in `collapsed` (by `uuid:`) hide, with what each row has under it.
+/// A collapsed item hides what hangs under its row: one that is itself not in `rows` hides
+/// nothing, so its sub-items, which hang under another row then, stay reachable.
+pub fn fold(items: &[TodoItem], rows: &[TreeRow], collapsed: &HashSet<Uuid>) -> Vec<Row> {
+    let deeper = |at: usize, depth: usize| rows.get(at).is_some_and(|row| row.depth > depth);
+    let mut folded = Vec::with_capacity(rows.len());
+    let mut at = 0;
+    while at < rows.len() {
+        let TreeRow { index, depth } = rows[at];
+        at += 1;
+        let mut hidden = 0;
+        if (items[index].uuid).is_some_and(|uuid| collapsed.contains(&uuid)) {
+            while deeper(at, depth) {
+                at += 1;
+                hidden += 1;
+            }
+        }
+        let sub_items = match hidden {
+            0 if deeper(at, depth) => SubItems::Shown,
+            0 => SubItems::None,
+            n => SubItems::Hidden(n),
+        };
+        folded.push(Row {
+            index,
+            depth,
+            sub_items,
+        });
+    }
+    folded
+}
+
 /// How far a sub-item's row is moved right per level: the checkbox and the gap after it.
 const INDENT: f32 = 24.0;
 
@@ -67,6 +118,8 @@ fn indent(depth: usize, width: f32) -> f32 {
 pub enum RowAction {
     /// The checkbox: complete or uncomplete.
     Toggle(usize),
+    /// The arrow: hide the item's sub-items, or show them again.
+    Collapse(usize),
     /// The text: open the edit dialog.
     Edit(usize),
     /// A `+project` in the text: toggle it in the filter.
@@ -102,15 +155,15 @@ pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level, with
-/// the tags in the selection (`projects`, `contexts`) in bold. A right click on a row opens its
-/// menu, which offers a move to each of `targets`; there is none for `None`. Returns what was
-/// clicked this frame.
+/// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level and
+/// each with a column for the arrow before its checkbox, with the tags in the selection
+/// (`projects`, `contexts`) in bold. A right click on a row opens its menu, which offers a move to
+/// each of `targets`; there is none for `None`. Returns what was clicked this frame.
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
     items: &[TodoItem],
-    rows: &[TreeRow],
+    rows: &[Row],
     projects: &[TodoProject],
     contexts: &[TodoContext],
     targets: Option<&[MoveTarget]>,
@@ -120,7 +173,15 @@ pub fn show(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (i, &TreeRow { index, depth }) in rows.iter().enumerate() {
+            for (
+                i,
+                &Row {
+                    index,
+                    depth,
+                    sub_items,
+                },
+            ) in rows.iter().enumerate()
+            {
                 let item = &items[index];
                 let fill = if item.done {
                     p.done_bg
@@ -143,6 +204,9 @@ pub fn show(
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 10.0;
                                     ui.add_space(indent(depth, ui.available_width()));
+                                    if arrow(ui, p, item, index, sub_items) {
+                                        clicked = Some(RowAction::Collapse(index));
+                                    }
                                     if checkbox(ui, p, item, index) {
                                         clicked = Some(RowAction::Toggle(index));
                                     }
@@ -282,6 +346,51 @@ fn row_menu(
         *clicked = Some(RowAction::Delete(index));
         ui.close();
     }
+}
+
+/// The column before a row's checkbox: the arrow that collapses or expands the item's sub-items,
+/// painted for the same reason as the checkbox; the column stays free for an item without any.
+/// Returns whether it was clicked. `index` is the item's file index, for a stable widget id. Its
+/// accessible name says what a click does, as egui does not respond to the Expand and Collapse
+/// actions of assistive technology.
+fn arrow(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize, sub_items: SubItems) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+    let (name, hover) = match sub_items {
+        SubItems::None => return false,
+        SubItems::Shown => ("Collapse", "Collapse".to_owned()),
+        SubItems::Hidden(n) => {
+            let noun = if n == 1 { "sub-item" } else { "sub-items" };
+            ("Expand", format!("Expand ({n} {noun})"))
+        }
+    };
+    // A larger hit area that leaves the layout alone, clear of the checkbox's.
+    let response = ui.interact(
+        rect.expand(5.0),
+        ui.make_persistent_id(("arrow", index)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        let label = format!("{name} {}", item.description);
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover);
+    let color = if response.hovered() || response.has_focus() {
+        p.text
+    } else {
+        p.muted
+    };
+    let c = rect.center();
+    let points = if sub_items == SubItems::Shown {
+        [(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)]
+    } else {
+        [(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)]
+    };
+    let points = points.iter().map(|&(x, y)| c + egui::vec2(x, y)).collect();
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(1.5, color)));
+    response.clicked()
 }
 
 /// Painted, because the ☐ and ☑ glyphs are missing from most fonts (see "Look" in
@@ -501,3 +610,7 @@ mod links_tests;
 #[cfg(test)]
 #[path = "tests/list_tree_tests.rs"]
 mod tree_tests;
+
+#[cfg(test)]
+#[path = "tests/list_fold_tests.rs"]
+mod fold_tests;

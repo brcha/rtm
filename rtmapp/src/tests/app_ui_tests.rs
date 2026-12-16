@@ -2835,3 +2835,121 @@ fn a_hidden_done_parent_still_passes_its_tags_to_the_sub_item() {
     assert_eq!(rows(&harness), ["Book the hotel"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Collapsing sub-items.
+
+const COLLAPSE_FILE: &str = "Root uuid:00000000-0000-0000-0000-00000000000a\n\
+     Child uuid:00000000-0000-0000-0000-00000000000b sub:00000000-0000-0000-0000-00000000000a\n\
+     Grandchild sub:00000000-0000-0000-0000-00000000000b\n";
+
+fn press(harness: &mut Harness<'_, App>, button: &str) {
+    harness.get_by_role_and_label(Role::Button, button).click();
+    harness.run();
+}
+
+#[test]
+fn the_arrow_collapses_and_expands_at_every_level_and_writes_nothing() {
+    let dir = temp_dir("ui-collapse");
+    let mut harness = harness(&dir, COLLAPSE_FILE, |_| {});
+    let todo = std::fs::read(dir.join("todo.txt")).unwrap();
+    let config = std::fs::read(dir.join("config.toml")).unwrap();
+    assert_eq!(rows(&harness), ["Root", "Child", "Grandchild"]);
+
+    press(&mut harness, "Collapse Child");
+    assert_eq!(rows(&harness), ["Root", "Child"]);
+    harness.get_by_role_and_label(Role::Button, "Expand Child");
+
+    press(&mut harness, "Collapse Root");
+    assert_eq!(rows(&harness), ["Root"]);
+    press(&mut harness, "Expand Root");
+    assert_eq!(rows(&harness), ["Root", "Child"]);
+    press(&mut harness, "Expand Child");
+    assert_eq!(rows(&harness), ["Root", "Child", "Grandchild"]);
+
+    assert_eq!(std::fs::read(dir.join("todo.txt")).unwrap(), todo);
+    assert_eq!(std::fs::read(dir.join("config.toml")).unwrap(), config);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_parents_arrow_is_a_column_left_of_its_checkbox_and_a_leaf_has_none() {
+    let dir = temp_dir("ui-collapse-column");
+    let harness = harness(&dir, COLLAPSE_FILE, |_| {});
+    let arrow = |name: &str| {
+        let node = harness.get_by_role_and_label(Role::Button, name);
+        node.rect().center().x
+    };
+    let checkbox = |name: &str| {
+        let node = harness.get_by_role_and_label(Role::CheckBox, name);
+        node.rect().center().x
+    };
+
+    assert!((arrow("Collapse Root") + 24.0 - checkbox("Root")).abs() < 0.5);
+    assert!((arrow("Collapse Child") + 24.0 - checkbox("Child")).abs() < 0.5);
+    // A sub-item's arrow is in its parent's checkbox column.
+    assert!((arrow("Collapse Child") - checkbox("Root")).abs() < 0.5);
+    assert!(harness.query_by_label("Collapse Grandchild").is_none());
+    assert!(harness.query_by_label("Expand Grandchild").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_focused_arrow_collapses_with_space() {
+    let dir = temp_dir("ui-collapse-space");
+    let mut harness = harness(&dir, COLLAPSE_FILE, |_| {});
+
+    harness
+        .get_by_role_and_label(Role::Button, "Collapse Root")
+        .focus();
+    harness.key_press(Key::Space);
+    harness.run();
+
+    assert_eq!(rows(&harness), ["Root"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn add_sub_item_on_a_collapsed_item_expands_it() {
+    let dir = temp_dir("ui-collapse-add");
+    let mut harness = harness(&dir, COLLAPSE_FILE, |_| {});
+    press(&mut harness, "Collapse Root");
+    assert_eq!(rows(&harness), ["Root"]);
+
+    add_sub_item_from_menu(&mut harness, "Root");
+    assert_eq!(rows(&harness), ["Root", "Child", "Grandchild"]);
+    type_in_add_row(&mut harness, "Added");
+
+    assert_eq!(rows(&harness), ["Root", "Child", "Grandchild", "Added"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_with_a_repeated_uuid_still_collapses() {
+    let dir = temp_dir("ui-collapse-broken");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!("Plan uuid:{uuid}\nChild sub:{uuid}\nCopy uuid:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+    assert_eq!(rows(&harness), ["Plan", "Child", "Copy"]);
+
+    press(&mut harness, "Collapse Plan");
+
+    assert_eq!(rows(&harness), ["Plan", "Copy"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_arrow_and_the_checkbox_beside_it_each_keep_their_click() {
+    let dir = temp_dir("ui-collapse-neighbours");
+    let mut harness = harness(&dir, COLLAPSE_FILE, |_| {});
+
+    press(&mut harness, "Collapse Child");
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Child")
+        .click();
+    harness.run();
+
+    // The checkbox asked to complete the item and its hidden sub-item; the arrow was not pressed.
+    harness.get_by_label("Complete this item and its 1 open sub-item?");
+    harness.get_by_role_and_label(Role::Button, "Expand Child");
+    let _ = std::fs::remove_dir_all(dir);
+}

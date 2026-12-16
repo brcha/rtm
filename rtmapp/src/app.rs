@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
@@ -214,6 +215,9 @@ struct OpenFile {
     /// them. Kept for the run, not saved.
     projects: Vec<TodoProject>,
     contexts: Vec<TodoContext>,
+    /// The `uuid:`s of the items whose sub-items the list hides. Kept for the run, not saved; a
+    /// uuid, unlike a file index, survives a reload that renumbers the list.
+    collapsed: HashSet<Uuid>,
     /// The file's modification time and size after the app's last load or write: anything else
     /// means another program changed it.
     seen: Option<(SystemTime, u64)>,
@@ -2009,6 +2013,21 @@ impl App {
         }
     }
 
+    /// Hides the sub-items of the item at `index` of the shown file, or shows them again. An item
+    /// without a `uuid:` has no sub-items and changes nothing.
+    fn toggle_collapsed(&mut self, index: usize) {
+        let Some(file) = self.file_mut() else {
+            return;
+        };
+        let item = file.library.as_ref().and_then(|l| l.items.get(index));
+        let Some(uuid) = item.and_then(|item| item.uuid) else {
+            return;
+        };
+        if !file.collapsed.remove(&uuid) {
+            file.collapsed.insert(uuid);
+        }
+    }
+
     /// Starts the sub-item mode on the open item at `index` of the shown file; anything else
     /// leaves the mode as it is.
     fn start_sub_items(&mut self, index: usize) {
@@ -2019,12 +2038,17 @@ impl App {
         let Some(item) = item.filter(|item| !item.done && file.broken_links().is_none()) else {
             return;
         };
-        self.sub_item_mode = Some(SubItemMode {
+        let mode = SubItemMode {
             path: file.path.clone(),
             parent: index,
             item: item.clone(),
             focus: true,
-        });
+        };
+        // The new sub-items show under their parent.
+        if let (Some(uuid), Some(file)) = (item.uuid, self.file_mut()) {
+            file.collapsed.remove(&uuid);
+        }
+        self.sub_item_mode = Some(mode);
     }
 
     /// The index of the mode's parent, or `None` after ending the mode when it no longer holds:
@@ -2341,6 +2365,7 @@ impl App {
                 };
                 let today = chrono::Local::now().date_naive();
                 let rows = list::rows(library, &self.config, today, &file.projects, &file.contexts);
+                let rows = list::fold(&library.items, &rows, &file.collapsed);
                 if rows.is_empty() {
                     // Also when every item is filtered out.
                     empty_state(ui, p, "No items found.");
@@ -2901,6 +2926,7 @@ impl eframe::App for App {
                 self.menu_action(action, &ctx, frame)
             }
             Some(Clicked::Row(RowAction::Toggle(index))) => self.toggle(index),
+            Some(Clicked::Row(RowAction::Collapse(index))) => self.toggle_collapsed(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
             Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
             // The dialog asks, and its own buttons delete or move.
@@ -3864,3 +3890,7 @@ mod missing_parents_tests;
 #[cfg(test)]
 #[path = "tests/app_sub_items_tests.rs"]
 mod sub_items_tests;
+
+#[cfg(test)]
+#[path = "tests/app_collapse_tests.rs"]
+mod collapse_tests;
