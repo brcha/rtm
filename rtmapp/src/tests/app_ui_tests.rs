@@ -5,6 +5,7 @@ use egui::{Key, Modifiers, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 
+use super::support_tests::tab;
 use super::support_tests::*;
 use super::*;
 
@@ -528,19 +529,6 @@ fn a_config_that_does_not_parse_is_shown_and_never_saved() {
 
 // The menu and the Settings dialog.
 
-fn open_menu(harness: &mut Harness<'_, App>) {
-    harness.get_by_label("Menu").click();
-    harness.run();
-}
-
-/// The menu entry named `name`. Its accessible name ends in the shortcut, which differs between
-/// macOS and the others, so only the start is matched.
-fn entry<'h>(harness: &'h Harness<'_, App>, name: &'static str) -> egui_kittest::Node<'h> {
-    harness.get_by(move |node| {
-        node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(name))
-    })
-}
-
 /// How many of the New File and Load File buttons the page shows while no file is open.
 fn start_buttons(harness: &Harness<'_, App>) -> usize {
     ["New File", "Load File"]
@@ -824,13 +812,6 @@ fn pick_theme(harness: &mut Harness<'_, App>, label: &str) {
     harness.run();
 }
 
-/// Opens the Settings dialog from the menu.
-fn open_settings(harness: &mut Harness<'_, App>) {
-    open_menu(harness);
-    entry(harness, "Settings…").click();
-    harness.run();
-}
-
 #[test]
 fn the_theme_changes_on_click_and_cancel_reverts_it() {
     let dir = temp_dir("ui-theme-cancel");
@@ -921,27 +902,6 @@ fn follow_system_tracks_the_system_theme() {
 }
 
 // Tabs.
-
-/// The harness on `todo.txt` and `work.txt` ("Report"), both in the session, `work.txt` shown
-/// when `work_active`, labelled "Work".
-fn two_tabs(dir: &Path, work_active: bool) -> Harness<'static, App> {
-    let work = dir.join("work.txt");
-    std::fs::write(&work, "Report\n").unwrap();
-    harness(dir, "Alpha\n", |config| {
-        let todo = config.file_name.clone().unwrap();
-        let work = work.to_string_lossy().into_owned();
-        config.add_file(&todo);
-        config.add_file(&work);
-        config.files.last_mut().unwrap().name = Some("Work".into());
-        if work_active {
-            config.set_active(&work);
-        }
-    })
-}
-
-fn tab<'h>(harness: &'h Harness<'_, App>, name: &'h str) -> egui_kittest::Node<'h> {
-    harness.get_by_role_and_label(Role::Tab, name)
-}
 
 /// Clicks the close button of the tab `name`, then answers the question with `answer`.
 fn close_tab(harness: &mut Harness<'_, App>, name: &str, answer: &str) {
@@ -1118,11 +1078,6 @@ fn a_tab_cannot_be_closed_while_the_edit_dialog_is_open() {
 }
 
 // Moving an item to another open file.
-
-fn edit_row(harness: &mut Harness<'_, App>, item: &str) {
-    harness.get_by_role_and_label(Role::Label, item).click();
-    harness.run();
-}
 
 #[test]
 fn move_to_is_hidden_with_a_single_file() {
@@ -1579,16 +1534,6 @@ fn a_selected_tag_that_leaves_the_file_leaves_the_selection() {
 }
 
 // A file's archive settings.
-
-/// Right-clicks the tab `name` and picks Archive Settings… from its context menu.
-fn open_archive_settings(harness: &mut Harness<'_, App>, name: &str) {
-    tab(harness, name).click_secondary();
-    harness.run();
-    harness
-        .get_by_role_and_label(Role::Button, "Archive Settings…")
-        .click();
-    harness.run();
-}
 
 fn use_app_wide<'h>(harness: &'h Harness<'_, App>) -> egui_kittest::Node<'h> {
     harness.get_by(|node| {

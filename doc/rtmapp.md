@@ -12,13 +12,17 @@ the system's theme: winit reports it on Windows and macOS. On Linux, where winit
 rtmapp reads `org.freedesktop.appearance` `color-scheme` from the XDG Settings portal and follows
 its changes: dark when it is 1, light otherwise and when no portal answers.
 
-- **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide.
-  The sidebar and dialog widths are set directly; the others follow from the paddings and font
-  sizes.
+- **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide at
+  most. The sidebar and dialog widths are set directly; the others follow from the paddings and
+  font sizes.
 - **Focus ring:** a 3 px translucent stroke painted outside the input's border.
-- **Dialogs** share `theme::dialog_frame` (the edit dialog's frame). The questions (Git or
-  Pijul, outside changes, untracked, closing a tab) go through `theme::question`: a bold title, a
-  muted explanation, and the buttons on the right with the main answer rightmost.
+- **Dialogs** are built by `theme::dialog` in `theme::dialog_frame` (the edit dialog's frame): as
+  wide as they are said to be, or as the window leaves room for (8 px free on each side), and as
+  tall as their contents, or as the window leaves room for (8 px free above and below), where
+  they scroll; Tab scrolls to the field it reaches. The questions (Git or Pijul, outside changes,
+  untracked, closing a tab) go through `theme::question`: a bold title, a muted explanation, and
+  the buttons on the right with the main answer rightmost. Where the edit dialog is narrower than
+  452 px, its trash button and Move to stand in a row above Save and Cancel.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and

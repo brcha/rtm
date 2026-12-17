@@ -327,3 +327,73 @@ pub(super) fn wait_for_notice(harness: &mut Harness<'_, App>) {
         harness.step();
     }
 }
+
+// The menu, the tabs and the dialogs.
+
+pub(super) fn open_menu(harness: &mut Harness<'_, App>) {
+    harness.get_by_label("Menu").click();
+    harness.run();
+}
+
+/// The menu entry named `name`. Its accessible name ends in the shortcut, which differs between
+/// macOS and the others, so only the start is matched.
+pub(super) fn entry<'h>(
+    harness: &'h Harness<'_, App>,
+    name: &'static str,
+) -> egui_kittest::Node<'h> {
+    harness.get_by(move |node| {
+        node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(name))
+    })
+}
+
+/// Opens the Settings dialog from the menu.
+pub(super) fn open_settings(harness: &mut Harness<'_, App>) {
+    open_menu(harness);
+    entry(harness, "Settings…").click();
+    harness.run();
+}
+
+pub(super) fn tab<'h>(harness: &'h Harness<'_, App>, name: &'h str) -> egui_kittest::Node<'h> {
+    harness.get_by_role_and_label(Role::Tab, name)
+}
+
+/// Right-clicks the tab `name` and picks Archive Settings… from its context menu.
+pub(super) fn open_archive_settings(harness: &mut Harness<'_, App>, name: &str) {
+    tab(harness, name).click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Archive Settings…")
+        .click();
+    harness.run();
+}
+
+pub(super) fn edit_row(harness: &mut Harness<'_, App>, item: &str) {
+    harness.get_by_role_and_label(Role::Label, item).click();
+    harness.run();
+}
+
+/// The harness on `todo.txt` and `work.txt` ("Report"), both in the session, `work.txt` shown
+/// when `work_active`, labelled "Work".
+pub(super) fn two_tabs(dir: &Path, work_active: bool) -> Harness<'static, App> {
+    two_tabs_in(dir, WIDE, work_active)
+}
+
+/// `two_tabs` in a window of `size`.
+pub(super) fn two_tabs_in(
+    dir: &Path,
+    size: egui::Vec2,
+    work_active: bool,
+) -> Harness<'static, App> {
+    let work = dir.join("work.txt");
+    std::fs::write(&work, "Report\n").unwrap();
+    harness_in(dir, "Alpha\n", closed_url(), size, |config| {
+        let todo = config.file_name.clone().unwrap();
+        let work = work.to_string_lossy().into_owned();
+        config.add_file(&todo);
+        config.add_file(&work);
+        config.files.last_mut().unwrap().name = Some("Work".into());
+        if work_active {
+            config.set_active(&work);
+        }
+    })
+}

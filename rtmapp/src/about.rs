@@ -1,7 +1,7 @@
 //! The About dialog, opened from the header's menu: the app's name, its version, and links to the
 //! website, its problem report page and the licence.
 
-use eframe::egui::{self, Align, Color32, Layout, Modal, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use crate::theme::{self, Palette};
 
@@ -14,13 +14,9 @@ const LICENCE: &str = "https://brcha.mit-license.org/@2023";
 /// backdrop closed it.
 pub fn show(ctx: &egui::Context, p: &Palette) -> bool {
     let mut close = false;
-    let modal = Modal::new(egui::Id::unique("about-dialog"))
-        .frame(theme::dialog_frame(p))
-        .backdrop_color(Color32::from_black_alpha(128))
-        .show(ctx, |ui| {
-            ui.set_width(360.0);
-            close = contents(ui, p);
-        });
+    let modal = theme::dialog(ctx, p, "about-dialog", 360.0, |ui| {
+        close = contents(ui, p);
+    });
     close || modal.should_close()
 }
 

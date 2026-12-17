@@ -2,7 +2,7 @@
 //! settings and the update check. The Git-or-Pijul choice is per file and stays the question asked
 //! on open.
 
-use eframe::egui::{self, Align, Color32, Layout, Modal, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use crate::config::AppConfig;
 use crate::theme::{self, Palette};
@@ -58,15 +58,10 @@ impl SettingsForm {
 
 /// The modal, framed like the edit dialog. Escape and a click on the backdrop cancel.
 pub fn show(ctx: &egui::Context, p: &Palette, form: &mut SettingsForm) -> Option<Outcome> {
-    let frame = theme::dialog_frame(p);
     let mut outcome = None;
-    let modal = Modal::new(egui::Id::unique("settings-dialog"))
-        .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(128))
-        .show(ctx, |ui| {
-            ui.set_width(452.0);
-            outcome = form_ui(ui, p, form);
-        });
+    let modal = theme::dialog(ctx, p, "settings-dialog", 452.0, |ui| {
+        outcome = form_ui(ui, p, form);
+    });
     if modal.should_close() {
         outcome = Some(Outcome::Cancel);
     }
@@ -129,7 +124,7 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
 
 fn theme_ui(ui: &mut Ui, form: &mut SettingsForm) {
     use egui::ThemePreference::{Dark, Light, System};
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Theme").size(12.6));
         for (choice, name) in [(System, "Follow system"), (Dark, "Dark"), (Light, "Light")] {
             ui.radio_value(&mut form.theme, choice, RichText::new(name).size(12.6));
