@@ -527,3 +527,39 @@ fn check_does_not_refuse_a_file_when_a_check_fails() {
         "{result:?}"
     );
 }
+
+#[test]
+fn an_operation_that_cannot_start_git_says_so() {
+    let dir = scratch("cannot start");
+    // Starting any program in a directory that does not exist fails.
+    let result = Vcs::Git.is_tracked(&dir.join("missing/todo.txt"));
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "cannot run git");
+    let source = std::error::Error::source(&error).expect("a source");
+    assert!(
+        source.downcast_ref::<std::io::Error>().is_some(),
+        "{source:?}"
+    );
+}
+
+#[test]
+fn an_operation_that_fails_prints_git_status_and_stderr() {
+    let dir = scratch("failed message");
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let gitdir = format!("gitdir: {}\n", dir.join("missing").display());
+    std::fs::write(dir.join(".git"), gitdir).unwrap();
+    let todo = dir.join("sub/todo.txt");
+    std::fs::write(&todo, "").unwrap();
+    // Built from a direct run: the status prints differently per system and git translates it.
+    let direct = Command::new("git")
+        .current_dir(dir.join("sub"))
+        .args(["status", "--porcelain=v2"])
+        .output()
+        .unwrap();
+    assert!(!direct.status.success());
+    let stderr = String::from_utf8_lossy(&direct.stderr);
+    let expected = format!("git failed ({}): {}", direct.status, stderr.trim());
+    let error = Vcs::Git.is_conflicted(&todo).unwrap_err();
+    assert!(matches!(error, Error::Failed { .. }), "{error:?}");
+    assert_eq!(error.to_string(), expected);
+}

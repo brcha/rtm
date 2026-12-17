@@ -9,9 +9,10 @@ fn a_timeout_returns_even_when_a_child_holds_the_output_open() {
     command.args(["-c", "sleep 3 & sleep 3"]);
     let result = output_within("sh", &mut command, Duration::from_millis(200));
     assert!(
-        matches!(result, Err(Error::Timeout { program: "sh" })),
+        matches!(result, Err(RunError::Timeout { program: "sh" })),
         "{result:?}"
     );
+    assert_eq!(result.unwrap_err().to_string(), "sh timed out");
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
@@ -54,7 +55,14 @@ fn a_failing_timed_call_reports_its_stderr() {
     command.arg("no-such-command");
     let result = output_within("git", &mut command, Duration::from_secs(10));
     assert!(
-        matches!(&result, Err(Error::Failed { stderr, .. }) if stderr.contains("no-such-command")),
+        matches!(&result, Err(RunError::Failed { stderr, .. }) if stderr.contains("no-such-command")),
         "{result:?}"
     );
+}
+
+#[test]
+fn a_run_error_becomes_the_error_with_its_text() {
+    let error = Error::from(RunError::Timeout { program: "git" });
+    assert!(matches!(error, Error::Timeout(_)), "{error:?}");
+    assert_eq!(error.to_string(), "git timed out");
 }

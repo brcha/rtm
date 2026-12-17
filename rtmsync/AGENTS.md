@@ -3,6 +3,7 @@
 Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul only.
 
 - VCSs are driven through their executables (`git`, `pijul`); never link a Git or Pijul library.
+- `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.
 - `check` is the one copy of the repository rules; frontends map its result to messages, exit codes or dialogs and never re-implement them.
 - `commit_files` commits only the files named and leaves the user's other staged changes staged; never `add -A` or `commit -a`.
