@@ -291,3 +291,198 @@ fn add_parent_refuses_a_typed_link() {
     }
     cleanup(&file);
 }
+
+fn moved(file: &Path, lines: &[String]) -> String {
+    format!(
+        "Moved item in '{}':\n{}\n",
+        file.display(),
+        lines.join("\n")
+    )
+}
+
+#[test]
+fn move_under_a_parent_without_a_uuid_gives_it_one() {
+    let file = todo_file("move-number", &tree());
+    let output = rtmcli(&file, &["move", "2", "--parent", "5"]);
+    assert!(output.status.success(), "{output:?}");
+    let after = file_lines(&file);
+    assert!(after[2].starts_with("Buy milk uuid:"), "{after:?}");
+    let uuid = uuid_of(&after[2]);
+    let mut expected = file_lines_of(&tree());
+    expected[2] = format!("Buy milk uuid:{uuid}");
+    expected[3] = format!("Vacuum uuid:{U2} sub:{uuid}");
+    assert_eq!(after, expected);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        moved(
+            &file,
+            &[
+                format!("Buy milk uuid:{uuid}"),
+                format!("  Vacuum uuid:{U2} sub:{uuid}")
+            ]
+        )
+    );
+    assert_eq!(
+        rows(&rtmcli(&file, &["list"])),
+        [
+            format!("1. Clean the house uuid:{U1}"),
+            format!("2.   Dust sub:{U1}"),
+            format!("3. Buy milk uuid:{uuid}"),
+            format!("4.   Vacuum uuid:{U2} sub:{uuid}"),
+            format!("5.     Empty the bag sub:{U2}"),
+        ]
+    );
+    cleanup(&file);
+}
+
+#[test]
+fn move_by_uuid_under_a_parent_that_has_one() {
+    let file = todo_file("move-uuid", &tree());
+    let output = rtmcli(&file, &["move", "5", "-p", U2]);
+    assert!(output.status.success(), "{output:?}");
+    let mut expected = file_lines_of(&tree());
+    expected[2] = format!("Buy milk sub:{U2}");
+    assert_eq!(file_lines(&file), expected);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        moved(
+            &file,
+            &[
+                format!("Vacuum uuid:{U2} sub:{U1}"),
+                format!("  Buy milk sub:{U2}")
+            ]
+        )
+    );
+    cleanup(&file);
+}
+
+#[test]
+fn move_to_the_top_level_keeps_the_sub_items_with_the_item() {
+    let file = todo_file("move-top", &tree());
+    let output = rtmcli(&file, &["move", "2", "--top"]);
+    assert!(output.status.success(), "{output:?}");
+    let mut expected = file_lines_of(&tree());
+    expected[3] = format!("Vacuum uuid:{U2}");
+    assert_eq!(file_lines(&file), expected);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        moved(&file, &[format!("Vacuum uuid:{U2}")])
+    );
+    assert_eq!(
+        rows(&rtmcli(&file, &["list"])),
+        [
+            format!("1. Clean the house uuid:{U1}"),
+            format!("2.   Dust sub:{U1}"),
+            "3. Buy milk".to_owned(),
+            format!("4. Vacuum uuid:{U2}"),
+            format!("5.   Empty the bag sub:{U2}"),
+        ]
+    );
+    cleanup(&file);
+}
+
+#[test]
+fn move_to_where_the_item_is_writes_nothing() {
+    let content = tree().replace('\n', "\r\n");
+    let file = todo_file("move-there", &content);
+    for args in [&["move", "4", "--parent", "1"][..], &["move", "5", "--top"]] {
+        let output = rtmcli(&file, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!(
+                "Nothing to move in '{}': the item is already there\n",
+                file.display()
+            ),
+            "{args:?}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
+    }
+    cleanup(&file);
+}
+
+#[test]
+fn move_refuses_what_the_library_refuses() {
+    const U3: &str = "00000000-0000-0000-0000-000000000003";
+    let sweep = format!("x 2026-12-01 Sweep uuid:{U3} sub:{U1}");
+    let content = tree().replace(&format!("x 2026-12-01 Sweep sub:{U1}"), &sweep);
+    let file = todo_file("move-refuse", &content);
+    let own_tree = "an item cannot be moved under itself or an item below it";
+    let done_item = "the parent of a done item cannot be changed";
+    let vacuum = format!("Vacuum uuid:{U2} sub:{U1}");
+    let clean = format!("Clean the house uuid:{U1}");
+    let cases: [(&[&str], String, &str); 8] = [
+        (&["move", "2", "-p", "2"], vacuum.clone(), own_tree),
+        (&["move", "2", "-p", U2], vacuum, own_tree),
+        (&["move", "1", "-p", "3"], clean, own_tree),
+        (&["move", U3, "-p", "5"], sweep.clone(), done_item),
+        (&["move", U3, "--top"], sweep.clone(), done_item),
+        (&["move", U3, "-p", "1"], sweep.clone(), done_item),
+        (&["move", U3, "-p", U3], sweep.clone(), done_item),
+        (
+            &["move", "5", "-p", U3],
+            sweep,
+            "a done item cannot get a sub-item",
+        ),
+    ];
+    for (args, line, reason) in cases {
+        let (code, stderr) = failure(&rtmcli(&file, args));
+        assert_eq!(code, Some(1), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!("Error: {reason}: {line}\nNothing was changed.\n"),
+            "{args:?}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
+    }
+    cleanup(&file);
+}
+
+#[test]
+fn move_tells_two_identical_lines_apart_only_when_asked_for_the_same_one() {
+    let file = todo_file("move-twins", "Buy milk\nBuy milk\n");
+    let (code, stderr) = failure(&rtmcli(&file, &["move", "2", "-p", "2"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "Buy milk\nBuy milk\n");
+
+    let output = rtmcli(&file, &["move", "2", "-p", "1"]);
+    assert!(output.status.success(), "{output:?}");
+    let after = file_lines(&file);
+    let parent = after.iter().find(|l| l.contains("uuid:")).unwrap();
+    let child = after.iter().find(|l| l.contains("sub:")).unwrap();
+    assert_eq!(
+        child,
+        &format!("Buy milk sub:{}", uuid_of(parent)),
+        "{after:?}"
+    );
+    cleanup(&file);
+}
+
+#[test]
+fn move_refuses_an_unknown_id() {
+    let file = todo_file("move-unknown", &tree());
+    for id in ["9", "0", "00000000-0000-0000-0000-0000000000ff", "Clean"] {
+        for args in [["move", id, "--top"], ["move", "4", id]] {
+            let mut args = args.to_vec();
+            if args[2] == id {
+                args.insert(2, "-p");
+            }
+            let (code, stderr) = failure(&rtmcli(&file, &args));
+            assert_eq!(code, Some(1), "{args:?}: {stderr}");
+            assert!(stderr.starts_with("Error: "), "{args:?}: {stderr}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
+        }
+    }
+    cleanup(&file);
+}
+
+#[test]
+fn move_needs_exactly_one_of_parent_and_top() {
+    let file = todo_file("move-usage", &tree());
+    for args in [&["move", "4"][..], &["move", "4", "--parent", "1", "--top"]] {
+        let (code, stderr) = failure(&rtmcli(&file, args));
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
+    }
+    cleanup(&file);
+}

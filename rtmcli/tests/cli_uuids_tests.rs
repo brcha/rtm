@@ -93,6 +93,7 @@ fn write_commands_refuse_a_repeated_uuid() {
     for args in [
         &["add", "Buy milk"][..],
         &["add", "--parent", "1", "Buy soap"],
+        &["move", "1", "--top"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],
@@ -285,6 +286,7 @@ fn write_commands_refuse_a_link_cycle() {
     for args in [
         &["add", "Buy milk"][..],
         &["add", "--parent", "1", "Buy soap"],
+        &["move", "1", "--top"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],
@@ -412,6 +414,7 @@ fn write_commands_refuse_a_missing_parent() {
     for args in [
         &["add", "Buy milk"][..],
         &["add", "--parent", "1", "Buy soap"],
+        &["move", "1", "--top"],
         &["complete", "1"],
         &["delete", "1", "--yes"],
         &["archive"],

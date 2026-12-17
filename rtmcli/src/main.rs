@@ -3,9 +3,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rtmsync::{Checked, Refusal, State, Vcs};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use todotxt::TodoLibrary;
 use todotxt::WriteLock;
 use todotxt::{DateFilter, TodoItem, TreeRow};
+use todotxt::{SetParentError, TodoLibrary};
 use todotxt::{TodoContext, TodoProject};
 
 #[derive(Parser)]
@@ -62,6 +62,25 @@ enum Commands {
         /// Add it as a sub-item of this item: its number as shown by `list`, or its UUID
         #[arg(short, long, value_name = "ID")]
         parent: Option<String>,
+    },
+    /// Move an item and its sub-items under another item, or to the top level
+    Move {
+        /// Item number as shown by `list`, or a UUID
+        id: String,
+
+        /// Move it under this item: its number as shown by `list`, or its UUID
+        #[arg(
+            short,
+            long,
+            value_name = "ID",
+            required_unless_present = "top",
+            conflicts_with = "top"
+        )]
+        parent: Option<String>,
+
+        /// Move it to the top level
+        #[arg(long)]
+        top: bool,
     },
     /// Complete items and their sub-items, by filter or identifier
     Complete {
@@ -584,6 +603,7 @@ fn main() {
     let writes = matches!(
         cli.command,
         Commands::Add { .. }
+            | Commands::Move { .. }
             | Commands::Complete { .. }
             | Commands::Delete { .. }
             | Commands::Archive { .. }
@@ -711,6 +731,63 @@ fn main() {
             println!("Added item to '{}'", file_name);
             if let Some(repo) = repo {
                 repo.commit_and_sync(&format!("rtm: add {description}"));
+            }
+        }
+        Commands::Move { id, parent, top } => {
+            if let Err(e) = lib.load() {
+                eprintln!("Error loading file '{}': {}", file_name, e);
+                std::process::exit(1);
+            }
+            // Both items are resolved against the file before the pull, then looked up again
+            // after it.
+            let parent = if top { None } else { parent };
+            let index = item_by_id(&lib, &id, false);
+            let parent_index = parent.map(|parent| item_by_id(&lib, &parent, false));
+            let same = parent_index == Some(index);
+            let target = lib.list_items()[index].clone();
+            let parent_target = parent_index.map(|p| lib.list_items()[p].clone());
+            pull_and_reload(repo, &mut lib, &file_name);
+            let index = find_again(&lib, &target, &[]);
+            let parent_index = parent_target.as_ref().map(|parent_target| {
+                if same {
+                    index
+                } else {
+                    find_again(&lib, parent_target, &[index])
+                }
+            });
+            let before = lib.list_items()[index].sub;
+            let sub = match lib.set_parent(index, parent_index, None) {
+                Ok(sub) => sub,
+                Err(e) => {
+                    let line = match (&e, &parent_target) {
+                        (SetParentError::Parent(_), Some(parent_target)) => parent_target,
+                        _ => &target,
+                    };
+                    refuse(Some(format!("{e}: {line}")));
+                    return;
+                }
+            };
+            if sub == before {
+                println!(
+                    "Nothing to move in '{}': the item is already there",
+                    file_name
+                );
+                return;
+            }
+            if let Err(e) = lib.save() {
+                eprintln!("Error saving file: {}", e);
+                std::process::exit(1);
+            }
+            println!("Moved item in '{}':", file_name);
+            match parent_index {
+                Some(parent_index) => {
+                    println!("{}", lib.list_items()[parent_index]);
+                    println!("  {}", lib.list_items()[index]);
+                }
+                None => println!("{}", lib.list_items()[index]),
+            }
+            if let Some(repo) = repo {
+                repo.commit_and_sync(&format!("rtm: move {}", target.without_links()));
             }
         }
         Commands::Complete { arg1, arg2 } => {
