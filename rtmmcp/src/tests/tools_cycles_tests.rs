@@ -24,6 +24,7 @@ fn test_every_change_is_refused_for_a_link_cycle() {
     let source = cycle();
     let refusal = Err(format!("{} Nothing was changed.", message()));
     assert_eq!(add_item(&source, "Buy milk"), refusal);
+    assert_eq!(add_sub_item(&source, 3, SAND, "Buy milk"), refusal);
     assert_eq!(complete_item(&source, 3, SAND), refusal);
     assert_eq!(uncomplete_item(&source, 2, DUST), refusal);
     assert_eq!(edit_item(&source, 3, SAND, "Sand the door"), refusal);

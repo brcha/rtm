@@ -47,9 +47,10 @@ Process](release-process.md)) that touches `rtmmcp/`, `todotxt/src/` or the `mcp
   guessed; "done" meaning complete, not delete; a declined delete changing nothing; a failed push
   not repeating the add; one edit setting priority and due date with the creation date kept; the
   second file by name; a recurring item's next occurrence not added again; finished items moved to
-  the archive with `archive_items`, all of them or only those finished before a date. `checks.mjs`
-  checks the files afterwards and the tool calls, never the wording; any tool other than rtm's
-  fails a scenario.
+  the archive with `archive_items`, all of them or only those finished before a date; two
+  sub-items added under one item with `add_item`'s `parent`, the second named by the parent's new
+  line. `checks.mjs` checks the files afterwards and the tool calls, never the wording; any tool
+  other than rtm's fails a scenario.
 - **A failure** means a model misused a tool: look at the tool's description or the instructions
   first, not at the Rust code (the Rust tests cover that). A misleading `complete_item`
   description ("add the next occurrence yourself") fails the recurring scenario.

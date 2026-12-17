@@ -15,8 +15,9 @@ const INSTRUCTIONS: &str = "Reads and changes the user's todo.txt files (todo.tx
     priority (A), +project, @context, due:YYYY-MM-DD, rec:1w for recurrence). Only the files \
     listed by list_files can be used; the first is the default. Items are numbered by their place \
     in the file; to change one, pass its number and its line exactly as list_items showed them. \
-    Every change is saved at once, and committed and synced when its file syncs (list_files \
-    shows which do).";
+    An item whose sub: tag is another item's uuid: is a sub-item of that item. rtm writes both \
+    tags: to add a sub-item, pass add_item's parent, and never type the tags. Every change is \
+    saved at once, and committed and synced when its file syncs (list_files shows which do).";
 
 /// What the assistant is told by a second rtm server of the same client.
 const INACTIVE: &str = "Another rtm server is already running for this client; use that one. \
@@ -135,6 +136,16 @@ struct ListArgs {
     text: Option<String>,
 }
 
+/// An item to link another one under.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline)]
+struct ParentArg {
+    /// The item's number, as list_items showed it.
+    number: usize,
+    /// The item's line, exactly as list_items showed it after the number.
+    text: String,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct AddArgs {
     /// The file's name or path, as list_files shows it; the default file when left out.
@@ -142,6 +153,8 @@ struct AddArgs {
     /// The new item as one todo.txt line, for example "(B) Call the bank +money @phone
     /// due:2026-12-01". Today's date is added as its creation date when it has none.
     line: String,
+    /// The open item to add the new one under, as its sub-item; a top-level item when left out.
+    parent: Option<ParentArg>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -283,15 +296,21 @@ impl Server {
     }
 
     #[tool(
-        description = "Adds an item, given as one todo.txt line. Returns its number and line.",
+        description = "Adds an item, given as one todo.txt line, at the top level or, with \
+            `parent`, as a sub-item of that open item. Returns its number and line and, with \
+            `parent`, the parent's line: the first sub-item gives the parent a uuid: tag, so name \
+            the parent by the returned line from then on.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn add_item(
         &self,
         Parameters(args): Parameters<AddArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.on_file(args.file, move |source| tools::add_item(source, &args.line))
-            .await
+        self.on_file(args.file, move |source| match &args.parent {
+            Some(parent) => tools::add_sub_item(source, parent.number, &parent.text, &args.line),
+            None => tools::add_item(source, &args.line),
+        })
+        .await
     }
 
     #[tool(

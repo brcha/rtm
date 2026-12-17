@@ -125,6 +125,34 @@ pub(crate) fn add_item(source: &Source, line: &str) -> Result<String, String> {
     })
 }
 
+/// Adds `line` as a sub-item of the item numbered `number` that reads `text`. The result shows the
+/// parent's line too: its first sub-item gives it a `uuid:`, so the line listed before is outdated.
+pub(crate) fn add_sub_item(
+    source: &Source,
+    number: usize,
+    text: &str,
+    line: &str,
+) -> Result<String, String> {
+    let item = parse(line)?;
+    item.check_links(None)
+        .map_err(|e| cannot_be_saved(line, e))?;
+    write(source, false, None, |lib| {
+        let parent = find(lib, number, text)?;
+        let message = format!("rtm: add {}", item.description);
+        lib.add_sub_item(parent, item, None)
+            .map_err(|e| format!("Item {} cannot be the parent: {e}.", parent + 1))?;
+        let i = lib.items.len() - 1;
+        Ok((
+            Some(message),
+            format!(
+                "Added {}\nParent: {}",
+                numbered(i, &lib.items[i]),
+                numbered(parent, &lib.items[parent])
+            ),
+        ))
+    })
+}
+
 pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Result<String, String> {
     write(source, false, None, |lib| {
         let i = find(lib, number, text)?;
@@ -414,7 +442,9 @@ fn tags<T: std::str::FromStr>(names: &[String], sigil: char) -> Result<Vec<T>, S
         .collect()
 }
 
-/// The index of the item numbered `number` whose line is `text`; see the module comment.
+/// The index of the item numbered `number` whose line is `text`; see the module comment. An item
+/// that only gained its `uuid:` since `text` was listed (its first sub-item gives it one) is never
+/// taken for it, nor is an identical line elsewhere in its place: the refusal shows the new line.
 fn find(lib: &TodoLibrary, number: usize, text: &str) -> Result<usize, String> {
     let text = text.trim();
     let items = &lib.items;
@@ -423,21 +453,39 @@ fn find(lib: &TodoLibrary, number: usize, text: &str) -> Result<usize, String> {
     {
         return Ok(i);
     }
+    let given = text.parse::<TodoItem>().ok();
     let same: Vec<usize> = (0..items.len())
         .filter(|&i| items[i].to_string() == text)
         .collect();
-    if let [i] = same[..] {
-        return Ok(i);
+    let gained: Vec<usize> = (0..items.len())
+        .filter(|&i| {
+            items[i].uuid.is_some()
+                && given.as_ref().is_some_and(|given| {
+                    TodoItem {
+                        uuid: None,
+                        ..items[i].clone()
+                    } == *given
+                })
+        })
+        .collect();
+    if let ([i], []) = (&same[..], &gained[..]) {
+        return Ok(*i);
     }
-    let mut error = if same.is_empty() {
-        format!("No item reads '{text}' any more; list the items again.")
-    } else {
-        format!("Several items read '{text}'; list the items again and use the number shown.")
+    let mut error = match (same.len(), gained.is_empty()) {
+        (0, _) => format!("No item reads '{text}' any more; list the items again."),
+        (_, false) => format!("Item {number} no longer reads '{text}'; list the items again."),
+        _ => format!("Several items read '{text}'; list the items again and use the number shown."),
     };
-    if same.is_empty()
-        && let Some(uuid) = text.parse::<TodoItem>().ok().and_then(|item| item.uuid)
-        && let Some(i) = items.iter().position(|item| item.uuid == Some(uuid))
-    {
+    let now = if gained.is_empty() {
+        let uuid = given.as_ref().and_then(|given| given.uuid);
+        uuid.filter(|_| same.is_empty())
+            .and_then(|uuid| items.iter().position(|item| item.uuid == Some(uuid)))
+    } else if let [only] = gained[..] {
+        Some(only)
+    } else {
+        number.checked_sub(1).filter(|i| gained.contains(i))
+    };
+    if let Some(i) = now {
         error.push_str(&format!(" It now reads: {}", numbered(i, &items[i])));
     }
     Err(error)

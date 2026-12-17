@@ -160,3 +160,15 @@ tests:
     assert:
       - type: javascript
         value: file://checks.mjs:archiveBefore
+
+  - description: two sub-items under one item
+    vars:
+      request: >-
+        Under "clean the flat", add two sub-items: vacuum, and mop the floor.
+      home: |
+        2026-11-01 Buy milk +groceries
+        2026-11-03 Clean the flat @home
+        (B) 2026-11-05 Pay rent due:2026-11-30
+    assert:
+      - type: javascript
+        value: file://checks.mjs:subItems

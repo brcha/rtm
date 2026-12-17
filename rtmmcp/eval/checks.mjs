@@ -182,3 +182,23 @@ export function archiveAll(_output, context) {
 export function archiveBefore(_output, context) {
   return check(context, (calls) => archivedOnly(calls, ['x 2026-09-15 2026-09-01 Pay rent']));
 }
+
+// The second add_item is refused until it names the parent by the line it now has, so the
+// number of add_item calls is not checked: a repeated call with the new line is correct use.
+export function subItems(_output, context) {
+  return check(context, (calls) => {
+    const failures = only(calls, ['add_item']);
+    const flat = lines('home.txt').filter((line) => line.includes('Clean the flat'));
+    const uuid = flat.length === 1 ? flat[0].match(/^2026-11-03 Clean the flat @home uuid:(\S+)$/)?.[1] : undefined;
+    if (flat.length !== 1) failures.push(`${flat.length} Clean the flat lines`);
+    else if (!uuid) failures.push(`the parent reads "${flat[0]}"`);
+    for (const [name, pattern] of [['vacuum', /vacuum/i], ['mop', /mop/i]]) {
+      const found = lines('home.txt').filter((line) => pattern.test(line));
+      if (found.length !== 1) failures.push(`${found.length} ${name} lines`);
+      else if (found[0].startsWith('x ') || !uuid || !found[0].split(' ').includes(`sub:${uuid}`))
+        failures.push(`the ${name} line reads "${found[0]}"`);
+    }
+    failures.push(...othersUnchanged('home.txt', /Clean the flat|vacuum|mop/i));
+    return failures;
+  });
+}
