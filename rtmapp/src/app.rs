@@ -1824,6 +1824,28 @@ impl App {
         });
     }
 
+    /// A tag gone from the shown file (deleted, or removed by a pull) leaves its selection, so
+    /// the list is never filtered by a tag the sidebar does not show. Runs every frame, as the
+    /// sidebar may be hidden.
+    fn prune_selection(&mut self) {
+        let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
+            return;
+        };
+        if file.projects.is_empty() && file.contexts.is_empty() {
+            return;
+        }
+        let Some(library) = &file.library else {
+            return;
+        };
+        let projects = library.projects();
+        let contexts = library.contexts();
+        let listed = |names: &[&str], name: &str| names.iter().any(|n| same_tag(n, name));
+        let project_names: Vec<&str> = projects.iter().map(|(t, _)| t.name.as_str()).collect();
+        let context_names: Vec<&str> = contexts.iter().map(|(t, _)| t.name.as_str()).collect();
+        file.projects.retain(|t| listed(&project_names, &t.name));
+        file.contexts.retain(|t| listed(&context_names, &t.name));
+    }
+
     /// The shown file's projects and contexts that have open items (all of them while done items
     /// are shown, and the selected ones) with their open-item counts, in sections
     /// whose collapsed state is saved like the view settings. A click on a tag toggles it in the
@@ -1838,13 +1860,6 @@ impl App {
         };
         let projects = library.projects();
         let contexts = library.contexts();
-        // A tag gone from the file (deleted, or removed by a pull) leaves the selection, so the
-        // list is never filtered by a tag the sidebar does not show.
-        let listed = |names: &[&str], name: &str| names.iter().any(|n| same_tag(n, name));
-        let project_names: Vec<&str> = projects.iter().map(|(t, _)| t.name.as_str()).collect();
-        let context_names: Vec<&str> = contexts.iter().map(|(t, _)| t.name.as_str()).collect();
-        file.projects.retain(|t| listed(&project_names, &t.name));
-        file.contexts.retain(|t| listed(&context_names, &t.name));
         // Tags without an open item are left out, unless done items are shown or the tag is
         // selected, so completing an item never changes the filter under the user.
         let all = self.config.show_completed_items;
@@ -2872,16 +2887,22 @@ impl eframe::App for App {
         let archive_enabled = self
             .file()
             .is_some_and(|file| file.library.is_some() && file.broken_links().is_none());
+        self.prune_selection();
         let clicked = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
-                header(ui, p, status.as_ref(), sync_button, enabled)
+                let sidebar = !self.config.sidebar_hidden;
+                header(ui, p, status.as_ref(), sync_button, enabled, sidebar)
             })
             .inner;
         let ctx = ui.ctx().clone();
         match clicked.or_else(|| self.shortcut(&ctx).map(HeaderAction::Menu)) {
             Some(HeaderAction::Sync) => self.sync_now(Instant::now()),
+            Some(HeaderAction::Sidebar) => {
+                self.config.sidebar_hidden = !self.config.sidebar_hidden;
+                self.save_config();
+            }
             Some(HeaderAction::Menu(action)) => self.menu_action(action, &ctx, frame),
             None => {}
         }
@@ -2896,12 +2917,13 @@ impl eframe::App for App {
                 None => {}
             }
         }
+        let mut sidebar_shown = !self.config.sidebar_hidden;
         egui::Panel::left("sidebar")
             .exact_size(220.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.panel).inner_margin(16.0))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut sidebar_shown, |ui| {
                 self.sidebar(ui, p);
                 // Right border, drawn on the outer edge of the panel's margin.
                 let edge = ui.max_rect().expand(16.0);
@@ -3447,6 +3469,7 @@ fn toggle_tag<T: Clone>(selection: &mut Vec<T>, tag: &T, name: fn(&T) -> &str) {
 
 enum HeaderAction {
     Sync,
+    Sidebar,
     Menu(MenuAction),
 }
 
@@ -3471,13 +3494,14 @@ enum SyncStatus {
 
 /// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
 /// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
-/// Done Items.
+/// Done Items. `sidebar` is whether the sidebar is shown, which names its button.
 fn header(
     ui: &mut Ui,
     p: &Palette,
     status: Option<&SyncStatus>,
     sync_button: Option<bool>,
     enabled: (bool, bool),
+    sidebar: bool,
 ) -> Option<HeaderAction> {
     let mut clicked = None;
     Frame::new()
@@ -3489,6 +3513,9 @@ fn header(
             ui.horizontal(|ui| {
                 if let Some(action) = menu(ui, enabled) {
                     clicked = Some(HeaderAction::Menu(action));
+                }
+                if theme::sidebar_button(ui, sidebar).clicked() {
+                    clicked = Some(HeaderAction::Sidebar);
                 }
                 ui.label(
                     RichText::new("Rusty Todo.txt Manager")
@@ -3894,3 +3921,7 @@ mod sub_items_tests;
 #[cfg(test)]
 #[path = "tests/app_collapse_tests.rs"]
 mod collapse_tests;
+
+#[cfg(test)]
+#[path = "tests/app_sidebar_tests.rs"]
+mod sidebar_tests;

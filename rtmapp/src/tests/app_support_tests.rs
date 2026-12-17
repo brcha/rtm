@@ -1,3 +1,7 @@
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
 use super::*;
 
 /// A fresh directory whose name contains spaces, under the system temp dir.
@@ -148,4 +152,68 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     }
     git(&dir.join("b"), &["pull", "--quiet"]);
     dir
+}
+
+pub(super) const FILTERS: [&str; 4] = [
+    "Show completed items",
+    "Show future items",
+    "Hide items without due date",
+    "Reverse sort order",
+];
+
+/// The app as `main` starts it, on a temp config naming a temp todo.txt with `contents`. `config`
+/// adjusts the config first; sync and the update check are off, and the release list is on a
+/// closed port. The window has `main`'s size, so the edit dialog fits.
+pub(super) fn harness(
+    dir: &Path,
+    contents: &str,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
+    harness_at(dir, contents, closed_url(), config)
+}
+
+/// `harness` with the release list at `update_url`.
+pub(super) fn harness_at(
+    dir: &Path,
+    contents: &str,
+    update_url: String,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
+    let file = dir.join("todo.txt");
+    std::fs::write(&file, contents).unwrap();
+    let mut settings = AppConfig {
+        file_name: Some(file.to_string_lossy().into_owned()),
+        sync: false,
+        check_for_updates: false,
+        ..AppConfig::default()
+    };
+    config(&mut settings);
+    let config_path = dir.join("config.toml");
+    settings.save(&config_path).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 650.0))
+        // The modal's fade and a focused text cursor take more frames than the default 4.
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, update_url));
+    harness.run();
+    harness
+}
+
+/// A release-list URL nothing listens on, so a check through it fails.
+pub(super) fn closed_url() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    format!("http://127.0.0.1:{port}/releases.json")
+}
+
+/// The items shown, in list order: the names of the row checkboxes.
+pub(super) fn rows(harness: &Harness<'_, App>) -> Vec<String> {
+    harness
+        .get_all_by_role(Role::CheckBox)
+        .filter_map(|node| node.accesskit_node().label())
+        .filter(|label| !FILTERS.contains(&label.as_str()))
+        .collect()
 }

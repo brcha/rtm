@@ -28,6 +28,8 @@ pub struct AppConfig {
     /// The sidebar's Projects and Contexts sections are collapsed.
     pub projects_collapsed: bool,
     pub contexts_collapsed: bool,
+    /// The sidebar is hidden.
+    pub sidebar_hidden: bool,
     /// Archive done items on open and once a day. Off unless set to true.
     pub auto_archive: bool,
     /// An item tree is archived, automatically or from the menu, only when all its items were
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             update_channel: "stable".to_owned(),
             projects_collapsed: false,
             contexts_collapsed: false,
+            sidebar_hidden: false,
             auto_archive: false,
             archive_older_than_days: 30,
             theme: "system".to_owned(),

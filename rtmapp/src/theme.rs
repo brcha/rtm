@@ -203,6 +203,34 @@ pub fn menu_button(ui: &mut Ui) -> egui::Response {
     response
 }
 
+/// The header's sidebar button: a painted window with its left part marked, filled while the
+/// sidebar is `shown`. Named by its action, "Hide sidebar" or "Show sidebar".
+pub fn sidebar_button(ui: &mut Ui, shown: bool) -> egui::Response {
+    let name = if shown {
+        "Hide sidebar"
+    } else {
+        "Show sidebar"
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(name);
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 4.0, Color32::from_white_alpha(38));
+    }
+    let stroke = Stroke::new(1.5, Color32::WHITE);
+    let window = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 12.0));
+    let side = egui::Rect::from_min_size(window.min, egui::vec2(5.0, window.height()));
+    if shown {
+        painter.rect_filled(side, 2.0, Color32::WHITE);
+    }
+    painter.rect_stroke(window, 2.0, stroke, egui::StrokeKind::Inside);
+    painter.vline(side.right(), window.y_range(), stroke);
+    response
+}
+
 /// A tab's close button: a painted cross, named `name`, drawn only while `shown` (the pointer
 /// is over its tab) or while it is focused, so it stays out of the way; red under the pointer.
 pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::Response {
