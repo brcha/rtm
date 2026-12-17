@@ -514,7 +514,7 @@ fn a_config_that_does_not_parse_is_shown_and_never_saved() {
     let text = "[[files]]\npath = \"/todo/home.txt\"\nname = \"Home\"\nthis is = = not toml\n";
     std::fs::write(&config_path, text).unwrap();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(900.0, 650.0))
+        .with_size(WIDE)
         .with_max_steps(60)
         .build_eframe(|cc| App::with_config(cc, config_path.clone(), closed_url()));
     harness.run();
@@ -1169,47 +1169,6 @@ fn an_item_moves_to_another_tab_after_asking() {
 
 // The update notice and its settings.
 
-/// Answers one request with a release list holding the stable release `version`.
-#[cfg(feature = "update-check")]
-fn serve_release(version: &str) -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/releases.json", listener.local_addr().unwrap());
-    let body = format!(
-        r#"{{"schema": 1, "releases": [{{"version": "{version}", "channel": "stable", "date": "2026-11-06", "url": "https://rtm.example/news/{version}/"}}]}}"#
-    );
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                break;
-            }
-        }
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-    });
-    (url, server)
-}
-
-#[cfg(feature = "update-check")]
-const NOTICE: &str = "Rusty Todo.txt Manager 999.0.0 is available";
-
-/// Steps frames until the notice shows, for 5 s at most: the check runs on its own thread.
-#[cfg(feature = "update-check")]
-fn wait_for_notice(harness: &mut Harness<'_, App>) {
-    let start = Instant::now();
-    while harness.query_by_label(NOTICE).is_none() {
-        assert!(start.elapsed() < Duration::from_secs(5), "no notice");
-        std::thread::sleep(Duration::from_millis(10));
-        harness.step();
-    }
-}
-
 #[cfg(feature = "update-check")]
 #[test]
 fn a_newer_release_shows_the_notice_download_opens_it_and_close_hides_it() {
@@ -1452,7 +1411,7 @@ fn a_collapsed_section_is_saved_and_stays_collapsed() {
     // A new start on the saved config.
     let config_path = dir.join("config.toml");
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(900.0, 650.0))
+        .with_size(WIDE)
         .with_max_steps(60)
         .build_eframe(|cc| App::with_config(cc, config_path, closed_url()));
     harness.run();
@@ -1969,50 +1928,6 @@ fn clicking_the_text_before_a_link_still_edits() {
 
 // Sync activity: scratch git remotes and clones on local paths, no network. A spinner repaints
 // every frame, so these tests step instead of `run`, which waits for a frame without a repaint.
-
-/// The app on `a/todo.txt` of `remote_and_clones` with sync on, not yet stepped.
-fn synced_harness(dir: &Path) -> Harness<'static, App> {
-    let config_path = dir.join("config.toml");
-    AppConfig {
-        file_name: Some(dir.join("a/todo.txt").to_string_lossy().into_owned()),
-        sync: true,
-        check_for_updates: false,
-        ..AppConfig::default()
-    }
-    .save(&config_path)
-    .unwrap();
-    Harness::builder()
-        .with_size(egui::vec2(900.0, 650.0))
-        .with_max_steps(60)
-        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
-}
-
-/// Steps until no worker is busy, no file is being checked or waits for the write lock and no
-/// closed repository is left.
-fn wait_idle(harness: &mut Harness<'_, App>) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        harness.step();
-        let app = harness.state();
-        if !app.busy()
-            && app.closing.is_empty()
-            && !app
-                .files
-                .iter()
-                .any(|file| file.checking || file.locked_out.is_some())
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the worker never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// `wait_idle`, then runs until the frames are quiet.
-fn settle(harness: &mut Harness<'_, App>) {
-    wait_idle(harness);
-    harness.run();
-}
 
 /// Whether a spinner named `name` is shown.
 fn spinning(harness: &Harness<'_, App>, name: &str) -> bool {

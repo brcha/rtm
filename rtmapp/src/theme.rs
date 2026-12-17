@@ -301,6 +301,11 @@ pub fn add_button(ui: &mut Ui, p: &Palette) -> egui::Response {
     response
 }
 
+/// `width`, or what the window leaves for it if that is less, with 8 px kept free on each side.
+pub fn fit_width(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 16.0).max(0.0)
+}
+
 /// The frame of the app's dialogs; the dark theme adds a border.
 pub fn dialog_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()

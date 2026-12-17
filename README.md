@@ -280,7 +280,9 @@ item's text (`http://`, `https://` or `mailto:`) is underlined; click it to open
 browser or mail program.
 
 The button next to the menu in the title bar hides the sidebar, so the list gets its width, and
-shows it again; the app remembers whether it was hidden.
+shows it again; the app remembers whether it was hidden. In a window narrower than 600 px the
+sidebar starts hidden and opens over the list instead of beside it; choosing a filter, pressing
+Escape or clicking outside it closes it again, and the saved choice does not change.
 
 An item linked under another one (a sub-item: its `sub:` tag holds its parent's `uuid:`) counts
 as carrying the projects and contexts of its parents, at every level. Filtering by `+work` also

@@ -53,6 +53,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         focused: false,
         write_unlocked: false,
         exit: None,
+        sidebar_open: false,
         ctx: egui::Context::default(),
     }
 }
@@ -154,6 +155,9 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     dir
 }
 
+/// `main`'s window size, 900 x 650.
+pub(super) const WIDE: egui::Vec2 = egui::vec2(900.0, 650.0);
+
 pub(super) const FILTERS: [&str; 4] = [
     "Show completed items",
     "Show future items",
@@ -179,6 +183,17 @@ pub(super) fn harness_at(
     update_url: String,
     config: impl FnOnce(&mut AppConfig),
 ) -> Harness<'static, App> {
+    harness_in(dir, contents, update_url, WIDE, config)
+}
+
+/// `harness_at` in a window of `size`.
+pub(super) fn harness_in(
+    dir: &Path,
+    contents: &str,
+    update_url: String,
+    size: egui::Vec2,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
     let file = dir.join("todo.txt");
     std::fs::write(&file, contents).unwrap();
     let mut settings = AppConfig {
@@ -191,7 +206,7 @@ pub(super) fn harness_at(
     let config_path = dir.join("config.toml");
     settings.save(&config_path).unwrap();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(900.0, 650.0))
+        .with_size(size)
         // The modal's fade and a focused text cursor take more frames than the default 4.
         .with_max_steps(60)
         .build_eframe(|cc| App::with_config(cc, config_path, update_url));
@@ -216,4 +231,99 @@ pub(super) fn rows(harness: &Harness<'_, App>) -> Vec<String> {
         .filter_map(|node| node.accesskit_node().label())
         .filter(|label| !FILTERS.contains(&label.as_str()))
         .collect()
+}
+
+// Sync activity: scratch git remotes and clones on local paths, no network. A spinner repaints
+// every frame, so these tests step instead of `run`, which waits for a frame without a repaint.
+
+/// The app on `a/todo.txt` of `remote_and_clones` with sync on, not yet stepped.
+pub(super) fn synced_harness(dir: &Path) -> Harness<'static, App> {
+    synced_harness_in(dir, WIDE)
+}
+
+/// `synced_harness` in a window of `size`.
+pub(super) fn synced_harness_in(dir: &Path, size: egui::Vec2) -> Harness<'static, App> {
+    let config_path = dir.join("config.toml");
+    AppConfig {
+        file_name: Some(dir.join("a/todo.txt").to_string_lossy().into_owned()),
+        sync: true,
+        check_for_updates: false,
+        ..AppConfig::default()
+    }
+    .save(&config_path)
+    .unwrap();
+    Harness::builder()
+        .with_size(size)
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
+}
+
+/// Steps until no worker is busy, no file is being checked or waits for the write lock and no
+/// closed repository is left.
+pub(super) fn wait_idle(harness: &mut Harness<'_, App>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        harness.step();
+        let app = harness.state();
+        if !app.busy()
+            && app.closing.is_empty()
+            && !app
+                .files
+                .iter()
+                .any(|file| file.checking || file.locked_out.is_some())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `wait_idle`, then runs until the frames are quiet.
+pub(super) fn settle(harness: &mut Harness<'_, App>) {
+    wait_idle(harness);
+    harness.run();
+}
+
+// The update notice and its settings.
+
+/// Answers one request with a release list holding the stable release `version`.
+#[cfg(feature = "update-check")]
+pub(super) fn serve_release(version: &str) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/releases.json", listener.local_addr().unwrap());
+    let body = format!(
+        r#"{{"schema": 1, "releases": [{{"version": "{version}", "channel": "stable", "date": "2026-11-06", "url": "https://rtm.example/news/{version}/"}}]}}"#
+    );
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    (url, server)
+}
+
+#[cfg(feature = "update-check")]
+pub(super) const NOTICE: &str = "Rusty Todo.txt Manager 999.0.0 is available";
+
+/// Steps frames until the notice shows, for 5 s at most: the check runs on its own thread.
+#[cfg(feature = "update-check")]
+pub(super) fn wait_for_notice(harness: &mut Harness<'_, App>) {
+    let start = Instant::now();
+    while harness.query_by_label(NOTICE).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no notice");
+        std::thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
 }
