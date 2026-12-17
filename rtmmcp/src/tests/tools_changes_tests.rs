@@ -464,3 +464,167 @@ fn test_commit_subjects_leave_link_tags_out() {
     assert_eq!(subject(), "rtm: delete 2026-01-01 Buy oat milk");
     remove(source);
 }
+
+const FLAT: &str = "2026-11-03 Clean the flat";
+
+/// The `uuid:` word of `line`.
+fn uuid_of(line: &str) -> String {
+    line.parse::<TodoItem>().unwrap().uuid.unwrap().to_string()
+}
+
+#[test]
+fn test_a_sub_item_gives_its_parent_a_uuid_and_shows_both_lines() {
+    let source = source_with(&format!("{FLAT}\nBuy milk\n"));
+    let today = Local::now().date_naive();
+    let result = add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
+    let saved = lines(&source);
+    let uuid = uuid_of(&saved[0]);
+    assert_eq!(saved[0], format!("{FLAT} uuid:{uuid}"));
+    assert_eq!(saved[2], format!("{today} Vacuum sub:{uuid}"));
+    assert_eq!(
+        result,
+        format!("Added 3 {}\nParent: 1 {}", saved[2], saved[0])
+    );
+    remove(source);
+}
+
+#[test]
+fn test_a_sub_item_keeps_the_line_of_a_parent_that_has_a_uuid() {
+    let parent = format!("{FLAT} {UUID}");
+    let source = source_with(&format!("{parent}\n"));
+    let result = add_sub_item(&source, 1, &parent, "Vacuum").unwrap();
+    assert_eq!(lines(&source)[0], parent);
+    assert!(
+        result.ends_with(&format!("\nParent: 1 {parent}")),
+        "{result}"
+    );
+    assert!(lines(&source)[1].ends_with(&format!("Vacuum sub:{}", &UUID[5..])));
+    remove(source);
+}
+
+#[test]
+fn test_a_second_sub_item_needs_the_parents_current_line() {
+    let source = source_with(&format!("{FLAT}\n"));
+    add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
+    let current = lines(&source)[0].clone();
+    let before = lines(&source);
+    let error = add_sub_item(&source, 1, FLAT, "Mop the floor").unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "No item reads '{FLAT}' any more; list the items again. \
+             It now reads: 1 {current} Nothing was changed."
+        )
+    );
+    assert_eq!(lines(&source), before);
+    add_sub_item(&source, 1, &current, "Mop the floor").unwrap();
+    let saved = lines(&source);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(uuid_of(&saved[0]), uuid_of(&current));
+    assert!(
+        saved[2].ends_with(&format!("sub:{}", uuid_of(&current))),
+        "{saved:?}"
+    );
+    remove(source);
+}
+
+#[test]
+fn test_an_identical_line_elsewhere_is_not_taken_for_the_parent() {
+    let source = source_with(&format!("{FLAT}\n{FLAT}\n"));
+    add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
+    let saved = lines(&source);
+    let current = format!("It now reads: 1 {} Nothing was changed.", saved[0]);
+    for number in [1, 5] {
+        let error = add_sub_item(&source, number, FLAT, "Mop the floor").unwrap_err();
+        assert!(
+            error.contains(&format!("Item {number} no longer reads")),
+            "{error}"
+        );
+        assert!(error.ends_with(&current), "{error}");
+    }
+    assert_eq!(lines(&source), saved);
+    remove(source);
+}
+
+#[test]
+fn test_a_line_that_several_items_gained_a_uuid_on_has_no_hint() {
+    let [a, b] = [
+        "uuid:00000000-0000-0000-0000-00000000000a",
+        "uuid:00000000-0000-0000-0000-00000000000b",
+    ];
+    let source = source_with(&format!("{FLAT} {a}\n{FLAT} {b}\n"));
+    let error = add_sub_item(&source, 7, FLAT, "Vacuum").unwrap_err();
+    assert_eq!(
+        error,
+        format!("No item reads '{FLAT}' any more; list the items again. Nothing was changed.")
+    );
+    // The number names one of them: that one is shown.
+    let error = add_sub_item(&source, 2, FLAT, "Vacuum").unwrap_err();
+    assert!(
+        error.contains(&format!("It now reads: 2 {FLAT} {b}")),
+        "{error}"
+    );
+    remove(source);
+}
+
+#[test]
+fn test_editing_or_completing_a_parent_shows_its_new_line_once() {
+    let source = source_with(&format!("{FLAT}\n"));
+    add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
+    let current = lines(&source)[0].clone();
+    for error in [
+        edit_item(&source, 1, FLAT, "Clean the house").unwrap_err(),
+        complete_item(&source, 1, FLAT).unwrap_err(),
+    ] {
+        assert_eq!(error.matches("It now reads").count(), 1, "{error}");
+        assert!(
+            error.contains(&format!("It now reads: 1 {current}")),
+            "{error}"
+        );
+    }
+    remove(source);
+}
+
+#[test]
+fn test_a_sub_item_is_refused_for_a_done_or_vanished_parent_or_a_typed_tag() {
+    let done = "x 2026-01-05 Clean the flat";
+    let source = source_with(&format!("{done}\nBuy milk\n"));
+    let refusals = [
+        (
+            add_sub_item(&source, 1, done, "Vacuum"),
+            "Item 1 cannot be the parent: a done item cannot get a sub-item. Nothing was changed.",
+        ),
+        (
+            add_sub_item(&source, 1, "Sweep up", "Vacuum"),
+            "No item reads 'Sweep up' any more; list the items again. Nothing was changed.",
+        ),
+    ];
+    for (result, expected) in refusals {
+        assert_eq!(result.unwrap_err(), expected);
+    }
+    for line in [format!("Vacuum {UUID}"), format!("Vacuum {SUB}")] {
+        let error = add_sub_item(&source, 2, "Buy milk", &line).unwrap_err();
+        assert!(error.contains("cannot be typed"), "{error}");
+    }
+    assert_eq!(lines(&source), [done, "Buy milk"]);
+    remove(source);
+}
+
+#[test]
+fn test_a_sub_item_does_not_create_a_missing_file() {
+    let source = source_with("");
+    std::fs::remove_file(&source.path).unwrap();
+    assert!(add_sub_item(&source, 1, FLAT, "Vacuum").is_err());
+    assert!(!source.path.exists());
+    remove(source);
+}
+
+#[test]
+fn test_the_commit_subject_of_a_sub_item_leaves_link_tags_out() {
+    let source = synced_source_with(&format!("{FLAT}\n"));
+    let dir = source.path.parent().unwrap().to_owned();
+    add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
+    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "rtm: add Vacuum");
+    assert_eq!(git(&dir, &["status", "--porcelain", "todo.txt"]), "");
+    remove(source);
+}

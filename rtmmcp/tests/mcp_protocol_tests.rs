@@ -115,6 +115,54 @@ async fn test_initialize_list_and_call_a_tool() {
         .unwrap();
     assert_eq!(both.is_error, Some(true));
 
+    let add = tools.iter().find(|tool| tool.name == "add_item").unwrap();
+    let schema = Value::Object(add.input_schema.as_ref().clone());
+    assert!(!schema.to_string().contains("$ref"), "{schema}");
+    let parent = &schema["properties"]["parent"];
+    assert!(parent["type"].to_string().contains("object"), "{parent}");
+    assert!(parent["properties"]["number"].is_object() && parent["properties"]["text"].is_object());
+    assert!(
+        !schema["required"].to_string().contains("parent"),
+        "{schema}"
+    );
+
+    let line = "2026-01-01 Pay rent +home";
+    let sub = call(
+        &client,
+        "add_item",
+        json!({"line": "Send the cheque", "parent": {"number": 2, "text": line}}),
+    )
+    .await;
+    let lines: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(sub, format!("Added 3 {}\nParent: 2 {}", lines[2], lines[1]));
+    assert!(
+        lines[1].contains(" uuid:") && lines[2].contains(" sub:"),
+        "{lines:?}"
+    );
+
+    let before = std::fs::read_to_string(&file).unwrap();
+    let missing = client
+        .call_tool(
+            CallToolRequestParams::new("add_item")
+                .with_arguments(object(json!({"line": "Another", "parent": {"number": 2}}))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.is_error, Some(true));
+    let ContentBlock::Text(text) = &missing.content[0] else {
+        panic!("not text: {:?}", missing.content);
+    };
+    assert!(
+        text.text.contains("text") && !text.text.ends_with("Nothing was changed."),
+        "{}",
+        text.text
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
     client.cancel().await.unwrap();
     server.await.unwrap().unwrap();
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
