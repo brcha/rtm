@@ -312,8 +312,14 @@ at the top level.
 `rtmcli list` or its UUID. The parent gets its `uuid:` with its first sub-item. A completed item
 takes no new sub-item.
 
-`rtmcli complete`, `rtmcli delete` and `rtmcli add --parent` take the numbers `rtmcli list`
-prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
+`rtmcli move <ID> --parent <ID>` (`-p`) moves an item, with its sub-items, under another item, and
+`rtmcli move <ID> --top` makes it a top-level item; give exactly one of the two. The item's line
+keeps its place in the file. A completed item is not moved, and nothing moves under a completed
+item, under itself or under one of its own sub-items. A move to where the item already is changes
+nothing.
+
+`rtmcli complete`, `rtmcli delete`, `rtmcli add --parent` and `rtmcli move` take the numbers
+`rtmcli list` prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
 those of `list -c`.
 
 The desktop app shows the same tree: each sub-item is indented under its parent and sorted among

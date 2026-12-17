@@ -147,6 +147,59 @@ fn add_parent_is_rejected_when_the_pull_changed_its_parent() {
 }
 
 #[test]
+fn move_follows_its_items_when_the_pull_renumbers() {
+    let dir = remote_and_clones("move renumber", "Alpha\nBravo\nCharlie\n");
+    push_from_b(&dir, "First\nAlpha\nBravo\nCharlie\n");
+    // Numbers 3 and 2 are Charlie and Bravo in the list `a` saw before the pull.
+    let output = rtmcli(&dir.join("a/todo.txt"), &["move", "3", "-p", "2"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    let uuid = lines[2].strip_prefix("Bravo uuid:").expect(&text);
+    assert_eq!(lines[3], format!("Charlie sub:{uuid}"), "{text}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: move Charlie");
+}
+
+#[test]
+fn move_is_rejected_when_the_pull_changed_its_item_or_its_parent() {
+    for (name, pulled) in [
+        ("move item changed", "Alpha\nBravo, renamed\n"),
+        ("move parent changed", "Alpha, renamed\nBravo\n"),
+    ] {
+        let dir = remote_and_clones(name, "Alpha\nBravo\n");
+        push_from_b(&dir, pulled);
+        let output = rtmcli(&dir.join("a/todo.txt"), &["move", "2", "-p", "1"]);
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
+        assert!(!text.contains("sub:") && !text.contains("uuid:"), "{text}");
+        assert_eq!(last_subject(&dir.join("remote")), "from b", "{name}");
+    }
+}
+
+#[test]
+fn move_is_refused_when_the_pull_puts_the_parent_below_the_item() {
+    const A: &str = "00000000-0000-0000-0000-00000000000a";
+    const B: &str = "00000000-0000-0000-0000-00000000000b";
+    let dir = remote_and_clones(
+        "move own tree",
+        &format!("Alpha uuid:{A}\nBravo uuid:{B}\nCharlie sub:{B}\n"),
+    );
+    push_from_b(
+        &dir,
+        &format!("Alpha uuid:{A}\nBravo uuid:{B} sub:{A}\nCharlie sub:{B}\n"),
+    );
+    let output = rtmcli(&dir.join("a/todo.txt"), &["move", "1", "-p", "3"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("an item cannot be moved under itself or an item below it"),
+        "{stderr}"
+    );
+    assert_eq!(last_subject(&dir.join("remote")), "from b");
+}
+
+#[test]
 fn no_sync_neither_commits_nor_pushes() {
     let dir = remote_and_clones("no sync", "Buy milk\n");
     let output = rtmcli(&dir.join("a/todo.txt"), &["--no-sync", "add", "Call mom"]);
@@ -497,4 +550,20 @@ fn fix_parents_commits_and_pushes() {
         last_subject(&dir.join("remote")),
         "rtm: remove missing parents"
     );
+}
+
+#[test]
+fn the_move_subject_leaves_link_tags_out() {
+    let dir = remote_and_clones("linked move", LINKED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["move", "2", "--top"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), "rtm: move Bravo");
+}
+
+#[test]
+fn a_move_that_changes_nothing_commits_nothing() {
+    let dir = remote_and_clones("move nothing", LINKED);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["move", "1", "--top"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), "start");
 }
