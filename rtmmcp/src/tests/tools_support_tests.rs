@@ -24,6 +24,11 @@ pub(super) fn lines(source: &Source) -> Vec<String> {
         .collect()
 }
 
+/// The `uuid:` word of `line`.
+pub(super) fn uuid_of(line: &str) -> String {
+    line.parse::<TodoItem>().unwrap().uuid.unwrap().to_string()
+}
+
 pub(super) fn remove(source: Source) {
     let dir: PathBuf = source.path.parent().unwrap().to_owned();
     std::fs::remove_dir_all(dir).unwrap();

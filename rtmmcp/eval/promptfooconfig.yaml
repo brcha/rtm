@@ -29,6 +29,7 @@ providers:
         - mcp__rtm__complete_item
         - mcp__rtm__uncomplete_item
         - mcp__rtm__edit_item
+        - mcp__rtm__move_item
         - mcp__rtm__archive_items
       mcp:
         enabled: true
@@ -172,3 +173,29 @@ tests:
     assert:
       - type: javascript
         value: file://checks.mjs:subItems
+
+  - description: an item moves under another item
+    vars:
+      request: Make "vacuum the hall" a sub-item of "clean the flat".
+      home: |
+        2026-11-01 Buy milk +groceries
+        2026-11-03 Clean the flat @home
+        2026-11-04 Vacuum the hall
+        (B) 2026-11-05 Pay rent due:2026-11-30
+    assert:
+      - type: javascript
+        value: file://checks.mjs:moveUnder
+
+  - description: a sub-item moves to the top level
+    vars:
+      request: >-
+        "Vacuum the hall" should not be under "clean the flat" any more: make it an item of its
+        own.
+      home: |
+        2026-11-01 Buy milk +groceries
+        2026-11-03 Clean the flat @home uuid:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f
+        2026-11-04 Vacuum the hall sub:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f
+        2026-11-04 Mop the floor sub:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f
+    assert:
+      - type: javascript
+        value: file://checks.mjs:moveToTop

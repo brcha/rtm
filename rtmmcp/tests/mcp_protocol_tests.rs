@@ -144,6 +144,64 @@ async fn test_initialize_list_and_call_a_tool() {
         "{lines:?}"
     );
 
+    assert_eq!(hints("move_item"), Some(false));
+    let moving = tools.iter().find(|tool| tool.name == "move_item").unwrap();
+    let schema = Value::Object(moving.input_schema.as_ref().clone());
+    assert!(!schema.to_string().contains("$ref"), "{schema}");
+    let parent = &schema["properties"]["parent"];
+    assert!(parent["type"].to_string().contains("object"), "{parent}");
+    assert!(parent["properties"]["number"].is_object() && parent["properties"]["text"].is_object());
+    let required = schema["required"].to_string();
+    assert!(
+        !required.contains("parent") && !required.contains("top_level"),
+        "{schema}"
+    );
+
+    let milk = "Buy milk";
+    let moved = call(
+        &client,
+        "move_item",
+        json!({"number": 1, "text": milk, "parent": {"number": 2, "text": lines[1]}}),
+    )
+    .await;
+    let after: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        after[0],
+        format!("{milk} sub:{}", lines[1].rsplit("uuid:").next().unwrap())
+    );
+    assert_eq!(
+        moved,
+        format!("Moved 1 {}\nParent: 2 {}", after[0], after[1])
+    );
+    let top = call(
+        &client,
+        "move_item",
+        json!({"number": 1, "text": after[0], "top_level": true}),
+    )
+    .await;
+    assert_eq!(top, format!("Moved 1 {milk}\nIt is now a top-level item."));
+    let before = std::fs::read_to_string(&file).unwrap();
+    for arguments in [
+        json!({"number": 1, "text": milk}),
+        json!({"number": 1, "text": milk, "top_level": true,
+               "parent": {"number": 2, "text": after[1]}}),
+    ] {
+        let refused = client
+            .call_tool(CallToolRequestParams::new("move_item").with_arguments(object(arguments)))
+            .await
+            .unwrap();
+        assert_eq!(refused.is_error, Some(true));
+        let ContentBlock::Text(text) = &refused.content[0] else {
+            panic!("not text: {:?}", refused.content);
+        };
+        assert!(text.text.ends_with("Nothing was changed."), "{}", text.text);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
     let before = std::fs::read_to_string(&file).unwrap();
     let missing = client
         .call_tool(

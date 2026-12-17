@@ -9,7 +9,9 @@
 use std::path::Path;
 
 use chrono::{Local, NaiveDate};
-use todotxt::{DateFilter, TodoContext, TodoItem, TodoLibrary, TodoProject, WriteLock};
+use todotxt::{
+    DateFilter, SetParentError, TodoContext, TodoItem, TodoLibrary, TodoProject, WriteLock,
+};
 
 use crate::Source;
 use crate::sync::RepoWrite;
@@ -222,6 +224,56 @@ pub(crate) fn edit_item(
             Some(message),
             format!("Changed {}", numbered(i, &lib.items[i])),
         ))
+    })
+}
+
+/// Moves the item numbered `number` that reads `text`, with its sub-items, under `parent` (its
+/// number and line), or to the top level for `None`. The result shows the item's line and the
+/// parent's: a parent without a `uuid:` gets one, so the line listed before is outdated. Moving an
+/// item to where it already is changes nothing and is refused.
+pub(crate) fn move_item(
+    source: &Source,
+    number: usize,
+    text: &str,
+    parent: Option<(usize, &str)>,
+) -> Result<String, String> {
+    write(source, false, None, |lib| {
+        let i = find(lib, number, text)?;
+        let parent = parent
+            .map(|(number, text)| find(lib, number, text))
+            .transpose()?;
+        let kept = lib.items[i].sub;
+        let message = format!("rtm: move {}", lib.items[i].without_links());
+        let sub = lib
+            .set_parent(i, parent, None)
+            .map_err(|e| match (e, parent) {
+                (SetParentError::Parent(e), Some(parent)) => {
+                    format!("Item {} cannot be the parent: {e}.", parent + 1)
+                }
+                (e, _) => format!("Item {} cannot be moved: {e}.", i + 1),
+            })?;
+        if sub == kept {
+            return Err(match parent {
+                Some(parent) => format!(
+                    "Item {} is already a sub-item of item {}.",
+                    i + 1,
+                    parent + 1
+                ),
+                None => format!("Item {} is already a top-level item.", i + 1),
+            });
+        }
+        let result = match parent {
+            Some(parent) => format!(
+                "Moved {}\nParent: {}",
+                numbered(i, &lib.items[i]),
+                numbered(parent, &lib.items[parent])
+            ),
+            None => format!(
+                "Moved {}\nIt is now a top-level item.",
+                numbered(i, &lib.items[i])
+            ),
+        };
+        Ok((Some(message), result))
     })
 }
 
@@ -515,6 +567,10 @@ mod listing_tests;
 #[cfg(test)]
 #[path = "tests/tools_changes_tests.rs"]
 mod changes_tests;
+
+#[cfg(test)]
+#[path = "tests/tools_move_tests.rs"]
+mod move_tests;
 
 #[cfg(test)]
 #[path = "tests/tools_archive_tests.rs"]

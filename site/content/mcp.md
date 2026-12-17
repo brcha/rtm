@@ -5,7 +5,7 @@ description = "Let Claude Desktop, Claude Code or another MCP client read and ch
 
 Both programs include an [MCP](https://modelcontextprotocol.io) server, so an AI assistant such as
 Claude Desktop or Claude Code can list your items, projects and contexts, add items and sub-items,
-and edit, complete, reopen, delete and archive items. Use whichever program you installed:
+and edit, move, complete, reopen, delete and archive items. Use whichever program you installed:
 
 - `rtmcli mcp` serves one file, from `-f` or `$TODOTXT`.
 - `rtmapp mcp` serves the files open in the desktop app (its `[[files]]` in `rtm/config.toml`), the

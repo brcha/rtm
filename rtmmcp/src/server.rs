@@ -16,8 +16,10 @@ const INSTRUCTIONS: &str = "Reads and changes the user's todo.txt files (todo.tx
     listed by list_files can be used; the first is the default. Items are numbered by their place \
     in the file; to change one, pass its number and its line exactly as list_items showed them. \
     An item whose sub: tag is another item's uuid: is a sub-item of that item. rtm writes both \
-    tags: to add a sub-item, pass add_item's parent, and never type the tags. Every change is \
-    saved at once, and committed and synced when its file syncs (list_files shows which do).";
+    tags: never type them in a new item, and an edit cannot change them. Add a sub-item with \
+    add_item's parent; move an item under another item or to the top level with move_item. \
+    Every change is saved at once, and committed and synced when its file syncs (list_files \
+    shows which do).";
 
 /// What the assistant is told by a second rtm server of the same client.
 const INACTIVE: &str = "Another rtm server is already running for this client; use that one. \
@@ -181,6 +183,20 @@ struct EditArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct MoveArgs {
+    /// The file's name or path, as list_files shows it; the default file when left out.
+    file: Option<String>,
+    /// The item's number, as list_items showed it.
+    number: usize,
+    /// The item's line, exactly as list_items showed it after the number.
+    text: String,
+    /// The open item to move it under. Give this or top_level, not both.
+    parent: Option<ParentArg>,
+    /// True to make it a top-level item. Give this or parent, not both.
+    top_level: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ArchiveArgs {
     /// The file's name or path, as list_files shows it; the default file when left out.
     file: Option<String>,
@@ -214,6 +230,22 @@ fn archive_cutoff(
                 format!("'{date}' is not a date in YYYY-MM-DD form. Nothing was changed.")
             }),
         (None, None) => Ok(None),
+    }
+}
+
+/// The item `move_item` moves under: `None` for the top level. Exactly one of the arguments is
+/// given; `top_level: false` counts as not given, and a missing `parent` never means the top level.
+fn move_target(
+    parent: Option<ParentArg>,
+    top_level: Option<bool>,
+) -> Result<Option<ParentArg>, String> {
+    match (parent, top_level == Some(true)) {
+        (Some(_), true) => Err("Give parent or top_level, not both. Nothing was changed.".into()),
+        (None, false) => Err(
+            "Give parent, the item to move it under, or top_level: true. Nothing was changed."
+                .into(),
+        ),
+        (parent, _) => Ok(parent),
     }
 }
 
@@ -347,7 +379,9 @@ impl Server {
 
     #[tool(
         description = "Replaces an item's line with a new todo.txt line: for its text, priority, \
-            due date, projects, contexts or recurrence.",
+            due date, projects, contexts or recurrence. An edit cannot change the item's uuid: \
+            and sub: tags, and keeps them when the new line leaves them out: to move the item \
+            under another item or to the top level, use move_item.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn edit_item(
@@ -356,6 +390,31 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.on_file(args.file, move |source| {
             tools::edit_item(source, args.number, &args.text, &args.new_line)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Moves an open item, with its sub-items, under another open item \
+            (`parent`) or to the top level (`top_level: true`); give exactly one of the two. The \
+            item keeps its number and its place in the file: only its sub: tag changes, and a \
+            parent without a uuid: tag gets one. Returns the item's line and the parent's as they \
+            now read; name both by the returned lines from then on. A completed item is not \
+            moved, and nothing moves under a completed item, under itself or under one of its own \
+            sub-items.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn move_item(
+        &self,
+        Parameters(args): Parameters<MoveArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let parent = match move_target(args.parent, args.top_level) {
+            Ok(parent) => parent,
+            Err(e) => return Ok(failure(e)),
+        };
+        self.on_file(args.file, move |source| {
+            let parent = parent.as_ref().map(|p| (p.number, p.text.as_str()));
+            tools::move_item(source, args.number, &args.text, parent)
         })
         .await
     }
@@ -422,3 +481,7 @@ mod duplicate_tests;
 #[cfg(test)]
 #[path = "tests/server_archive_tests.rs"]
 mod archive_tests;
+
+#[cfg(test)]
+#[path = "tests/server_move_tests.rs"]
+mod move_tests;

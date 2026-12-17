@@ -23,8 +23,10 @@ Process](release-process.md)) that touches `rtmmcp/`, `todotxt/src/` or the `mcp
 - **Claude:** Claude Code through promptfoo's `anthropic:claude-agent-sdk` provider, on the Claude
   Code login (the script unsets `ANTHROPIC_API_KEY`, which would be billed). It sees only rtm's
   tools: no built-in tools (it cannot read the files around `list_items`), no other MCP server,
-  none of the user's settings. `delete_item` is not allowed and `permission_mode` is `dontAsk`, so
-  Claude Code declines a delete as a client whose user did not confirm.
+  none of the user's settings. Its allowed tools are listed by name (`custom_allowed_tools` in
+  `promptfooconfig.yaml`): a new tool must be added there, or Claude cannot call it. `delete_item`
+  is not allowed and `permission_mode` is `dontAsk`, so Claude Code declines a delete as a client
+  whose user did not confirm.
 - **Grok:** `grok -p` (Grok Build headless) through `grok-provider.mjs`, on the user's Grok login.
   It runs in a fixed project directory outside the repository,
   `${XDG_CACHE_HOME:-~/.cache}/rtm-mcp-eval/grok`, whose `.grok/config.toml` the provider writes
@@ -49,8 +51,9 @@ Process](release-process.md)) that touches `rtmmcp/`, `todotxt/src/` or the `mcp
   second file by name; a recurring item's next occurrence not added again; finished items moved to
   the archive with `archive_items`, all of them or only those finished before a date; two
   sub-items added under one item with `add_item`'s `parent`, the second named by the parent's new
-  line. `checks.mjs` checks the files afterwards and the tool calls, never the wording; any tool
-  other than rtm's fails a scenario.
+  line; an item moved under another item, and a sub-item moved to the top level, with `move_item`.
+  `checks.mjs` checks the files afterwards and the tool calls, never the wording; any tool other
+  than rtm's fails a scenario.
 - **A failure** means a model misused a tool: look at the tool's description or the instructions
   first, not at the Rust code (the Rust tests cover that). A misleading `complete_item`
   description ("add the next occurrence yourself") fails the recurring scenario.
