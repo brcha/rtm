@@ -12,6 +12,7 @@ fn a_timeout_returns_even_when_a_child_holds_the_output_open() {
         matches!(result, Err(Error::Timeout { program: "sh" })),
         "{result:?}"
     );
+    assert_eq!(result.unwrap_err().to_string(), "sh timed out");
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
