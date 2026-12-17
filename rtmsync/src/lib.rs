@@ -1,32 +1,26 @@
 //! Synchronisation of a todo.txt file through the version control system it lives in.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
 
 mod executable;
 
-/// A failure to run a version control system's executable.
+type Cause = Box<dyn std::error::Error + Send + Sync>;
+
+/// Why an operation on a repository did not succeed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The executable could not be started; `NotFound` means it is not in `PATH`.
-    #[error("cannot run {program}")]
-    Spawn {
-        program: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("{program} failed ({status}): {stderr}")]
-    Failed {
-        program: &'static str,
-        status: ExitStatus,
-        stderr: String,
-    },
+    /// The version control system cannot be used, for example because it is not installed.
+    #[error(transparent)]
+    Unavailable(Cause),
+    /// The version control system ran and reported a failure.
+    #[error(transparent)]
+    Failed(Cause),
     /// The pull left the repository conflicted; the user resolves it by hand before syncing again.
     #[error("the repository has conflicts to resolve by hand")]
     Conflict,
-    /// A network call ran too long and was killed.
-    #[error("{program} timed out")]
-    Timeout { program: &'static str },
+    /// A network call ran too long and was given up.
+    #[error(transparent)]
+    Timeout(Cause),
 }
 
 /// The state of a file in its repository, which rtm checks when it opens the file.

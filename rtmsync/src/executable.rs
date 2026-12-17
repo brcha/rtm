@@ -10,6 +10,37 @@ use crate::{Error, State, Vcs, resolve};
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A failure to run an executable, with the details only a started program has.
+#[derive(Debug, thiserror::Error)]
+enum RunError {
+    /// The executable could not be started; `NotFound` means it is not in `PATH`.
+    #[error("cannot run {program}")]
+    Spawn {
+        program: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{program} failed ({status}): {stderr}")]
+    Failed {
+        program: &'static str,
+        status: ExitStatus,
+        stderr: String,
+    },
+    /// A network call ran too long and was killed.
+    #[error("{program} timed out")]
+    Timeout { program: &'static str },
+}
+
+impl From<RunError> for Error {
+    fn from(e: RunError) -> Self {
+        match e {
+            RunError::Spawn { .. } => Error::Unavailable(Box::new(e)),
+            RunError::Failed { .. } => Error::Failed(Box::new(e)),
+            RunError::Timeout { .. } => Error::Timeout(Box::new(e)),
+        }
+    }
+}
+
 pub(crate) fn is_tracked(vcs: Vcs, file: &Path) -> Result<bool, Error> {
     let file = resolve(file);
     let dir = file.parent().unwrap_or(Path::new("."));
@@ -17,7 +48,7 @@ pub(crate) fn is_tracked(vcs: Vcs, file: &Path) -> Result<bool, Error> {
         Vcs::Git => {
             let args = ["--literal-pathspecs", "ls-files", "--error-unmatch"];
             let name = file.file_name().unwrap_or_default();
-            succeeded(run("git", dir, &args, &[name]))
+            succeeded(run("git", dir, &args, &[name])).map_err(Error::from)
         }
         Vcs::Pijul => {
             let Some(path) = pijul_path(&file) else {
@@ -55,10 +86,10 @@ pub(crate) fn state(vcs: Vcs, file: &Path) -> Result<State, Error> {
             let args = ["check-ignore", "-q"];
             match run("git", dir, &args, &[name]) {
                 Ok(()) => Ok(State::Ignored),
-                Err(Error::Failed { status, .. }) if status.code() == Some(1) => {
+                Err(RunError::Failed { status, .. }) if status.code() == Some(1) => {
                     Ok(State::Untracked)
                 }
-                Err(e) => Err(e),
+                Err(e) => Err(e.into()),
             }
         }
         (Vcs::Pijul, true) => {
@@ -131,7 +162,7 @@ pub(crate) fn has_remote(vcs: Vcs, file: &Path) -> Result<bool, Error> {
                 "--symbolic-full-name",
                 "@{upstream}",
             ];
-            succeeded(output("git", command("git", dir).args(args)).map(drop))
+            succeeded(output("git", command("git", dir).args(args)).map(drop)).map_err(Error::from)
         }
         // Prints nothing in a repository without remotes.
         Vcs::Pijul => Ok(!output("pijul", command("pijul", dir).arg("remote"))?
@@ -173,11 +204,12 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
                 &["--literal-pathspecs", "commit", &message],
                 &paths,
             )
+            .map_err(Error::from)
         }
         Vcs::Pijul => {
             run("pijul", dir, &["add"], &paths)?;
             // Records nothing, successfully, when the files are unchanged.
-            run("pijul", dir, &["record", "--all", &message], &paths)
+            run("pijul", dir, &["record", "--all", &message], &paths).map_err(Error::from)
         }
     }
 }
@@ -199,7 +231,7 @@ pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {
                 return Err(Error::Conflict);
             }
             pulled?;
-            network("git", &["push"])
+            network("git", &["push"]).map_err(Error::from)
         }
         Vcs::Pijul => {
             // Pijul applies conflicting changes, exits 0 and writes markers into the file. A
@@ -209,15 +241,15 @@ pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {
                 return Err(Error::Conflict);
             }
             pulled?;
-            network("pijul", &["push", "--all"])
+            network("pijul", &["push", "--all"]).map_err(Error::from)
         }
     }
 }
 
-fn succeeded(result: Result<(), Error>) -> Result<bool, Error> {
+fn succeeded(result: Result<(), RunError>) -> Result<bool, RunError> {
     match result {
         Ok(()) => Ok(true),
-        Err(Error::Failed { .. }) => Ok(false),
+        Err(RunError::Failed { .. }) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -235,7 +267,7 @@ fn pijul_path(file: &Path) -> Option<String> {
 
 /// Whether the git repository at `dir` has a rebase or merge stopped half-way. Its paths can all
 /// be resolved (no unmerged entries) while the rebase still waits for `git rebase --continue`.
-fn git_stopped(dir: &Path) -> Result<bool, Error> {
+fn git_stopped(dir: &Path) -> Result<bool, RunError> {
     let paths = output(
         "git",
         command("git", dir).args([
@@ -256,7 +288,7 @@ fn run<F: AsRef<OsStr>>(
     dir: &Path,
     args: &[&str],
     files: &[F],
-) -> Result<(), Error> {
+) -> Result<(), RunError> {
     let mut command = command(program, dir);
     command.args(args).arg("--").args(files);
     output(program, &mut command).map(drop)
@@ -279,13 +311,13 @@ fn command(program: &str, dir: &Path) -> Command {
 
 /// A run blocked by another git process's `index.lock` (the app and the CLI at once) is retried
 /// for about 3 s; the lock is never removed.
-fn output(program: &'static str, command: &mut Command) -> Result<String, Error> {
+fn output(program: &'static str, command: &mut Command) -> Result<String, RunError> {
     let mut wait = Duration::from_millis(100);
     let mut waited = Duration::ZERO;
     loop {
         let output = command
             .output()
-            .map_err(|source| Error::Spawn { program, source })?;
+            .map_err(|source| RunError::Spawn { program, source })?;
         // The lock's file name in git's message is never translated, so this is locale-free.
         let locked = !output.status.success()
             && String::from_utf8_lossy(&output.stderr).contains("index.lock");
@@ -307,8 +339,8 @@ fn output_within(
     program: &'static str,
     command: &mut Command,
     timeout: Duration,
-) -> Result<(), Error> {
-    let spawn = |source| Error::Spawn { program, source };
+) -> Result<(), RunError> {
+    let spawn = |source| RunError::Spawn { program, source };
     let (stderr_path, stderr) = private_temp_file().map_err(spawn)?;
     let result = (|| {
         let mut child = command
@@ -324,7 +356,7 @@ fn output_within(
             if started.elapsed() > timeout {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Error::Timeout { program });
+                return Err(RunError::Timeout { program });
             }
             std::thread::sleep(Duration::from_millis(50));
         };
@@ -357,11 +389,15 @@ fn private_temp_file() -> std::io::Result<(PathBuf, std::fs::File)> {
     }
 }
 
-fn require_success(program: &'static str, status: ExitStatus, stderr: &[u8]) -> Result<(), Error> {
+fn require_success(
+    program: &'static str,
+    status: ExitStatus,
+    stderr: &[u8],
+) -> Result<(), RunError> {
     if status.success() {
         Ok(())
     } else {
-        Err(Error::Failed {
+        Err(RunError::Failed {
             program,
             status,
             stderr: String::from_utf8_lossy(stderr).trim().to_owned(),
