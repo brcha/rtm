@@ -226,6 +226,50 @@ impl TodoLibrary {
         mut item: TodoItem,
         uuid: Option<Uuid>,
     ) -> Result<Uuid, AddSubItemError> {
+        let parent_uuid = self.link_uuid(parent, uuid)?;
+        item.sub = Some(parent_uuid);
+        self.add_item(item);
+        Ok(parent_uuid)
+    }
+
+    /// Moves the item at `index`, with every item below it, under the item at `parent`, or to
+    /// the top level for `None`, and returns the parent's uuid (`None` at the top level). The
+    /// parent's uuid follows the rule of `add_sub_item`, including the `uuid` to pass when
+    /// redoing the call on the file read again; at the top level `uuid` is ignored, and any
+    /// `sub:` comes off, also one that names no item. Only the `sub:` of the item changes: its
+    /// line keeps its place, and its former parent keeps its `uuid:`. A move to the parent the
+    /// item has, or a top-level item to the top level, changes nothing. A done item, a done
+    /// parent, and a parent that is the item or one below it are refused with nothing changed.
+    /// The file must hold no repeated uuid. Does not save.
+    pub fn set_parent(
+        &mut self,
+        index: usize,
+        parent: Option<usize>,
+        uuid: Option<Uuid>,
+    ) -> Result<Option<Uuid>, SetParentError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(SetParentError::OutOfBounds);
+        };
+        if item.done {
+            return Err(SetParentError::DoneItem);
+        }
+        let sub = match parent {
+            Some(parent) => {
+                if self.sub_tree(index).contains(&parent) {
+                    return Err(SetParentError::OwnTree);
+                }
+                Some(self.link_uuid(parent, uuid)?)
+            }
+            None => None,
+        };
+        self.items[index].sub = sub;
+        Ok(sub)
+    }
+
+    /// The uuid sub-items of the item at `parent` name: its own, or `uuid` / a random one, which
+    /// it then gets. Refuses a parent that is out of bounds or done, and a `uuid` another item has
+    /// or that the parent or an item above it names in `sub:`; a refusal changes nothing.
+    fn link_uuid(&mut self, parent: usize, uuid: Option<Uuid>) -> Result<Uuid, AddSubItemError> {
         let Some(above) = self.items.get(parent) else {
             return Err(AddSubItemError::OutOfBounds);
         };
@@ -245,8 +289,6 @@ impl TodoLibrary {
             (None, passed) => passed.unwrap_or_else(Uuid::new_v4),
         };
         self.items[parent].uuid = Some(parent_uuid);
-        item.sub = Some(parent_uuid);
-        self.add_item(item);
         Ok(parent_uuid)
     }
 
@@ -669,6 +711,19 @@ pub enum AddSubItemError {
     LinkCycle,
 }
 
+/// Why `TodoLibrary::set_parent` refused a call.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SetParentError {
+    #[error("the item does not exist")]
+    OutOfBounds,
+    #[error("the parent of a done item cannot be changed")]
+    DoneItem,
+    #[error("an item cannot be moved under itself or an item below it")]
+    OwnTree,
+    #[error(transparent)]
+    Parent(#[from] AddSubItemError),
+}
+
 /// A todo file that is a symbolic link, refused because files kept next to the todo file (the
 /// archive) would land next to the link rather than the file.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -866,3 +921,7 @@ mod cycles_tests;
 #[cfg(test)]
 #[path = "tests/todo_library_missing_parents_tests.rs"]
 mod missing_parents_tests;
+
+#[cfg(test)]
+#[path = "tests/todo_library_set_parent_tests.rs"]
+mod set_parent_tests;
