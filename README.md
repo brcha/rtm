@@ -338,6 +338,14 @@ To add sub-items there, right-click the parent and choose **Add sub-item**: the 
 sub-items of that item, one per Enter, until the × beside "Sub-item of …" is clicked, the item is
 completed, or another tab is shown. On a collapsed item it also shows the item's sub-items.
 
+To move an item, with its sub-items, under another item, right-click it and choose **Make sub-item
+of…**, then click the new parent: anywhere on its row. The items that cannot be the parent (the item
+itself, the items below it, completed items) are dimmed, and a click on them does nothing. Escape
+or the × beside "Click the new parent of …" leaves the list as it was; so does showing another tab.
+
+To take a sub-item out from under its parent, right-click it and choose **Make top-level item**; its
+own sub-items go with it. A completed item has neither entry.
+
 An [AI assistant](#using-rtm-with-ai-assistants-mcp) can add a sub-item to any open item, and
 move an item, with its sub-items, under another item or to the top level.
 

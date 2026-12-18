@@ -48,9 +48,16 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   hidden), which puts a sub-item's arrow under its parent's checkbox. The arrow's accessible name
   carries the action ("Collapse …", "Expand …"), because egui does not respond to assistive
   technology's Expand and Collapse actions.
-- **Item menu:** egui's context menu on a row, as on a tab, with Add sub-item, Move to and
-  Delete. The "Sub-item of …" line above the add row is muted 11.9 px text with the tab's close
-  cross.
+- **Item menu:** egui's context menu on a row, as on a tab, with Add sub-item, Make sub-item of…
+  (on an open item), Make top-level item (only on an open sub-item: its `sub:` is set, whether or
+  not its row is indented), Move to and Delete. The "Sub-item of …" line above the add row is
+  muted 11.9 px text with the tab's close cross.
+- **Picking a parent:** Make sub-item of… freezes the list. A line above the add row, in the
+  same muted text and with the same cross ("Stop picking a parent"), reads "Click the new parent
+  of …"; the add row is greyed out. The moved row has a tint (the accent colour at 12 %), the
+  rows that cannot be the parent are dimmed (arrows and the sidebar still work), and the row that
+  can be picked under the pointer is filled whole with the border colour at half strength, with
+  the pointing hand.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first

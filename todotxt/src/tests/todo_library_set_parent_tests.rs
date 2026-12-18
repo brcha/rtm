@@ -184,3 +184,48 @@ fn a_move_within_a_cycle_is_refused_as_the_own_tree() {
     assert_eq!(lib, original);
     assert_eq!(lib.link_cycles(), [vec![0, 1]]);
 }
+
+#[test]
+fn the_possible_parents_of_a_sub_item_are_its_parent_and_the_open_items_outside_its_tree() {
+    let mut lines = trip_lines();
+    lines.push(format!("x 2026-01-05 Old chore sub:{TRIP}"));
+    lines.push(format!("Tip the staff sub:{HOTEL}"));
+    let lib = library(&lines);
+    assert_eq!(lib.possible_parents(2), [0, 3]);
+    assert_eq!(lib.possible_parents(0), [3]);
+    assert_eq!(lib.possible_parents(3), [0, 1, 2, 5]);
+}
+
+#[test]
+fn a_done_item_and_an_index_out_of_bounds_have_no_possible_parents() {
+    let mut lines = trip_lines();
+    lines.push("x 2026-01-05 Old chore".to_string());
+    let lib = library(&lines);
+    assert_eq!(lib.possible_parents(4), Vec::<usize>::new());
+    assert_eq!(lib.possible_parents(20), Vec::<usize>::new());
+}
+
+#[test]
+fn the_possible_parents_are_what_set_parent_accepts() {
+    let lib = library(&[
+        format!("Plan the trip uuid:{TRIP}"),
+        format!("Pay the deposit uuid:{DEPOSIT} sub:{HOTEL}"),
+        format!("Book the hotel uuid:{HOTEL} sub:{TRIP}"),
+        "Clean the house".to_string(),
+        format!("Count the tip sub:{DEPOSIT}"),
+        format!("x 2026-01-05 Old chore sub:{TRIP}"),
+        format!("x 2026-01-05 Old parent uuid:{DONE}"),
+        format!("Under it sub:{DONE}"),
+        "x 2026-01-05 Old top".to_string(),
+    ]);
+    for index in 0..lib.items.len() {
+        let possible = lib.possible_parents(index);
+        for parent in 0..lib.items.len() {
+            assert_eq!(
+                possible.contains(&parent),
+                lib.clone().set_parent(index, Some(parent), None).is_ok(),
+                "item {index} under {parent}"
+            );
+        }
+    }
+}

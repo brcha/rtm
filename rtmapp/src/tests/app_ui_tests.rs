@@ -2425,6 +2425,371 @@ fn add_sub_item_is_disabled_on_a_done_item_and_move_to_and_delete_are_not() {
 }
 
 #[test]
+fn make_sub_item_of_and_make_top_level_item_are_offered_where_they_apply() {
+    let dir = temp_dir("ui-pick-menu");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!(
+        "Plan uuid:{uuid}\nStep sub:{uuid}\nx 2026-01-02 2026-01-01 Done sub:{uuid}\nOther\n"
+    );
+    let mut harness = harness(&dir, &contents, |config| config.show_completed_items = true);
+
+    for (text, sub_of, top_level) in [
+        ("Plan", true, false),
+        ("Step", true, true),
+        ("Done", false, false),
+    ] {
+        harness
+            .get_by_role_and_label(Role::Label, text)
+            .click_secondary();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Delete");
+        assert_eq!(
+            harness.query_by_label("Make sub-item of…").is_some(),
+            sub_of,
+            "{text}"
+        );
+        assert_eq!(
+            harness.query_by_label("Make top-level item").is_some(),
+            top_level,
+            "{text}"
+        );
+        harness.key_press(Key::Escape);
+        harness.run();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn make_top_level_item_moves_a_sub_item_to_the_top_level() {
+    let dir = temp_dir("ui-make-top-level");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!("Plan uuid:{uuid}\nOther\nStep sub:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+    assert_eq!(rows(&harness), ["Plan", "Step", "Other"]);
+
+    pick_from_menu(&mut harness, "Step", "Make top-level item");
+
+    assert_eq!(rows(&harness), ["Plan", "Other", "Step"]);
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Plan uuid:{uuid}"),
+            "Other".to_owned(),
+            "Step".to_owned()
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Picking the new parent of an item in the list.
+
+const UUID_A: &str = "11111111-1111-4111-8111-111111111111";
+const UUID_B: &str = "22222222-2222-4222-8222-222222222222";
+const LINE: &str = "Click the new parent of Step";
+
+/// A top-level item, a sub-item with a sub-item of its own, a second top-level item with a tag and
+/// a done item.
+fn pick_file() -> String {
+    format!(
+        "Plan uuid:{UUID_A}\nStep uuid:{UUID_B} sub:{UUID_A}\nSub step sub:{UUID_B}\n\
+         Other +work\nx 2026-01-02 2026-01-01 Done\n"
+    )
+}
+
+fn pick_harness(dir: &Path) -> Harness<'static, App> {
+    harness(dir, &pick_file(), |config| {
+        config.show_completed_items = true
+    })
+}
+
+/// Starts picking the parent of Step.
+fn start_picking(harness: &mut Harness<'_, App>) {
+    pick_from_menu(harness, "Step", "Make sub-item of…");
+}
+
+/// A left click at `pos`, a point of the window.
+fn click_at(harness: &Harness<'_, App>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+    }
+}
+
+fn disabled(harness: &Harness<'_, App>, role: Role, label: &str) -> bool {
+    harness
+        .get_by_role_and_label(role, label)
+        .accesskit_node()
+        .is_disabled()
+}
+
+#[test]
+fn picking_a_parent_shows_the_line_greys_the_add_row_and_a_click_on_a_row_moves_the_item() {
+    let dir = temp_dir("ui-pick");
+    let mut harness = pick_harness(&dir);
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Step", "Sub step", "Other", "Done"]
+    );
+
+    start_picking(&mut harness);
+
+    harness.get_by_label(LINE);
+    assert!(
+        harness
+            .get_by_role(Role::TextInput)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(disabled(&harness, Role::Button, "Add"));
+    assert!(!disabled(&harness, Role::Label, "Other +work"));
+    assert!(!disabled(&harness, Role::Label, "Plan"));
+    assert!(disabled(&harness, Role::Label, "Sub step"));
+    assert!(disabled(&harness, Role::Label, "Done"));
+
+    click_row(&harness, "Other +work", Side::Start);
+    harness.run();
+
+    assert!(harness.query_by_label(LINE).is_none());
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Other", "Step", "Sub step", "Done"]
+    );
+    let lines = file_lines(&dir);
+    let uuid = lines[3].split("uuid:").nth(1).unwrap();
+    assert!(lines[1].ends_with(&format!("sub:{uuid}")), "{lines:?}");
+    assert_eq!(lines[2], format!("Sub step sub:{UUID_B}"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_click_on_the_blank_part_of_a_row_that_can_be_picked_picks_it() {
+    let dir = temp_dir("ui-pick-blank");
+    let mut harness = pick_harness(&dir);
+    start_picking(&mut harness);
+
+    let rect = harness
+        .get_by_role_and_label(Role::Label, "Other +work")
+        .rect();
+    click_at(&harness, egui::pos2(rect.right() + 300.0, rect.center().y));
+    harness.run();
+
+    assert!(harness.query_by_label(LINE).is_none());
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Other", "Step", "Sub step", "Done"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_click_on_a_tag_or_a_checkbox_of_a_row_that_can_be_picked_picks_the_row() {
+    let dir = temp_dir("ui-pick-tag-checkbox");
+    let mut harness = pick_harness(&dir);
+
+    start_picking(&mut harness);
+    click_row(&harness, "Other +work", Side::End);
+    harness.run();
+    assert!(harness.query_by_label(LINE).is_none());
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Other", "Step", "Sub step", "Done"]
+    );
+    assert!(
+        !tag_rows(&harness)
+            .iter()
+            .any(|row| row.contains("selected"))
+    );
+
+    // With pointer events at its rectangle, so the click falls through to the row.
+    pick_from_menu(&mut harness, "Step", "Make sub-item of…");
+    let rect = harness.get_by_role_and_label(Role::CheckBox, "Plan").rect();
+    click_at(&harness, rect.center());
+    harness.run();
+    assert!(harness.query_by_label(LINE).is_none());
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Step", "Sub step", "Other", "Done"]
+    );
+    assert!(
+        !file_lines(&dir)
+            .iter()
+            .any(|line| line.starts_with("x ") && line.contains("Plan"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_moved_item_an_item_below_it_and_a_done_item_cannot_be_picked_and_no_row_has_a_menu() {
+    let dir = temp_dir("ui-pick-refused");
+    let mut harness = pick_harness(&dir);
+    start_picking(&mut harness);
+
+    for text in ["Step", "Sub step", "Done"] {
+        click_row(&harness, text, Side::Start);
+        harness.run();
+        harness.get_by_label(LINE);
+    }
+    harness
+        .get_by_role_and_label(Role::Label, "Other +work")
+        .click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none());
+
+    harness.get_by_label(LINE);
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escape_and_the_cross_leave_the_pick_mode_with_the_file_unchanged() {
+    let dir = temp_dir("ui-pick-leave");
+    let mut harness = pick_harness(&dir);
+
+    start_picking(&mut harness);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label(LINE).is_none());
+
+    start_picking(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Stop picking a parent")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label(LINE).is_none());
+    assert!(!disabled(&harness, Role::Button, "Add"));
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escape_with_the_title_bars_menu_open_closes_only_the_menu() {
+    let dir = temp_dir("ui-pick-escape-menu");
+    let mut harness = pick_harness(&dir);
+    start_picking(&mut harness);
+
+    open_menu(&mut harness);
+    entry(&harness, "Settings");
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    assert!(harness.query_by_label("Settings").is_none());
+    harness.get_by_label(LINE);
+
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label(LINE).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_arrow_works_in_the_pick_mode_and_a_collapsed_item_picked_stays_collapsed() {
+    let dir = temp_dir("ui-pick-collapse");
+    let mut harness = pick_harness(&dir);
+    pick_from_menu(&mut harness, "Other +work", "Make sub-item of…");
+    let line = "Click the new parent of Other";
+
+    for (arrow, rows_left) in [
+        ("Collapse Plan", vec!["Plan", "Other", "Done"]),
+        (
+            "Expand Plan",
+            vec!["Plan", "Step", "Sub step", "Other", "Done"],
+        ),
+        ("Collapse Plan", vec!["Plan", "Other", "Done"]),
+    ] {
+        harness.get_by_role_and_label(Role::Button, arrow).click();
+        harness.run();
+        assert_eq!(rows(&harness), rows_left);
+        harness.get_by_label(line);
+    }
+
+    click_row(&harness, "Plan", Side::Start);
+    harness.run();
+
+    assert!(harness.query_by_label(line).is_none());
+    harness.get_by_role_and_label(Role::Button, "Expand Plan");
+    assert_eq!(rows(&harness), ["Plan", "Done"]);
+    let lines = file_lines(&dir);
+    assert_eq!(lines[3], format!("Other +work sub:{UUID_A}"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tab_and_enter_pick_a_row_by_keyboard() {
+    let dir = temp_dir("ui-pick-keyboard");
+    let mut harness = pick_harness(&dir);
+    start_picking(&mut harness);
+
+    harness
+        .get_by_role_and_label(Role::Label, "Other +work")
+        .focus();
+    harness.key_press(Key::Enter);
+    harness.run();
+
+    assert!(harness.query_by_label(LINE).is_none());
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Other", "Step", "Sub step", "Done"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothing() {
+    let contents = "Alpha\nBeta with a description long enough to lie under the menu\nGamma\n";
+    // Low in the first row, so the entry lies over the second once the line shifts the list down:
+    // over its blank part, then over its text.
+    for (name, down) in [("blank", 20.0), ("text", 26.0)] {
+        let dir = temp_dir(&format!("ui-pick-double-{name}"));
+        // Frames 20 ms apart, so two clicks a few frames apart are a double-click.
+        let mut harness = harness_stepping(&dir, contents, closed_url(), WIDE, 0.02, |_| {});
+        let alpha = harness.get_by_role_and_label(Role::Label, "Alpha").rect();
+        right_click_at(
+            &harness,
+            egui::pos2(alpha.center().x, alpha.center().y + down),
+        );
+        harness.run();
+        let entry = harness
+            .get_by_role_and_label(Role::Button, "Make sub-item of…")
+            .rect();
+        harness.event(egui::Event::PointerMoved(entry.center()));
+        harness.step();
+        // The right click and the first click of the double-click would make a triple-click.
+        for _ in 0..20 {
+            harness.step();
+        }
+
+        click_at(&harness, entry.center());
+        harness.step();
+        harness.step();
+        let beta = harness.get_by_role_and_label(Role::Label, contents.lines().nth(1).unwrap());
+        let row = beta.rect().expand2(egui::vec2(0.0, 10.0));
+        assert!(row.contains(entry.center()), "{name}: {row:?} {entry:?}");
+        if name == "text" {
+            assert!(beta.rect().contains(entry.center()), "{name}");
+        }
+        click_at(&harness, entry.center());
+        harness.step();
+        // A third click in a row is no pick either.
+        click_at(&harness, entry.center());
+        harness.step();
+        harness.run();
+
+        harness.get_by_label("Click the new parent of Alpha");
+        assert_eq!(
+            file_lines(&dir),
+            contents.lines().collect::<Vec<_>>(),
+            "{name}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn an_entry_picked_by_keyboard_closes_the_item_menu() {
     let dir = temp_dir("ui-item-menu-keyboard");
     let mut harness = harness(&dir, MENU_FILE, |_| {});
