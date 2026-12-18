@@ -2811,6 +2811,37 @@ fn a_row_under_a_dialog_is_not_dragged() {
 }
 
 #[test]
+fn a_row_held_at_the_bottom_edge_scrolls_the_list_and_a_drop_there_takes_a_row_from_out_of_view() {
+    let dir = temp_dir("ui-drag-scroll");
+    let contents: String = (1..=40).map(|n| format!("Item {n:02}\n")).collect();
+    let mut harness = harness(&dir, &contents, |_| {});
+    let top = |harness: &Harness<'_, App>| {
+        let item = harness.get_by_role_and_label(Role::Label, "Item 05");
+        item.rect().top()
+    };
+    let before = top(&harness);
+    let at = egui::pos2(
+        text_start(&harness, "Item 01").x,
+        harness.ctx.content_rect().bottom() - 40.0,
+    );
+
+    hold_row_at(&mut harness, "Item 01", at);
+    harness.run_steps(6);
+
+    assert!(top(&harness) < before - 100.0, "{before} {}", top(&harness));
+    primary_button(&harness, at, false);
+    harness.run();
+    let lines = file_lines(&dir);
+    let uuid = lines[0].split("sub:").nth(1).expect("the item moved");
+    let parent = lines
+        .iter()
+        .position(|line| line.contains(&format!("uuid:{uuid}")));
+    // The first screen holds about ten rows.
+    assert!(parent.is_some_and(|parent| parent >= 12), "{parent:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn after_a_touch_a_row_is_not_dragged() {
     let dir = temp_dir("ui-drag-touch");
     let mut harness = pick_harness(&dir);

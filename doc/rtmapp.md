@@ -66,7 +66,9 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   picked, without the line above the add row and without greying it, so no row shifts; the pointer
   is the grabbing hand. A release on a row that can take the item moves it; Escape, or a release
   anywhere else, ends the drag and changes nothing. "Sub-item of …" stays on during the drag and
-  ends with a drop that moves an item.
+  ends with a drop that moves an item. While the pointer is inside the list and within 24 px of
+  its top or bottom edge, the list scrolls at 400 px per second (`list::EDGE_SCROLL_SPEED`), so a
+  parent out of view can be reached.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first

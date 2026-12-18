@@ -182,7 +182,8 @@ pub struct Pick<'a> {
 /// more than a few points, or is held, starts a drag (`Drag`) when `targets` is given, no touch
 /// screen was seen and no parent is picked. With `pick`, the rows that can be the parent report a
 /// click anywhere on them, or the release of a drag over them, as `Picked`, the moved row is
-/// tinted, every other row is dimmed and none has a menu. Returns what was clicked this frame.
+/// tinted, every other row is dimmed and none has a menu. A dragged row held near the list's top
+/// or bottom edge scrolls it. Returns what was clicked this frame.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
@@ -206,6 +207,9 @@ pub fn show(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if dragging {
+                edge_scroll(ui);
+            }
             for (
                 i,
                 &Row {
@@ -411,6 +415,37 @@ pub fn show(
             }
         });
     clicked
+}
+
+/// How close to the list's top or bottom edge a dragged row scrolls it, in points.
+const EDGE_SCROLL_ZONE: f32 = 24.0;
+
+/// How fast a dragged row held in that zone scrolls the list, in points per second.
+const EDGE_SCROLL_SPEED: f32 = 400.0;
+
+/// Scrolls the list the content `ui` is in while the pointer is inside its visible part and within
+/// `EDGE_SCROLL_ZONE` of its top or bottom edge, so that a new parent out of view can be reached.
+fn edge_scroll(ui: &Ui) {
+    let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
+    let view = ui.clip_rect();
+    // Positive moves the content down, towards the first row.
+    let towards = if !view.contains(pos) {
+        return;
+    } else if pos.y < view.top() + EDGE_SCROLL_ZONE {
+        1.0
+    } else if pos.y > view.bottom() - EDGE_SCROLL_ZONE {
+        -1.0
+    } else {
+        return;
+    };
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    ui.scroll_with_delta_animation(
+        egui::vec2(0.0, towards * EDGE_SCROLL_SPEED * dt),
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().request_repaint();
 }
 
 /// The entries of a row's menu; each closes it. Make sub-item of… is left out on a done item, Make
