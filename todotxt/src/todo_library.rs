@@ -266,6 +266,20 @@ impl TodoLibrary {
         Ok(sub)
     }
 
+    /// The indices, ascending, that `set_parent(index, Some(parent), None)` accepts: the open
+    /// items outside the own tree of the item at `index`, the parent it has included (a move to
+    /// it changes nothing). Empty for a done item and for an index out of bounds. The file must
+    /// hold no repeated uuid.
+    pub fn possible_parents(&self, index: usize) -> Vec<usize> {
+        if self.items.get(index).is_none_or(|item| item.done) {
+            return Vec::new();
+        }
+        let own = self.sub_tree(index);
+        (0..self.items.len())
+            .filter(|i| !self.items[*i].done && own.binary_search(i).is_err())
+            .collect()
+    }
+
     /// The uuid sub-items of the item at `parent` name: its own, or `uuid` / a random one, which
     /// it then gets. Refuses a parent that is out of bounds or done, and a `uuid` another item has
     /// or that the parent or an item above it names in `sub:`; a refusal changes nothing.
