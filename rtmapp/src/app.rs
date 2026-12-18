@@ -2069,6 +2069,33 @@ impl App {
         }
     }
 
+    /// Makes the open sub-item at `index` of the shown file a top-level item, with its own
+    /// sub-items; anything else changes nothing, a file with broken links included.
+    fn make_top_level(&mut self, index: usize) {
+        let Some(file) = self.file().filter(|file| file.broken_links().is_none()) else {
+            return;
+        };
+        let item = file.library.as_ref().and_then(|l| l.items.get(index));
+        let Some(item) = item.filter(|item| !item.done && item.sub.is_some()) else {
+            return;
+        };
+        let item = item.clone();
+        // The sub-item mode on this item goes on, as after saving an edit of it.
+        let mut moved = item.clone();
+        moved.sub = None;
+        if let Some(mode) = &mut self.sub_item_mode
+            && mode.parent == index
+            && mode.item == item
+        {
+            mode.item = moved;
+        }
+        self.apply(Change::SetParent {
+            index,
+            item,
+            parent: None,
+        });
+    }
+
     /// Hides the sub-items of the item at `index` of the shown file, or shows them again. An item
     /// without a `uuid:` has no sub-items and changes nothing.
     fn toggle_collapsed(&mut self, index: usize) {
@@ -3011,6 +3038,7 @@ impl eframe::App for App {
             Some(Clicked::Row(RowAction::Collapse(index))) => self.toggle_collapsed(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
             Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
+            Some(Clicked::Row(RowAction::MakeTopLevel(index))) => self.make_top_level(index),
             // The dialog asks, and its own buttons delete or move.
             Some(Clicked::Row(RowAction::Delete(index))) => {
                 self.open_editor(index);
@@ -3097,6 +3125,14 @@ enum Change {
         item: TodoItem,
         uuid: Uuid,
     },
+    /// Moves the item, as it was at `index`, with its sub-items: to the top level for `None`, else
+    /// under the parent, as it was at its index, with the uuid it has or receives (made with the
+    /// change, so a redo writes the same one).
+    SetParent {
+        index: usize,
+        item: TodoItem,
+        parent: Option<(usize, TodoItem, Uuid)>,
+    },
     /// `seed` makes a redone completion write the same uuids. `completing`: the items the
     /// completion takes, as they were, in file order; empty for a reopening.
     Toggle {
@@ -3168,6 +3204,29 @@ impl Change {
                     .add_sub_item(index, item.clone(), Some(*uuid))
                     .is_err()
                 {
+                    return false;
+                }
+            }
+            Change::SetParent {
+                index,
+                item,
+                parent,
+            } => {
+                let Some(index) = find_item(&library.items, *index, item) else {
+                    return false;
+                };
+                let parent = match parent {
+                    Some((at, above, uuid)) => {
+                        let Some(at) = find_item(&library.items, *at, above) else {
+                            return false;
+                        };
+                        Some((at, *uuid))
+                    }
+                    None => None,
+                };
+                let moved =
+                    library.set_parent(index, parent.map(|(at, _)| at), parent.map(|(_, u)| u));
+                if moved.is_err() {
                     return false;
                 }
             }
@@ -3275,6 +3334,7 @@ impl Change {
                 format!("rtm: uncomplete {}", item.description)
             }
             Change::Toggle { item, .. } => format!("rtm: complete {}", item.description),
+            Change::SetParent { item, .. } => format!("rtm: move {}", item.description),
             Change::Edit { original, .. } => format!("rtm: edit {}", original.description),
             Change::Delete { original, .. } => format!("rtm: delete {}", original.description),
             Change::MoveIn { items, from, .. } => {
@@ -4036,3 +4096,7 @@ mod sidebar_tests;
 #[cfg(test)]
 #[path = "tests/app_narrow_tests.rs"]
 mod narrow_tests;
+
+#[cfg(test)]
+#[path = "tests/app_parent_tests.rs"]
+mod parent_tests;

@@ -128,6 +128,8 @@ pub enum RowAction {
     Context(TodoContext),
     /// The menu's Add sub-item: the add row adds sub-items of this item.
     AddSubItem(usize),
+    /// The menu's Make top-level item: take the sub-item out from under its parent.
+    MakeTopLevel(usize),
     /// The menu's Move to: ask to move the item to the file.
     Move(usize, MoveTarget),
     /// The menu's Delete: ask to delete the item.
@@ -319,7 +321,8 @@ pub fn show(
     clicked
 }
 
-/// The entries of a row's menu; each closes it. Move to is left out without `targets`.
+/// The entries of a row's menu; each closes it. Make top-level item is left out unless the item is
+/// an open sub-item, and Move to without `targets`.
 fn row_menu(
     ui: &mut Ui,
     item: &TodoItem,
@@ -330,6 +333,10 @@ fn row_menu(
     let add = ui.add_enabled(!item.done, egui::Button::new("Add sub-item"));
     if add.clicked() {
         *clicked = Some(RowAction::AddSubItem(index));
+        ui.close();
+    }
+    if !item.done && item.sub.is_some() && ui.button("Make top-level item").clicked() {
+        *clicked = Some(RowAction::MakeTopLevel(index));
         ui.close();
     }
     if !targets.is_empty() {

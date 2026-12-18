@@ -2425,6 +2425,54 @@ fn add_sub_item_is_disabled_on_a_done_item_and_move_to_and_delete_are_not() {
 }
 
 #[test]
+fn make_top_level_item_is_offered_on_an_open_sub_item_only() {
+    let dir = temp_dir("ui-make-top-level-menu");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!(
+        "Plan uuid:{uuid}\nStep sub:{uuid}\nx 2026-01-02 2026-01-01 Done sub:{uuid}\nOther\n"
+    );
+    let mut harness = harness(&dir, &contents, |config| config.show_completed_items = true);
+
+    for (text, offered) in [("Plan", false), ("Step", true), ("Done", false)] {
+        harness
+            .get_by_role_and_label(Role::Label, text)
+            .click_secondary();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Delete");
+        assert_eq!(
+            harness.query_by_label("Make top-level item").is_some(),
+            offered,
+            "{text}"
+        );
+        harness.key_press(Key::Escape);
+        harness.run();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn make_top_level_item_moves_a_sub_item_to_the_top_level() {
+    let dir = temp_dir("ui-make-top-level");
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let contents = format!("Plan uuid:{uuid}\nOther\nStep sub:{uuid}\n");
+    let mut harness = harness(&dir, &contents, |_| {});
+    assert_eq!(rows(&harness), ["Plan", "Step", "Other"]);
+
+    pick_from_menu(&mut harness, "Step", "Make top-level item");
+
+    assert_eq!(rows(&harness), ["Plan", "Other", "Step"]);
+    assert_eq!(
+        file_lines(&dir),
+        [
+            format!("Plan uuid:{uuid}"),
+            "Other".to_owned(),
+            "Step".to_owned()
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_entry_picked_by_keyboard_closes_the_item_menu() {
     let dir = temp_dir("ui-item-menu-keyboard");
     let mut harness = harness(&dir, MENU_FILE, |_| {});
