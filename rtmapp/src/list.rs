@@ -128,8 +128,12 @@ pub enum RowAction {
     Context(TodoContext),
     /// The menu's Add sub-item: the add row adds sub-items of this item.
     AddSubItem(usize),
+    /// The menu's Make sub-item of…: ask for the new parent by a click in the list.
+    MakeSubItem(usize),
     /// The menu's Make top-level item: take the sub-item out from under its parent.
     MakeTopLevel(usize),
+    /// A click on a row that can be the new parent, while the list asks for one.
+    Picked(usize),
     /// The menu's Move to: ask to move the item to the file.
     Move(usize, MoveTarget),
     /// The menu's Delete: ask to delete the item.
@@ -157,10 +161,21 @@ pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// The list while it asks for the new parent of the item at `moved`.
+pub struct Pick<'a> {
+    /// The file index of the item that moves.
+    pub moved: usize,
+    /// The file indices, ascending, of the items that can be its parent.
+    pub parents: &'a [usize],
+}
+
 /// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level and
 /// each with a column for the arrow before its checkbox, with the tags in the selection
 /// (`projects`, `contexts`) in bold. A right click on a row opens its menu, which offers a move to
-/// each of `targets`; there is none for `None`. Returns what was clicked this frame.
+/// each of `targets`; there is none for `None`. With `pick`, the rows that can be the parent
+/// report a click anywhere on them as `Picked`, the moved row is tinted, every other row is dimmed
+/// and none has a menu. Returns what was clicked this frame.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
@@ -169,6 +184,7 @@ pub fn show(
     projects: &[TodoProject],
     contexts: &[TodoContext],
     targets: Option<&[MoveTarget]>,
+    pick: Option<&Pick>,
 ) -> Option<RowAction> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -185,11 +201,17 @@ pub fn show(
             ) in rows.iter().enumerate()
             {
                 let item = &items[index];
+                let pickable = pick.is_some_and(|pick| pick.parents.binary_search(&index).is_ok());
+                let moved = pick.is_some_and(|pick| pick.moved == index);
                 let fill = if item.done {
                     p.done_bg
+                } else if moved {
+                    theme::BLUE.gamma_multiply(0.12)
                 } else {
                     Color32::TRANSPARENT
                 };
+                // Filled below once the pointer is known to be over the row.
+                let highlight = ui.painter().add(Shape::Noop);
                 // Senses clicks itself, below the row's widgets, so a right click on the blank part
                 // of the row reaches the menu while the checkbox and the text keep theirs.
                 let row = ui.scope_builder(
@@ -209,7 +231,11 @@ pub fn show(
                                     if arrow(ui, p, item, index, sub_items) {
                                         clicked = Some(RowAction::Collapse(index));
                                     }
-                                    if checkbox(ui, p, item, index) {
+                                    // After the arrow, which keeps working in every row.
+                                    if pick.is_some() && !pickable && !moved {
+                                        ui.disable();
+                                    }
+                                    if checkbox(ui, p, item, index, pick.is_none()) {
                                         clicked = Some(RowAction::Toggle(index));
                                     }
                                     ui.add_space(10.0);
@@ -225,7 +251,11 @@ pub fn show(
                                     let (pos, galley, text) = egui::Label::new(job)
                                         .wrap_mode(egui::TextWrapMode::Wrap)
                                         .selectable(false)
-                                        .sense(Sense::click())
+                                        .sense(if pick.is_none() || pickable {
+                                            Sense::click()
+                                        } else {
+                                            Sense::hover()
+                                        })
                                         .layout_in_ui(ui);
                                     text.widget_info(|| {
                                         egui::WidgetInfo::labeled(
@@ -234,13 +264,19 @@ pub fn show(
                                             galley.text(),
                                         )
                                     });
-                                    let text = text.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let text = if pick.is_none() || pickable {
+                                        text.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    } else {
+                                        text
+                                    };
                                     if let Some(targets) = targets {
                                         text.context_menu(|ui| {
                                             row_menu(ui, item, index, targets, &mut clicked)
                                         });
                                     }
+                                    // No tag is underlined or clicked while a parent is picked.
                                     let hovered = (text.hover_pos())
+                                        .filter(|_| pick.is_none())
                                         .and_then(|at| tag_at(&galley, pos, at, &tags));
                                     if ui.is_rect_visible(text.rect) {
                                         // The hovered tag is underlined glyph by glyph:
@@ -285,7 +321,16 @@ pub fn show(
                                             ),
                                         );
                                     }
-                                    if text.clicked() {
+                                    // Not the second click of a double-click, nor the third of a
+                                    // triple-click: the menu is drawn over the rows, so it would
+                                    // pick the row under the menu's entry.
+                                    if pickable
+                                        && text.clicked()
+                                        && !text.double_clicked()
+                                        && !text.triple_clicked()
+                                    {
+                                        clicked = Some(RowAction::Picked(index));
+                                    } else if pick.is_none() && text.clicked() {
                                         match hovered.map(|span| &span.tag) {
                                             Some(RowTag::Project(project)) => {
                                                 clicked = Some(RowAction::Project(project.clone()));
@@ -308,6 +353,24 @@ pub fn show(
                     (row.response)
                         .context_menu(|ui| row_menu(ui, item, index, targets, &mut clicked));
                 }
+                if pickable {
+                    if row.response.contains_pointer() {
+                        ui.painter().set(
+                            highlight,
+                            Shape::rect_filled(
+                                row.response.rect,
+                                0.0,
+                                p.border.gamma_multiply(0.5),
+                            ),
+                        );
+                    }
+                    if row.response.clicked()
+                        && !row.response.double_clicked()
+                        && !row.response.triple_clicked()
+                    {
+                        clicked = Some(RowAction::Picked(index));
+                    }
+                }
                 if i + 1 < rows.len() {
                     let rect = row.response.rect;
                     ui.painter().hline(
@@ -321,8 +384,8 @@ pub fn show(
     clicked
 }
 
-/// The entries of a row's menu; each closes it. Make top-level item is left out unless the item is
-/// an open sub-item, and Move to without `targets`.
+/// The entries of a row's menu; each closes it. Make sub-item of… is left out on a done item, Make
+/// top-level item unless the item is an open sub-item, and Move to without `targets`.
 fn row_menu(
     ui: &mut Ui,
     item: &TodoItem,
@@ -333,6 +396,10 @@ fn row_menu(
     let add = ui.add_enabled(!item.done, egui::Button::new("Add sub-item"));
     if add.clicked() {
         *clicked = Some(RowAction::AddSubItem(index));
+        ui.close();
+    }
+    if !item.done && ui.button("Make sub-item of…").clicked() {
+        *clicked = Some(RowAction::MakeSubItem(index));
         ui.close();
     }
     if !item.done && item.sub.is_some() && ui.button("Make top-level item").clicked() {
@@ -402,30 +469,39 @@ fn arrow(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize, sub_items: Sub
 
 /// Painted, because the ☐ and ☑ glyphs are missing from most fonts (see "Look" in
 /// `doc/rtmapp.md`). Returns whether it was clicked. `index` is the item's file index, for a
-/// stable widget id.
-fn checkbox(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize) -> bool {
+/// stable widget id. Not `live` while a parent is picked: it senses no click, so a click on it
+/// reaches the row, and shows no hover colour or hint.
+fn checkbox(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize, live: bool) -> bool {
     let done = item.done;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
     // A larger hit area that leaves the layout alone.
     let response = ui.interact(
         rect.expand(3.0),
         ui.make_persistent_id(("toggle", index)),
-        Sense::click(),
+        if live { Sense::click() } else { Sense::hover() },
     );
     // A painted box has no accessible name; screen readers (and the UI tests) find it by the item.
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, true, done, &item.description)
+        egui::WidgetInfo::selected(egui::Role::CheckBox, live, done, &item.description)
     });
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if done { "Uncomplete" } else { "Complete" });
+    let response = if live {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if done { "Uncomplete" } else { "Complete" })
+    } else {
+        response
+    };
     // Grey turns green on hover, and green turns grey.
     let (normal, hovered) = if done {
         (theme::GREEN, p.done_text)
     } else {
         (p.done_text, theme::GREEN)
     };
-    let color = if response.hovered() { hovered } else { normal };
+    let color = if live && response.hovered() {
+        hovered
+    } else {
+        normal
+    };
     ui.painter()
         .rect_stroke(rect, 2.0, Stroke::new(1.3, color), StrokeKind::Inside);
     if done {

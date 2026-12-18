@@ -174,3 +174,168 @@ fn a_move_is_described_by_the_item_for_a_parent_and_for_the_top_level() {
     assert_eq!(under.describe(), "rtm: move One");
     assert_eq!(top.describe(), "rtm: move One");
 }
+
+/// Writes `contents` over the shown file and reads it, as after another program's write.
+fn rewrite(app: &mut App, dir: &Path, contents: &str) {
+    let file = dir.join("todo.txt");
+    std::fs::write(&file, contents).unwrap();
+    app.reload(&[resolve(&file).unwrap()]);
+}
+
+fn on_disk(dir: &Path) -> String {
+    file_lines(dir).join("\n") + "\n"
+}
+
+#[test]
+fn the_pick_mode_starts_on_an_open_item_only_and_ends_the_sub_item_mode() {
+    let dir = temp_dir("parent start");
+    let mut app = app_with(&dir, &tree());
+
+    for index in [4, 99] {
+        app.start_move(index);
+        assert!(app.move_mode.is_none());
+    }
+    app.start_sub_items(0);
+    app.start_move(1);
+    assert_eq!(app.moved_item(), Some(1));
+    assert!(app.sub_item_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+
+    let dir = temp_dir("parent start broken");
+    let mut app = app_with(&dir, &format!("Plan uuid:{PLAN}\nCopy uuid:{PLAN}\n"));
+    app.start_move(0);
+    assert!(app.move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pick_under_a_parent_without_a_uuid_gives_it_one_and_the_next_pick_names_the_same() {
+    let dir = temp_dir("parent pick");
+    let mut app = app_with(
+        &dir,
+        &format!("Plan\nOne uuid:{STEP}\nTwo\nKid sub:{STEP}\n"),
+    );
+
+    app.start_move(1);
+    app.pick_parent(0);
+    assert!(app.move_mode.is_none());
+    app.start_move(2);
+    app.pick_parent(0);
+
+    let items = &app.library().unwrap().items;
+    let uuid = items[0].uuid.expect("the parent has a uuid");
+    assert_eq!(items[1].sub, Some(uuid));
+    assert_eq!(items[2].sub, Some(uuid));
+    assert_eq!(items[3].sub, Some(STEP));
+    assert_eq!(
+        on_disk(&dir),
+        format!("Plan uuid:{uuid}\nOne uuid:{STEP} sub:{uuid}\nTwo sub:{uuid}\nKid sub:{STEP}\n")
+    );
+    assert!(app.file().unwrap().pending.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pick_of_the_present_parent_ends_the_mode_and_changes_nothing() {
+    let dir = temp_dir("parent present");
+    let mut app = app_with(&dir, &tree());
+
+    app.start_move(1);
+    app.pick_parent(0);
+
+    assert!(app.move_mode.is_none());
+    assert!(app.file().unwrap().pending.is_empty());
+    assert_eq!(on_disk(&dir), tree());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pick_that_cannot_be_the_parent_changes_nothing_and_leaves_the_mode_on() {
+    let dir = temp_dir("parent refused");
+    let mut app = app_with(&dir, &tree());
+    app.start_move(1);
+
+    // The item itself, an item below it, a done item and an index out of bounds.
+    for parent in [1, 2, 4, 99] {
+        app.pick_parent(parent);
+        assert_eq!(app.moved_item(), Some(1), "{parent}");
+    }
+
+    assert_eq!(on_disk(&dir), tree());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_pick_mode_ends_with_another_tab_and_with_a_reload_that_changes_or_removes_the_item() {
+    let dir = temp_dir("parent end");
+    let mut app = app_with(&dir, "Plan\nOne\n");
+
+    app.start_move(1);
+    let path = app.active.clone().unwrap();
+    app.switch(&path);
+    assert_eq!(app.moved_item(), None);
+
+    app.start_move(1);
+    rewrite(&mut app, &dir, "Plan\nOne, edited elsewhere\n");
+    assert_eq!(app.moved_item(), None);
+
+    app.start_move(1);
+    rewrite(&mut app, &dir, "Plan\n");
+    assert_eq!(app.moved_item(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_reload_that_renumbers_keeps_the_mode_and_the_next_pick_moves_the_same_item() {
+    let dir = temp_dir("parent renumber");
+    let mut app = app_with(&dir, "Plan\nOne\n");
+    app.start_move(1);
+
+    rewrite(&mut app, &dir, "First\nPlan\nOne\n");
+    assert_eq!(app.moved_item(), Some(2));
+    app.pick_parent(1);
+
+    let items = &app.library().unwrap().items;
+    let uuid = items[1].uuid.expect("the parent has a uuid");
+    assert_eq!(items[2].sub, Some(uuid));
+    assert_eq!(items[0].sub, None);
+    assert!(app.move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_collapsed_parent_is_still_collapsed_after_the_pick() {
+    let dir = temp_dir("parent collapsed");
+    let mut app = app_with(&dir, &format!("Plan uuid:{PLAN}\nKid sub:{PLAN}\nOne\n"));
+    app.toggle_collapsed(0);
+
+    app.start_move(2);
+    app.pick_parent(0);
+
+    assert!(app.file().unwrap().collapsed.contains(&PLAN));
+    assert_eq!(app.library().unwrap().items[2].sub, Some(PLAN));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_move_made_on_a_file_another_program_wrote_is_redone_on_what_it_wrote() {
+    let dir = temp_dir("parent outside");
+    let mut app = app_with(&dir, "Plan\nOne\n");
+    app.start_move(1);
+    std::fs::write(dir.join("todo.txt"), "Plan\nOne\nFrom outside\n").unwrap();
+
+    app.pick_parent(0);
+
+    assert_eq!(errors(&app), Vec::<&str>::new());
+    let lines = file_lines(&dir);
+    let uuid = app.library().unwrap().items[0].uuid.expect("a uuid");
+    assert_eq!(
+        lines,
+        [
+            format!("Plan uuid:{uuid}"),
+            format!("One sub:{uuid}"),
+            "From outside".to_owned()
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

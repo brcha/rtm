@@ -18,6 +18,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `flush` takes the write lock, then checks for outside changes, then saves, never in another order.
 - `Change::Toggle` carries the seed of the uuids its completion makes and the items it takes; a change that makes uuids is redone with the same ones, or later changes lose their items, and a completion that would take other items is dropped.
 - `Change::AddSub` and `Change::SetParent` carry the parent as it was and the uuid the parent has or receives, made when the change is created; the add row's sub-item mode finds its parent by index and equal item (`sub_item_parent`) and takes the changed parent after its own add and after a Save of it.
+- The pick mode finds its item by index and equal item (`moved_item`), and the rows that can be picked come from `TodoLibrary::possible_parents`, never from a rule of rtmapp's own; `pick_parent` checks the row again, and Escape leaves the mode only when no popup, modal, open sidebar or tab rename is using the key.
 - The item menu's Move to and Delete open the edit dialog at its question (`open_editor`, then `ask_move` or `ask_delete`) and never move or delete on their own.
 - A move takes the `sub:` off the moved item only in the copy the target gets (`Change::MoveIn`), when the change is made; `Change::MoveOut` keeps it in `original`, `edited` and `removing`, so its redo still finds the item and a failed move puts it back under its parent.
 - Rows report the item's index in the file, never its place in the filtered list.

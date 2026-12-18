@@ -36,6 +36,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         config_error: None,
         new_item: String::new(),
         sub_item_mode: None,
+        move_mode: None,
         editing: None,
         settings: None,
         archive_settings: None,
@@ -194,6 +195,19 @@ pub(super) fn harness_in(
     size: egui::Vec2,
     config: impl FnOnce(&mut AppConfig),
 ) -> Harness<'static, App> {
+    harness_stepping(dir, contents, update_url, size, 0.25, config)
+}
+
+/// `harness_in` with `step_dt` seconds between frames: two clicks a few frames apart are a
+/// double-click when it is small.
+pub(super) fn harness_stepping(
+    dir: &Path,
+    contents: &str,
+    update_url: String,
+    size: egui::Vec2,
+    step_dt: f32,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
     let file = dir.join("todo.txt");
     std::fs::write(&file, contents).unwrap();
     let mut settings = AppConfig {
@@ -207,6 +221,7 @@ pub(super) fn harness_in(
     settings.save(&config_path).unwrap();
     let mut harness = Harness::builder()
         .with_size(size)
+        .with_step_dt(step_dt)
         // The modal's fade and a focused text cursor take more frames than the default 4.
         .with_max_steps(60)
         .build_eframe(|cc| App::with_config(cc, config_path, update_url));

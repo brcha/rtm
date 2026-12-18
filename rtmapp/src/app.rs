@@ -71,6 +71,8 @@ pub struct App {
     new_item: String,
     /// The add row adds sub-items of one item (`sub_item_parent` says whether it still holds).
     sub_item_mode: Option<SubItemMode>,
+    /// The list asks for the new parent of one item (`moved_item` says whether it still holds).
+    move_mode: Option<MoveMode>,
     editing: Option<EditForm>,
     settings: Option<SettingsForm>,
     /// A file's archive settings, opened from its tab's context menu.
@@ -120,6 +122,16 @@ struct SubItemMode {
     item: TodoItem,
     /// The add row's input still has to take the focus.
     focus: bool,
+}
+
+/// The pick mode of the list: whose new parent it asks for.
+struct MoveMode {
+    /// The file the item is in.
+    path: PathBuf,
+    /// The item's index in it, as last found.
+    index: usize,
+    /// The item as it is now, to find it again when the list is renumbered.
+    item: TodoItem,
 }
 
 /// Where the exit is and when it gives up waiting; see `App::exit_step`.
@@ -278,6 +290,7 @@ impl App {
             config_error,
             new_item: String::new(),
             sub_item_mode: None,
+            move_mode: None,
             editing: None,
             settings: None,
             archive_settings: None,
@@ -1553,6 +1566,7 @@ impl App {
         }
         self.active = Some(path.to_owned());
         self.sub_item_mode = None;
+        self.move_mode = None;
         self.config.set_active(&path.to_string_lossy());
         self.save_config();
     }
@@ -2134,14 +2148,89 @@ impl App {
         self.sub_item_mode = Some(mode);
     }
 
+    /// The index of `item` in the shown file when that is `path`, loaded, and still holds the item
+    /// as it was (`find_item`), as the modes of the add row and of the list need it.
+    fn find_in_shown(&self, path: &Path, index: usize, item: &TodoItem) -> Option<usize> {
+        let file = self.file().filter(|file| file.is(path))?;
+        let library = file.library.as_ref()?;
+        find_item(&library.items, index, item)
+    }
+
+    /// Starts the pick mode on the open item at `index` of the shown, loaded file; anything else
+    /// leaves the modes as they are. The sub-item mode ends: one mode at a time.
+    fn start_move(&mut self, index: usize) {
+        let Some(file) = self.file().filter(|file| file.broken_links().is_none()) else {
+            return;
+        };
+        let item = file.library.as_ref().and_then(|l| l.items.get(index));
+        let Some(item) = item.filter(|item| !item.done) else {
+            return;
+        };
+        self.move_mode = Some(MoveMode {
+            path: file.path.clone(),
+            index,
+            item: item.clone(),
+        });
+        self.sub_item_mode = None;
+    }
+
+    /// The index of the moved item, or `None` after ending the mode when it no longer holds:
+    /// another file is shown, the file is not loaded or has broken links, or the item is not there
+    /// as it was (completed, edited, deleted or moved away). Run every frame and before every
+    /// pick.
+    fn moved_item(&mut self) -> Option<usize> {
+        let mode = self.move_mode.as_ref()?;
+        let sound = self
+            .file()
+            .is_some_and(|file| file.broken_links().is_none());
+        let found = sound
+            .then(|| self.find_in_shown(&mode.path, mode.index, &mode.item))
+            .flatten();
+        match found {
+            Some(index) => {
+                if let Some(mode) = &mut self.move_mode {
+                    mode.index = index;
+                }
+            }
+            None => self.move_mode = None,
+        }
+        found
+    }
+
+    /// Ends the pick mode and moves the moved item under the item at `parent`. A row the library
+    /// does not list as a possible parent changes nothing and leaves the mode on; the present
+    /// parent changes nothing and ends it.
+    fn pick_parent(&mut self, parent: usize) {
+        let Some(index) = self.moved_item() else {
+            return;
+        };
+        let Some(library) = self.library() else {
+            return;
+        };
+        if !library.possible_parents(index).contains(&parent) {
+            return;
+        }
+        let (item, above) = (library.items[index].clone(), library.items[parent].clone());
+        self.move_mode = None;
+        // Two missing uuids are not equal: a top-level item under a parent without one is a move.
+        if above.uuid.is_some() && item.sub == above.uuid {
+            return;
+        }
+        // Made here, so redoing the change on the file a pull brought writes the same uuid.
+        let uuid = above.uuid.unwrap_or_else(Uuid::new_v4);
+        self.apply(Change::SetParent {
+            index,
+            item,
+            parent: Some((parent, above, uuid)),
+        });
+    }
+
     /// The index of the mode's parent, or `None` after ending the mode when it no longer holds:
     /// another file is shown or the file is not loaded, or the parent is not there as it was
     /// (completed, edited, deleted or moved away). Run every frame and before every add.
     fn sub_item_parent(&mut self) -> Option<usize> {
         let mode = self.sub_item_mode.as_ref()?;
-        let library = self.file().filter(|file| file.is(&mode.path));
-        let library = library.and_then(|file| file.library.as_ref());
-        let found = library.and_then(|library| find_item(&library.items, mode.parent, &mode.item));
+        let found = self.find_in_shown(&mode.path, mode.parent, &mode.item);
         match found {
             Some(index) => {
                 if let Some(mode) = &mut self.sub_item_mode {
@@ -2158,30 +2247,46 @@ impl App {
     fn add_row(&mut self, ui: &mut Ui, p: &Palette, blocked: bool) {
         let mut submit = false;
         let loaded = self.library().is_some();
-        if let Some(mode) = &self.sub_item_mode {
+        let picking = self.move_mode.is_some();
+        // The line above the input: the mode it is in, the cross's name, and whether it is live.
+        let line = match (&self.move_mode, &self.sub_item_mode) {
+            (Some(mode), _) => Some((
+                format!("Click the new parent of {}", mode.item.description),
+                "Stop picking a parent",
+                true,
+            )),
+            (None, Some(mode)) => Some((
+                format!("Sub-item of {}", mode.item.description),
+                "Stop adding sub-items",
+                loaded && !blocked,
+            )),
+            (None, None) => None,
+        };
+        if let Some((text, name, enabled)) = line {
             let mut stop = false;
             ui.horizontal(|ui| {
-                if !loaded || blocked {
+                if !enabled {
                     ui.disable();
                 }
                 // Room for the cross after the text, which is cut to what is left.
                 let room = ui.available_width() - 16.0 - ui.spacing().item_spacing.x;
                 ui.scope(|ui| {
                     ui.set_max_width(room);
-                    let text = format!("Sub-item of {}", mode.item.description);
                     let text = RichText::new(text).size(11.9).color(p.muted);
                     ui.add(egui::Label::new(text).truncate());
                 });
-                stop = theme::close_button(ui, p, "Stop adding sub-items", true).clicked();
+                stop = theme::close_button(ui, p, name, true).clicked();
             });
             ui.add_space(6.0);
-            if stop {
+            if stop && picking {
+                self.move_mode = None;
+            } else if stop {
                 self.sub_item_mode = None;
             }
         }
         // Top-aligned: a centred cross axis would centre the row in all the space below it.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            if !loaded || blocked {
+            if !loaded || blocked || picking {
                 ui.disable();
             }
             // Lines the button up with the input.
@@ -2426,6 +2531,7 @@ impl App {
             ui.add_space(8.0);
         }
         self.sub_item_parent();
+        let moved = self.moved_item();
         self.add_row(ui, p, blocked);
         let row = Frame::new()
             .fill(p.panel)
@@ -2455,10 +2561,23 @@ impl App {
                     None
                 } else {
                     let (projects, contexts) = (&file.projects, &file.contexts);
-                    let targets = (!blocked).then(|| self.move_targets());
+                    // Asked once per frame; no row has a menu while a parent is picked.
+                    let parents = moved.map(|index| library.possible_parents(index));
+                    let pick = (moved.zip(parents.as_deref()))
+                        .map(|(moved, parents)| list::Pick { moved, parents });
+                    let targets = (!blocked && pick.is_none()).then(|| self.move_targets());
                     let targets = targets.as_deref();
-                    list::show(ui, p, &library.items, &rows, projects, contexts, targets)
-                        .map(Clicked::Row)
+                    let shown = list::show(
+                        ui,
+                        p,
+                        &library.items,
+                        &rows,
+                        projects,
+                        contexts,
+                        targets,
+                        pick.as_ref(),
+                    );
+                    shown.map(Clicked::Row)
                 }
             })
             .inner;
@@ -2936,6 +3055,19 @@ impl eframe::App for App {
         if held {
             ui.disable();
         }
+        // Escape leaves the pick mode unless it belongs to something else: the title bar's menu,
+        // the sidebar over the list and a tab's rename field read the key later in the frame
+        // without consuming it.
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escaped
+            && !held
+            && !self.modal_open()
+            && !self.sidebar_open
+            && self.renaming.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            self.move_mode = None;
+        }
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
             _ if file.checking => Some(SyncStatus::Busy("Checking…")),
@@ -3038,6 +3170,8 @@ impl eframe::App for App {
             Some(Clicked::Row(RowAction::Collapse(index))) => self.toggle_collapsed(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
             Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
+            Some(Clicked::Row(RowAction::MakeSubItem(index))) => self.start_move(index),
+            Some(Clicked::Row(RowAction::Picked(index))) => self.pick_parent(index),
             Some(Clicked::Row(RowAction::MakeTopLevel(index))) => self.make_top_level(index),
             // The dialog asks, and its own buttons delete or move.
             Some(Clicked::Row(RowAction::Delete(index))) => {

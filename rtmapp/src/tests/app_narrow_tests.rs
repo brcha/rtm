@@ -338,3 +338,28 @@ fn about_and_the_vcs_question_fit_a_narrow_window() {
     floating_inside(&harness);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_cross_of_the_pick_line_lies_inside_the_window_for_a_long_description() {
+    let dir = temp_dir("ui-narrow-pick");
+    let long = "Write a very long description that does not fit on a line of a window 360 px wide";
+    let mut harness = harness_in(
+        &dir,
+        &format!("{long}\nOther\n"),
+        closed_url(),
+        NARROW,
+        |_| {},
+    );
+
+    harness
+        .get_by_role_and_label(Role::Label, long)
+        .click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Make sub-item of…")
+        .click();
+    harness.run();
+
+    assert!(inside(&harness, "Stop picking a parent"));
+    let _ = std::fs::remove_dir_all(dir);
+}
