@@ -203,6 +203,34 @@ pub fn menu_button(ui: &mut Ui) -> egui::Response {
     response
 }
 
+/// The header's sidebar button: a painted window with its left part marked, filled while the
+/// sidebar is `shown`. Named by its action, "Hide sidebar" or "Show sidebar".
+pub fn sidebar_button(ui: &mut Ui, shown: bool) -> egui::Response {
+    let name = if shown {
+        "Hide sidebar"
+    } else {
+        "Show sidebar"
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(name);
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 4.0, Color32::from_white_alpha(38));
+    }
+    let stroke = Stroke::new(1.5, Color32::WHITE);
+    let window = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 12.0));
+    let side = egui::Rect::from_min_size(window.min, egui::vec2(5.0, window.height()));
+    if shown {
+        painter.rect_filled(side, 2.0, Color32::WHITE);
+    }
+    painter.rect_stroke(window, 2.0, stroke, egui::StrokeKind::Inside);
+    painter.vline(side.right(), window.y_range(), stroke);
+    response
+}
+
 /// A tab's close button: a painted cross, named `name`, drawn only while `shown` (the pointer
 /// is over its tab) or while it is focused, so it stays out of the way; red under the pointer.
 pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::Response {
@@ -273,6 +301,11 @@ pub fn add_button(ui: &mut Ui, p: &Palette) -> egui::Response {
     response
 }
 
+/// `width`, or what the window leaves for it if that is less, with 8 px kept free on each side.
+pub fn fit_width(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 16.0).max(0.0)
+}
+
 /// The frame of the app's dialogs; the dark theme adds a border.
 pub fn dialog_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
@@ -288,6 +321,55 @@ pub fn dialog_frame(p: &Palette) -> egui::Frame {
         })
 }
 
+/// A dialog in the dialog frame: `width` wide, or as wide as the window leaves room for, and as
+/// tall as its contents, or as the window leaves room for, where it scrolls. The one place that
+/// builds a dialog; `id` names it. Returns what `Modal::show` does: its inner value is the
+/// contents', and `should_close` tells that Escape or a click on the backdrop asked to close it.
+pub fn dialog<R>(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &'static str,
+    width: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::ModalResponse<R> {
+    let frame = dialog_frame(p);
+    let margins = frame.total_margin().sum();
+    let width = fit_width(ctx, width + margins.x) - margins.x;
+    // 8 px stay free above and below. A scroll area in a modal takes its height from the modal's
+    // previous size, so the limit is set on the ui it stands in.
+    let height = (ctx.content_rect().height() - margins.y - 16.0).max(0.0);
+    egui::Modal::new(egui::Id::unique(id))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(128))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    scroll_to_focus(ui);
+                    contents(ui)
+                })
+                .inner
+        })
+}
+
+/// Scrolls the dialog to the widget that has just got the keyboard focus, so Tab never leaves it
+/// out of sight; egui does not. Only widgets of the dialog's own layer count: the entries of a
+/// popup stand in the popup's.
+fn scroll_to_focus(ui: &Ui) {
+    let key = ui.layer_id().id.with("focused");
+    let focused = ui.memory(|m| m.focused());
+    if focused == ui.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten() {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(key, focused));
+    let widget = focused.and_then(|id| ui.ctx().read_response(id));
+    if let Some(widget) = widget.filter(|w| w.layer_id == ui.layer_id()) {
+        ui.scroll_to_rect(widget.rect, None);
+    }
+}
+
 /// A question in the dialog frame: `title` in bold, `text` below it, then the buttons `buttons`
 /// adds, laid out from the right, so the main answer goes first. Returns whether Escape or a click
 /// on the backdrop asked to close it.
@@ -299,21 +381,17 @@ pub fn question(
     text: &str,
     buttons: impl FnOnce(&mut Ui),
 ) -> bool {
-    egui::Modal::new(egui::Id::unique(id))
-        .frame(dialog_frame(p))
-        .backdrop_color(Color32::from_black_alpha(128))
-        .show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(egui::RichText::new(title).font(bold(17.5)).color(p.text));
-            ui.label(egui::RichText::new(text).size(13.3).color(p.muted));
-            ui.add_space(16.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                buttons(ui);
-            });
-        })
-        .should_close()
+    dialog(ctx, p, id, 360.0, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.label(egui::RichText::new(title).font(bold(17.5)).color(p.text));
+        ui.label(egui::RichText::new(text).size(13.3).color(p.muted));
+        ui.add_space(16.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            buttons(ui);
+        });
+    })
+    .should_close()
 }
 
 /// A single-line input with `pad_y` above and below the text, and a `focus` border with a soft

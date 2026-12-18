@@ -12,13 +12,17 @@ the system's theme: winit reports it on Windows and macOS. On Linux, where winit
 rtmapp reads `org.freedesktop.appearance` `color-scheme` from the XDG Settings portal and follows
 its changes: dark when it is 1, light otherwise and when no portal answers.
 
-- **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide.
-  The sidebar and dialog widths are set directly; the others follow from the paddings and font
-  sizes.
+- **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide at
+  most. The sidebar and dialog widths are set directly; the others follow from the paddings and
+  font sizes.
 - **Focus ring:** a 3 px translucent stroke painted outside the input's border.
-- **Dialogs** share `theme::dialog_frame` (the edit dialog's frame). The questions (Git or
-  Pijul, outside changes, untracked, closing a tab) go through `theme::question`: a bold title, a
-  muted explanation, and the buttons on the right with the main answer rightmost.
+- **Dialogs** are built by `theme::dialog` in `theme::dialog_frame` (the edit dialog's frame): as
+  wide as they are said to be, or as the window leaves room for (8 px free on each side), and as
+  tall as their contents, or as the window leaves room for (8 px free above and below), where
+  they scroll; Tab scrolls to the field it reaches. The questions (Git or Pijul, outside changes,
+  untracked, closing a tab) go through `theme::question`: a bold title, a muted explanation, and
+  the buttons on the right with the main answer rightmost. Where the edit dialog is narrower than
+  452 px, its trash button and Move to stand in a row above Save and Cancel.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
@@ -27,6 +31,16 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   sync) is held back, and the window is shaded (black at 50 % opacity) with a 48 px spinner named
   "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
   window again exits without waiting for the sync. A file without a repository closes at once.
+- **Narrow window:** below a width of 600 px (egui points, so the interface zoom counts) the sidebar
+  starts hidden and opens over the list, from the title bar's button: a 220 px panel at the left,
+  below the title bar and the update notice, with the rest of the window shaded. Choosing a view
+  setting, a tag or Clear filter closes it, and so do Escape and a click outside it, the shaded
+  button included; opening a dialog closes it too. The width alone decides, never the platform, and
+  a narrow window never changes the saved `sidebar_hidden`. 360 px is the narrowest width the
+  window supports. The title bar's menu, sidebar and Sync now buttons are never left out: the
+  title "Rusty Todo.txt Manager" contracts to "RTM" when it does not fit beside them and the sync
+  status, which is cut to the room that is left (its full text on hover), and the update notice's
+  text wraps.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
   without connector lines, up to half the row's width. Every row leaves a 24 px column before its
   checkbox, also in a file without sub-items, so the list starts further right than in 0.1.x. The

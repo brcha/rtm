@@ -27,6 +27,7 @@ fn round_trip() {
         update_channel: "beta".into(),
         projects_collapsed: true,
         contexts_collapsed: true,
+        sidebar_hidden: true,
         auto_archive: true,
         archive_older_than_days: 7,
         theme: "light".into(),
@@ -80,6 +81,12 @@ fn sidebar_sections_are_open_without_their_keys() {
     let config: AppConfig = toml::from_str("reverse_sort = true").unwrap();
     assert!(!config.projects_collapsed);
     assert!(!config.contexts_collapsed);
+}
+
+#[test]
+fn the_sidebar_is_shown_without_its_key() {
+    let config: AppConfig = toml::from_str("reverse_sort = true").unwrap();
+    assert!(!config.sidebar_hidden);
 }
 
 #[test]

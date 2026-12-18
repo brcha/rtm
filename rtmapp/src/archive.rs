@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align, Color32, Layout, Modal, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use crate::config::AppConfig;
 use crate::settings::{self, Outcome};
@@ -55,13 +55,9 @@ pub fn show(
     ignored_by: Option<&str>,
 ) -> Option<Outcome> {
     let mut outcome = None;
-    let modal = Modal::new(egui::Id::unique("archive-dialog"))
-        .frame(theme::dialog_frame(p))
-        .backdrop_color(Color32::from_black_alpha(128))
-        .show(ctx, |ui| {
-            ui.set_width(452.0);
-            outcome = form_ui(ui, p, form, ignored_by);
-        });
+    let modal = theme::dialog(ctx, p, "archive-dialog", 452.0, |ui| {
+        outcome = form_ui(ui, p, form, ignored_by);
+    });
     if modal.should_close() {
         outcome = Some(Outcome::Cancel);
     }

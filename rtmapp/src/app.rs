@@ -47,6 +47,8 @@ const NEW_FILE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
 const LOAD_FILE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+/// Below this window width the sidebar opens over the list instead of beside it.
+const NARROW_WIDTH: f32 = 600.0;
 const SETTINGS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 const QUIT: egui::KeyboardShortcut =
@@ -103,6 +105,8 @@ pub struct App {
     write_unlocked: bool,
     /// The exit sequence, from the moment the app starts to leave (`exit_step`).
     exit: Option<Exit>,
+    /// In a narrow window: the sidebar is open over the list. Never saved.
+    sidebar_open: bool,
     ctx: egui::Context,
 }
 
@@ -291,6 +295,7 @@ impl App {
             focused: false,
             write_unlocked: false,
             exit: None,
+            sidebar_open: false,
             ctx: cc.egui_ctx.clone(),
         };
         app.connect_all();
@@ -1760,8 +1765,8 @@ impl App {
         })
     }
 
-    /// The four view settings, saved as soon as one changes.
-    fn filters(&mut self, ui: &mut Ui, p: &Palette) {
+    /// The four view settings, saved as soon as one changes. Returns whether one did.
+    fn filters(&mut self, ui: &mut Ui, p: &Palette) -> bool {
         let mut changed = false;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1789,9 +1794,11 @@ impl App {
         if changed {
             self.save_config();
         }
+        changed
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, p: &Palette) {
+    /// Returns whether a view setting or a tag was chosen, or the filter cleared.
+    fn sidebar(&mut self, ui: &mut Ui, p: &Palette) -> bool {
         ui.spacing_mut().item_spacing.y = 16.0;
         Frame::new()
             .fill(p.info_bg)
@@ -1810,7 +1817,7 @@ impl App {
                 job.wrap.break_anywhere = true;
                 ui.add(egui::Label::new(job));
             });
-        self.filters(ui, p);
+        let mut chosen = self.filters(ui, p);
         let count = self.library().map_or(0, TodoLibrary::item_count);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
@@ -1820,31 +1827,79 @@ impl App {
             );
             // Above the footer, which is laid out first, so a long list scrolls instead of
             // pushing it off the panel.
-            ui.with_layout(Layout::top_down(Align::Min), |ui| self.tags(ui, p));
+            chosen |= ui
+                .with_layout(Layout::top_down(Align::Min), |ui| self.tags(ui, p))
+                .inner;
         });
+        chosen
     }
 
-    /// The shown file's projects and contexts that have open items (all of them while done items
-    /// are shown, and the selected ones) with their open-item counts, in sections
-    /// whose collapsed state is saved like the view settings. A click on a tag toggles it in the
-    /// shown file's selection, which filters the list; Clear filter empties it.
-    fn tags(&mut self, ui: &mut Ui, p: &Palette) {
-        // The file, not `file_mut`, so the config stays borrowable beside it.
+    /// The sidebar in a narrow window: the panel's look in a modal at the left edge of `below`,
+    /// the area the top panels leave, over the list. A choice, Escape and a click outside close it.
+    fn sidebar_over_list(&mut self, ctx: &egui::Context, p: &Palette, below: egui::Rect) {
+        let id = egui::Id::unique("sidebar-over-list");
+        let area = egui::Modal::default_area(id)
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(0.0, below.top()));
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(Frame::new().fill(p.panel).inner_margin(16.0))
+            .backdrop_color(Color32::from_black_alpha(128))
+            .show(ctx, |ui| {
+                // The panel's 220 px less its margins. The height is set, since the footer is laid
+                // out from the bottom and an area that sizes itself has none.
+                ui.set_width(188.0);
+                ui.set_height((below.height() - 32.0).max(0.0));
+                let chosen = self.sidebar(ui, p);
+                let edge = ui.max_rect().expand(16.0);
+                ui.painter().vline(
+                    edge.right() - 0.5,
+                    edge.y_range(),
+                    Stroke::new(1.0, p.border),
+                );
+                chosen
+            });
+        if modal.inner || modal.should_close() {
+            self.sidebar_open = false;
+        }
+    }
+
+    /// A tag gone from the shown file (deleted, or removed by a pull) leaves its selection, so
+    /// the list is never filtered by a tag the sidebar does not show. Runs every frame, as the
+    /// sidebar may be hidden.
+    fn prune_selection(&mut self) {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
+        if file.projects.is_empty() && file.contexts.is_empty() {
+            return;
+        }
         let Some(library) = &file.library else {
             return;
         };
         let projects = library.projects();
         let contexts = library.contexts();
-        // A tag gone from the file (deleted, or removed by a pull) leaves the selection, so the
-        // list is never filtered by a tag the sidebar does not show.
         let listed = |names: &[&str], name: &str| names.iter().any(|n| same_tag(n, name));
         let project_names: Vec<&str> = projects.iter().map(|(t, _)| t.name.as_str()).collect();
         let context_names: Vec<&str> = contexts.iter().map(|(t, _)| t.name.as_str()).collect();
         file.projects.retain(|t| listed(&project_names, &t.name));
         file.contexts.retain(|t| listed(&context_names, &t.name));
+    }
+
+    /// The shown file's projects and contexts that have open items (all of them while done items
+    /// are shown, and the selected ones) with their open-item counts, in sections
+    /// whose collapsed state is saved like the view settings. A click on a tag toggles it in the
+    /// shown file's selection, which filters the list; Clear filter empties it. Returns whether
+    /// one of those happened; a click on a section header is not a choice.
+    fn tags(&mut self, ui: &mut Ui, p: &Palette) -> bool {
+        // The file, not `file_mut`, so the config stays borrowable beside it.
+        let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
+            return false;
+        };
+        let Some(library) = &file.library else {
+            return false;
+        };
+        let projects = library.projects();
+        let contexts = library.contexts();
         // Tags without an open item are left out, unless done items are shown or the tag is
         // selected, so completing an item never changes the filter under the user.
         let all = self.config.show_completed_items;
@@ -1920,6 +1975,7 @@ impl App {
         if collapsed {
             self.save_config();
         }
+        clear || project.is_some() || context.is_some()
     }
 
     /// Completes or reopens the item at `index`. A completion that takes sub-items too is kept
@@ -2846,6 +2902,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = theme::palette(ui);
+        // Compared in every frame: a window is often resized right after it opens.
+        let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
         // While the exit waits, nothing under the overlay takes input.
         let held = self.exit_held();
         if held {
@@ -2872,16 +2930,28 @@ impl eframe::App for App {
         let archive_enabled = self
             .file()
             .is_some_and(|file| file.library.is_some() && file.broken_links().is_none());
+        self.prune_selection();
         let clicked = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
-                header(ui, p, status.as_ref(), sync_button, enabled)
+                let sidebar = if narrow {
+                    self.sidebar_open
+                } else {
+                    !self.config.sidebar_hidden
+                };
+                header(ui, p, status.as_ref(), sync_button, enabled, sidebar)
             })
             .inner;
         let ctx = ui.ctx().clone();
         match clicked.or_else(|| self.shortcut(&ctx).map(HeaderAction::Menu)) {
             Some(HeaderAction::Sync) => self.sync_now(Instant::now()),
+            // A narrow window never touches the saved state.
+            Some(HeaderAction::Sidebar) if narrow => self.sidebar_open = !self.sidebar_open,
+            Some(HeaderAction::Sidebar) => {
+                self.config.sidebar_hidden = !self.config.sidebar_hidden;
+                self.save_config();
+            }
             Some(HeaderAction::Menu(action)) => self.menu_action(action, &ctx, frame),
             None => {}
         }
@@ -2896,12 +2966,21 @@ impl eframe::App for App {
                 None => {}
             }
         }
+        // Never stacked with a dialog or the exit overlay. Not part of `modal_open`: a question
+        // that is waiting must not wait for the sidebar.
+        if !narrow || held || self.modal_open() {
+            self.sidebar_open = false;
+        }
+        // Hidden, not left out, in a narrow window, so the ids of the widgets after it stay.
+        let mut sidebar_shown = !narrow && !self.config.sidebar_hidden;
+        // What the top panels leave, for the sidebar that opens over the list.
+        let below = ui.available_rect_before_wrap();
         egui::Panel::left("sidebar")
             .exact_size(220.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.panel).inner_margin(16.0))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut sidebar_shown, |ui| {
                 self.sidebar(ui, p);
                 // Right border, drawn on the outer edge of the panel's margin.
                 let edge = ui.max_rect().expand(16.0);
@@ -2911,6 +2990,9 @@ impl eframe::App for App {
                     Stroke::new(1.0, p.border),
                 );
             });
+        if self.sidebar_open {
+            self.sidebar_over_list(ui.ctx(), p, below);
+        }
         let clicked = egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(16.0))
             .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled))
@@ -3367,14 +3449,26 @@ fn update_notice(ui: &mut Ui, p: &Palette, notice: &Notice) -> Option<NoticeActi
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Rusty Todo.txt Manager {} is available",
-                        notice.version
-                    ))
-                    .size(12.6)
-                    .color(p.text),
-                );
+                // The text wraps in what Download and the close button leave; the button is
+                // measured with room to spare.
+                let spacing = ui.spacing().item_spacing.x;
+                let download = ui
+                    .painter()
+                    .layout_no_wrap("Download".to_owned(), theme::bold(12.6), p.text)
+                    .size()
+                    .x;
+                let room = ui.available_width() - download - 32.0 - 16.0 - 3.0 * spacing;
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{TITLE} {} is available", notice.version))
+                                .size(12.6)
+                                .color(p.text),
+                        )
+                        .wrap(),
+                    );
+                });
                 if theme::primary_button(ui, "Download").clicked() {
                     clicked = Some(NoticeAction::Download);
                 }
@@ -3447,6 +3541,7 @@ fn toggle_tag<T: Clone>(selection: &mut Vec<T>, tag: &T, name: fn(&T) -> &str) {
 
 enum HeaderAction {
     Sync,
+    Sidebar,
     Menu(MenuAction),
 }
 
@@ -3461,6 +3556,8 @@ enum MenuAction {
     Quit,
 }
 
+const TITLE: &str = "Rusty Todo.txt Manager";
+
 /// What the title bar shows of the sync.
 enum SyncStatus {
     /// A check or a sync is running: a spinner, named by the text.
@@ -3471,13 +3568,14 @@ enum SyncStatus {
 
 /// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
 /// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
-/// Done Items.
+/// Done Items. `sidebar` is whether the sidebar is shown, which names its button.
 fn header(
     ui: &mut Ui,
     p: &Palette,
     status: Option<&SyncStatus>,
     sync_button: Option<bool>,
     enabled: (bool, bool),
+    sidebar: bool,
 ) -> Option<HeaderAction> {
     let mut clicked = None;
     Frame::new()
@@ -3490,8 +3588,38 @@ fn header(
                 if let Some(action) = menu(ui, enabled) {
                     clicked = Some(HeaderAction::Menu(action));
                 }
+                if theme::sidebar_button(ui, sidebar).clicked() {
+                    clicked = Some(HeaderAction::Sidebar);
+                }
+                // The title gives way to the buttons and the status, which counts with at most
+                // 120 px here, so that a long error does not shorten the title in a wide window.
+                let spacing = ui.spacing().item_spacing.x;
+                let width = |ui: &Ui, text: &str, font: egui::FontId| {
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                        .size()
+                        .x
+                };
+                let small = egui::FontId::proportional(12.6);
+                let sync_width = sync_button.map_or(0.0, |_| {
+                    spacing + 8.0 + width(ui, "Sync now", small.clone())
+                });
+                let status_width = match status {
+                    None => 0.0,
+                    Some(SyncStatus::Busy(_)) => spacing + 16.0,
+                    Some(SyncStatus::Text(text)) => {
+                        let first = text.lines().next().unwrap_or_default();
+                        spacing + width(ui, first, small.clone()).min(120.0)
+                    }
+                };
+                let full = width(ui, TITLE, theme::bold(17.5));
+                let title = if full + sync_width + status_width <= ui.available_width() {
+                    TITLE
+                } else {
+                    "RTM"
+                };
                 ui.label(
-                    RichText::new("Rusty Todo.txt Manager")
+                    RichText::new(title)
                         .font(theme::bold(17.5))
                         .color(Color32::WHITE),
                 );
@@ -3510,11 +3638,17 @@ fn header(
                             theme::spinner(ui, 16.0, name).on_hover_text(*name);
                         }
                         Some(SyncStatus::Text(status)) => {
-                            // git's errors run to several lines; the first fits, the rest on
-                            // hover.
+                            // git's errors run to several lines; the first, cut to the room that
+                            // is left, shows, the rest on hover.
                             let first = status.lines().next().unwrap_or_default();
-                            ui.label(RichText::new(first).size(12.6).color(Color32::WHITE))
-                                .on_hover_text(status);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(first).size(12.6).color(Color32::WHITE),
+                                )
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(status);
                         }
                         None => {}
                     }
@@ -3531,7 +3665,7 @@ fn exit_overlay(ctx: &egui::Context) {
         .frame(Frame::NONE)
         .backdrop_color(Color32::from_black_alpha(128))
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(theme::fit_width(ctx, 420.0));
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.vertical_centered(|ui| {
                 theme::spinner(ui, 48.0, "Exiting");
@@ -3894,3 +4028,11 @@ mod sub_items_tests;
 #[cfg(test)]
 #[path = "tests/app_collapse_tests.rs"]
 mod collapse_tests;
+
+#[cfg(test)]
+#[path = "tests/app_sidebar_tests.rs"]
+mod sidebar_tests;
+
+#[cfg(test)]
+#[path = "tests/app_narrow_tests.rs"]
+mod narrow_tests;

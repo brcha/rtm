@@ -1,3 +1,7 @@
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
 use super::*;
 
 /// A fresh directory whose name contains spaces, under the system temp dir.
@@ -49,6 +53,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         focused: false,
         write_unlocked: false,
         exit: None,
+        sidebar_open: false,
         ctx: egui::Context::default(),
     }
 }
@@ -148,4 +153,247 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     }
     git(&dir.join("b"), &["pull", "--quiet"]);
     dir
+}
+
+/// `main`'s window size, 900 x 650.
+pub(super) const WIDE: egui::Vec2 = egui::vec2(900.0, 650.0);
+
+pub(super) const FILTERS: [&str; 4] = [
+    "Show completed items",
+    "Show future items",
+    "Hide items without due date",
+    "Reverse sort order",
+];
+
+/// The app as `main` starts it, on a temp config naming a temp todo.txt with `contents`. `config`
+/// adjusts the config first; sync and the update check are off, and the release list is on a
+/// closed port. The window has `main`'s size, so the edit dialog fits.
+pub(super) fn harness(
+    dir: &Path,
+    contents: &str,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
+    harness_at(dir, contents, closed_url(), config)
+}
+
+/// `harness` with the release list at `update_url`.
+pub(super) fn harness_at(
+    dir: &Path,
+    contents: &str,
+    update_url: String,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
+    harness_in(dir, contents, update_url, WIDE, config)
+}
+
+/// `harness_at` in a window of `size`.
+pub(super) fn harness_in(
+    dir: &Path,
+    contents: &str,
+    update_url: String,
+    size: egui::Vec2,
+    config: impl FnOnce(&mut AppConfig),
+) -> Harness<'static, App> {
+    let file = dir.join("todo.txt");
+    std::fs::write(&file, contents).unwrap();
+    let mut settings = AppConfig {
+        file_name: Some(file.to_string_lossy().into_owned()),
+        sync: false,
+        check_for_updates: false,
+        ..AppConfig::default()
+    };
+    config(&mut settings);
+    let config_path = dir.join("config.toml");
+    settings.save(&config_path).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(size)
+        // The modal's fade and a focused text cursor take more frames than the default 4.
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, update_url));
+    harness.run();
+    harness
+}
+
+/// A release-list URL nothing listens on, so a check through it fails.
+pub(super) fn closed_url() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    format!("http://127.0.0.1:{port}/releases.json")
+}
+
+/// The items shown, in list order: the names of the row checkboxes.
+pub(super) fn rows(harness: &Harness<'_, App>) -> Vec<String> {
+    harness
+        .get_all_by_role(Role::CheckBox)
+        .filter_map(|node| node.accesskit_node().label())
+        .filter(|label| !FILTERS.contains(&label.as_str()))
+        .collect()
+}
+
+// Sync activity: scratch git remotes and clones on local paths, no network. A spinner repaints
+// every frame, so these tests step instead of `run`, which waits for a frame without a repaint.
+
+/// The app on `a/todo.txt` of `remote_and_clones` with sync on, not yet stepped.
+pub(super) fn synced_harness(dir: &Path) -> Harness<'static, App> {
+    synced_harness_in(dir, WIDE)
+}
+
+/// `synced_harness` in a window of `size`.
+pub(super) fn synced_harness_in(dir: &Path, size: egui::Vec2) -> Harness<'static, App> {
+    let config_path = dir.join("config.toml");
+    AppConfig {
+        file_name: Some(dir.join("a/todo.txt").to_string_lossy().into_owned()),
+        sync: true,
+        check_for_updates: false,
+        ..AppConfig::default()
+    }
+    .save(&config_path)
+    .unwrap();
+    Harness::builder()
+        .with_size(size)
+        .with_max_steps(60)
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
+}
+
+/// Steps until no worker is busy, no file is being checked or waits for the write lock and no
+/// closed repository is left.
+pub(super) fn wait_idle(harness: &mut Harness<'_, App>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        harness.step();
+        let app = harness.state();
+        if !app.busy()
+            && app.closing.is_empty()
+            && !app
+                .files
+                .iter()
+                .any(|file| file.checking || file.locked_out.is_some())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `wait_idle`, then runs until the frames are quiet.
+pub(super) fn settle(harness: &mut Harness<'_, App>) {
+    wait_idle(harness);
+    harness.run();
+}
+
+// The update notice and its settings.
+
+/// Answers one request with a release list holding the stable release `version`.
+#[cfg(feature = "update-check")]
+pub(super) fn serve_release(version: &str) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/releases.json", listener.local_addr().unwrap());
+    let body = format!(
+        r#"{{"schema": 1, "releases": [{{"version": "{version}", "channel": "stable", "date": "2026-11-06", "url": "https://rtm.example/news/{version}/"}}]}}"#
+    );
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    (url, server)
+}
+
+#[cfg(feature = "update-check")]
+pub(super) const NOTICE: &str = "Rusty Todo.txt Manager 999.0.0 is available";
+
+/// Steps frames until the notice shows, for 5 s at most: the check runs on its own thread.
+#[cfg(feature = "update-check")]
+pub(super) fn wait_for_notice(harness: &mut Harness<'_, App>) {
+    let start = Instant::now();
+    while harness.query_by_label(NOTICE).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no notice");
+        std::thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+}
+
+// The menu, the tabs and the dialogs.
+
+pub(super) fn open_menu(harness: &mut Harness<'_, App>) {
+    harness.get_by_label("Menu").click();
+    harness.run();
+}
+
+/// The menu entry named `name`. Its accessible name ends in the shortcut, which differs between
+/// macOS and the others, so only the start is matched.
+pub(super) fn entry<'h>(
+    harness: &'h Harness<'_, App>,
+    name: &'static str,
+) -> egui_kittest::Node<'h> {
+    harness.get_by(move |node| {
+        node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(name))
+    })
+}
+
+/// Opens the Settings dialog from the menu.
+pub(super) fn open_settings(harness: &mut Harness<'_, App>) {
+    open_menu(harness);
+    entry(harness, "Settings…").click();
+    harness.run();
+}
+
+pub(super) fn tab<'h>(harness: &'h Harness<'_, App>, name: &'h str) -> egui_kittest::Node<'h> {
+    harness.get_by_role_and_label(Role::Tab, name)
+}
+
+/// Right-clicks the tab `name` and picks Archive Settings… from its context menu.
+pub(super) fn open_archive_settings(harness: &mut Harness<'_, App>, name: &str) {
+    tab(harness, name).click_secondary();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Archive Settings…")
+        .click();
+    harness.run();
+}
+
+pub(super) fn edit_row(harness: &mut Harness<'_, App>, item: &str) {
+    harness.get_by_role_and_label(Role::Label, item).click();
+    harness.run();
+}
+
+/// The harness on `todo.txt` and `work.txt` ("Report"), both in the session, `work.txt` shown
+/// when `work_active`, labelled "Work".
+pub(super) fn two_tabs(dir: &Path, work_active: bool) -> Harness<'static, App> {
+    two_tabs_in(dir, WIDE, work_active)
+}
+
+/// `two_tabs` in a window of `size`.
+pub(super) fn two_tabs_in(
+    dir: &Path,
+    size: egui::Vec2,
+    work_active: bool,
+) -> Harness<'static, App> {
+    let work = dir.join("work.txt");
+    std::fs::write(&work, "Report\n").unwrap();
+    harness_in(dir, "Alpha\n", closed_url(), size, |config| {
+        let todo = config.file_name.clone().unwrap();
+        let work = work.to_string_lossy().into_owned();
+        config.add_file(&todo);
+        config.add_file(&work);
+        config.files.last_mut().unwrap().name = Some("Work".into());
+        if work_active {
+            config.set_active(&work);
+        }
+    })
 }

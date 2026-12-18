@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use chrono::NaiveDate;
-use eframe::egui::{self, Align, Color32, Key, Layout, Modal, RichText, Stroke, Ui};
+use eframe::egui::{self, Align, Key, Layout, RichText, Stroke, Ui};
 use todotxt::todo_recurrence::TodoRecurrence;
 use todotxt::{TodoContext, TodoItem, TodoPriority, TodoProject};
 
@@ -341,24 +341,19 @@ fn delete_question(sub_items: usize) -> String {
     }
 }
 
+/// The dialog's width; a narrower window narrows it.
+const WIDTH: f32 = 452.0;
+
 /// The modal. Returns `Save` on the Save button or Enter in a field, `Cancel` on the Cancel
 /// button, Escape or a click outside the dialog,
 /// `AskDelete` on the trash button and `Delete` once the deletion is confirmed, `AskMove` on a file
 /// picked under Move to and `Move` once the move is confirmed.
 pub fn show(ctx: &egui::Context, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
-    let frame = theme::dialog_frame(p);
     let mut outcome = None;
-    let modal = Modal::new(egui::Id::unique("edit-dialog"))
-        .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(128))
-        .show(ctx, |ui| {
-            ui.set_width(452.0);
-            // shortcut: no CSS max-height: 90vh scrolling. A ScrollArea inside the modal sizes itself
-            // from the modal's previous size and stays too short; the dialog is about 560 px tall and
-            // the window opens at 650 px. Revisit if the form grows or small windows matter.
-            outcome = form_ui(ui, p, form);
-            form.sync();
-        });
+    let modal = theme::dialog(ctx, p, "edit-dialog", WIDTH, |ui| {
+        outcome = form_ui(ui, p, form);
+        form.sync();
+    });
     // Escape or a click on the backdrop.
     if modal.should_close() {
         outcome = Some(Outcome::Cancel);
@@ -432,50 +427,73 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
     ui.add_space(4.0);
     let mut outcome = None;
     // Top-aligned: a centred cross axis would stretch the row over all the height below it.
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if editable && theme::success_button(ui, "Save").clicked() {
-            outcome = Some(Outcome::Save);
-        }
-        if theme::secondary_button(ui, "Cancel").clicked() {
-            outcome = Some(Outcome::Cancel);
-        }
-        // The rest of the row, from the far left: the trash button and Move to, or the answers to
-        // their questions.
+    // The trash button and Move to (or the answers to their questions) stand at the far left. In
+    // a dialog narrower than its normal width they stand in a row above Save and Cancel, which
+    // would otherwise take nearly all of it.
+    if ui.available_width() < WIDTH {
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-            if form.confirm_move.is_some() {
-                // As for Delete: the second click of a double-click must not confirm.
-                let confirm = theme::primary_button(ui, "Move");
-                if confirm.clicked() && !confirm.double_clicked() {
-                    outcome = Some(Outcome::Move);
-                }
-                if theme::secondary_button(ui, "Keep").clicked() {
-                    form.confirm_move = None;
-                }
-            } else if form.confirm_delete.is_some() {
-                // The question line shifts Delete under where the trash button was, so the second
-                // click of a double-click on the trash button must not confirm.
-                let delete = theme::danger_button(ui, "Delete");
-                if delete.clicked() && !delete.double_clicked() {
-                    outcome = Some(Outcome::Delete);
-                }
-                if theme::secondary_button(ui, "Keep").clicked() {
-                    form.confirm_delete = None;
-                }
-            } else {
-                if theme::trash_button(ui, p).clicked() {
-                    outcome = Some(Outcome::AskDelete);
-                }
-                if let Some(target) = move_to(ui, &form.targets) {
-                    outcome = Some(Outcome::AskMove(target));
-                }
-            }
+            ui.spacing_mut().item_spacing.x = 8.0;
+            left_buttons(ui, p, form, &mut outcome);
         });
-    });
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            right_buttons(ui, editable, &mut outcome);
+        });
+    } else {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            right_buttons(ui, editable, &mut outcome);
+            // The rest of the row, from the far left.
+            ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                left_buttons(ui, p, form, &mut outcome);
+            });
+        });
+    }
     if submit {
         outcome = Some(Outcome::Save);
     }
     outcome
+}
+
+/// Save, when the item can be edited, and Cancel, laid out from the right.
+fn right_buttons(ui: &mut Ui, editable: bool, outcome: &mut Option<Outcome>) {
+    if editable && theme::success_button(ui, "Save").clicked() {
+        *outcome = Some(Outcome::Save);
+    }
+    if theme::secondary_button(ui, "Cancel").clicked() {
+        *outcome = Some(Outcome::Cancel);
+    }
+}
+
+/// The trash button and Move to, or the answers to their questions.
+fn left_buttons(ui: &mut Ui, p: &Palette, form: &mut EditForm, outcome: &mut Option<Outcome>) {
+    if form.confirm_move.is_some() {
+        // As for Delete: the second click of a double-click must not confirm.
+        let confirm = theme::primary_button(ui, "Move");
+        if confirm.clicked() && !confirm.double_clicked() {
+            *outcome = Some(Outcome::Move);
+        }
+        if theme::secondary_button(ui, "Keep").clicked() {
+            form.confirm_move = None;
+        }
+    } else if form.confirm_delete.is_some() {
+        // The question line shifts Delete under where the trash button was, so the second
+        // click of a double-click on the trash button must not confirm.
+        let delete = theme::danger_button(ui, "Delete");
+        if delete.clicked() && !delete.double_clicked() {
+            *outcome = Some(Outcome::Delete);
+        }
+        if theme::secondary_button(ui, "Keep").clicked() {
+            form.confirm_delete = None;
+        }
+    } else {
+        if theme::trash_button(ui, p).clicked() {
+            *outcome = Some(Outcome::AskDelete);
+        }
+        if let Some(target) = move_to(ui, &form.targets) {
+            *outcome = Some(Outcome::AskMove(target));
+        }
+    }
 }
 
 /// The Move to button and its list of the other open files; nothing without any. Returns the file
