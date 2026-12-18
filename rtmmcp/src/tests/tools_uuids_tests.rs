@@ -30,6 +30,7 @@ fn test_every_change_is_refused_for_a_repeated_uuid() {
     assert_eq!(uncomplete_item(&source, 3, DUST), refusal);
     assert_eq!(edit_item(&source, 2, VACUUM, "Vacuum the car"), refusal);
     assert_eq!(delete_item(&source, 2, VACUUM), refusal);
+    assert_eq!(move_item(&source, 2, VACUUM, Some((1, CLEAN))), refusal);
     assert_eq!(archive_items(&source, None), refusal);
     assert_eq!(lines(&source), [CLEAN, VACUUM, DUST, COPIED]);
     assert!(!source.path.with_file_name("done.txt").exists());

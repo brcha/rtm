@@ -467,11 +467,6 @@ fn test_commit_subjects_leave_link_tags_out() {
 
 const FLAT: &str = "2026-11-03 Clean the flat";
 
-/// The `uuid:` word of `line`.
-fn uuid_of(line: &str) -> String {
-    line.parse::<TodoItem>().unwrap().uuid.unwrap().to_string()
-}
-
 #[test]
 fn test_a_sub_item_gives_its_parent_a_uuid_and_shows_both_lines() {
     let source = source_with(&format!("{FLAT}\nBuy milk\n"));

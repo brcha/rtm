@@ -29,6 +29,7 @@ fn test_every_change_is_refused_for_a_link_cycle() {
     assert_eq!(uncomplete_item(&source, 2, DUST), refusal);
     assert_eq!(edit_item(&source, 3, SAND, "Sand the door"), refusal);
     assert_eq!(delete_item(&source, 3, SAND), refusal);
+    assert_eq!(move_item(&source, 3, SAND, Some((1, PAINT))), refusal);
     assert_eq!(archive_items(&source, None), refusal);
     assert_eq!(lines(&source), [PAINT, DUST, SAND]);
     assert!(!source.path.with_file_name("done.txt").exists());

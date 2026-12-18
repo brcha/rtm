@@ -202,3 +202,31 @@ export function subItems(_output, context) {
     return failures;
   });
 }
+
+// A refused move_item that is repeated with the line the refusal shows is correct use, so the
+// number of move_item calls is not checked.
+export function moveUnder(_output, context) {
+  return check(context, (calls) => {
+    const failures = only(calls, ['move_item']);
+    const after = lines('home.txt');
+    const start = lines('home.txt', 'start');
+    if (after.length !== 4) failures.push(`${after.length} lines`);
+    const uuid = after[1]?.match(/^2026-11-03 Clean the flat @home uuid:(\S+)$/)?.[1];
+    if (!uuid) failures.push(`the parent reads "${after[1]}"`);
+    else if (after[2] !== `2026-11-04 Vacuum the hall sub:${uuid}`) failures.push(`the item reads "${after[2]}"`);
+    for (const i of [0, 3]) if (after[i] !== start[i]) failures.push(`line ${i + 1} reads "${after[i]}"`);
+    return failures;
+  });
+}
+
+export function moveToTop(_output, context) {
+  return check(context, (calls) => {
+    const failures = only(calls, ['move_item']);
+    const expected = lines('home.txt', 'start').map((line) =>
+      line.startsWith('2026-11-04 Vacuum the hall') ? '2026-11-04 Vacuum the hall' : line,
+    );
+    if (JSON.stringify(lines('home.txt')) !== JSON.stringify(expected))
+      failures.push(`home.txt reads ${JSON.stringify(lines('home.txt'))}`);
+    return failures;
+  });
+}

@@ -333,7 +333,8 @@ To add sub-items there, right-click the parent and choose **Add sub-item**: the 
 sub-items of that item, one per Enter, until the × beside "Sub-item of …" is clicked, the item is
 completed, or another tab is shown. On a collapsed item it also shows the item's sub-items.
 
-An [AI assistant](#using-rtm-with-ai-assistants-mcp) can add a sub-item to any open item.
+An [AI assistant](#using-rtm-with-ai-assistants-mcp) can add a sub-item to any open item, and
+move an item, with its sub-items, under another item or to the top level.
 
 - Completing an item completes its open sub-items, at every level. `rtmcli complete` and an AI
   assistant do it at once and list what they completed; the desktop app asks first.
@@ -420,7 +421,7 @@ stored as `sync_interval_minutes` in `rtm/config.toml`.
 
 Both programs include an [MCP](https://modelcontextprotocol.io) server, so an AI assistant such as
 Claude Desktop or Claude Code can list your items, projects and contexts, add items and sub-items,
-and edit, complete, reopen, delete and archive items. Use whichever program you installed:
+and edit, move, complete, reopen, delete and archive items. Use whichever program you installed:
 
 - `rtmcli mcp` serves one file, from `-f` or `$TODOTXT`.
 - `rtmapp mcp` serves the files open in the desktop app (its `[[files]]` in `rtm/config.toml`), the

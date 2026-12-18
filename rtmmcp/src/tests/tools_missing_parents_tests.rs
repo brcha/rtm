@@ -29,6 +29,7 @@ fn test_every_change_is_refused_for_a_missing_parent() {
     assert_eq!(uncomplete_item(&source, 2, DUST), refusal);
     assert_eq!(edit_item(&source, 1, LOST, "Lost again"), refusal);
     assert_eq!(delete_item(&source, 1, LOST), refusal);
+    assert_eq!(move_item(&source, 3, BELOW, Some((1, LOST))), refusal);
     assert_eq!(archive_items(&source, None), refusal);
     assert_eq!(lines(&source), [LOST, DUST, BELOW]);
     assert!(!source.path.with_file_name("done.txt").exists());
