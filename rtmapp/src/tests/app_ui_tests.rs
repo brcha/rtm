@@ -2527,6 +2527,74 @@ fn disabled(harness: &Harness<'_, App>, role: Role, label: &str) -> bool {
         .is_disabled()
 }
 
+/// A point a few pixels in from the start of the text of the row `text`.
+fn text_start(harness: &Harness<'_, App>, text: &str) -> egui::Pos2 {
+    let rect = harness.get_by_role_and_label(Role::Label, text).rect();
+    egui::pos2(rect.left() + 3.0, rect.top() + 5.0)
+}
+
+fn primary_button(harness: &Harness<'_, App>, pos: egui::Pos2, pressed: bool) {
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::default(),
+    });
+}
+
+fn secondary_button(harness: &Harness<'_, App>, pos: egui::Pos2, pressed: bool) {
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::default(),
+    });
+}
+
+/// Presses on the text of the row `from` and moves to `end`, the button down; stops there.
+fn hold_row_at(harness: &mut Harness<'_, App>, from: &str, end: egui::Pos2) {
+    let start = text_start(harness, from);
+    harness.event(egui::Event::PointerMoved(start));
+    primary_button(harness, start, true);
+    harness.step();
+    harness.event(egui::Event::PointerMoved(end));
+    harness.step();
+    harness.step();
+}
+
+/// `hold_row_at` the text of the row `to`; returns the point it stops at.
+fn hold_row_over(harness: &mut Harness<'_, App>, from: &str, to: &str) -> egui::Pos2 {
+    let end = text_start(harness, to);
+    hold_row_at(harness, from, end);
+    end
+}
+
+/// Drags the row `from` onto the row `to`: released with a pointer event over it, as `drop_at`
+/// removes the pointer in the frame of the release.
+fn drag_row(harness: &mut Harness<'_, App>, from: &str, to: &str) {
+    let end = hold_row_over(harness, from, to);
+    primary_button(harness, end, false);
+    harness.run();
+}
+
+#[test]
+fn a_row_dragged_onto_another_row_becomes_its_sub_item() {
+    let dir = temp_dir("ui-drag");
+    let mut harness = pick_harness(&dir);
+
+    drag_row(&mut harness, "Step", "Other +work");
+
+    assert_eq!(
+        rows(&harness),
+        ["Plan", "Other", "Step", "Sub step", "Done"]
+    );
+    let lines = file_lines(&dir);
+    let uuid = lines[3].split("uuid:").nth(1).unwrap();
+    assert!(lines[1].ends_with(&format!("sub:{uuid}")), "{lines:?}");
+    assert_eq!(lines[2], format!("Sub step sub:{UUID_B}"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn picking_a_parent_shows_the_line_greys_the_add_row_and_a_click_on_a_row_moves_the_item() {
     let dir = temp_dir("ui-pick");
@@ -2563,6 +2631,203 @@ fn picking_a_parent_shows_the_line_greys_the_add_row_and_a_click_on_a_row_moves_
     let uuid = lines[3].split("uuid:").nth(1).unwrap();
     assert!(lines[1].ends_with(&format!("sub:{uuid}")), "{lines:?}");
     assert_eq!(lines[2], format!("Sub step sub:{UUID_B}"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn during_a_drag_the_rows_that_cannot_take_it_are_disabled_and_the_add_row_is_not() {
+    let dir = temp_dir("ui-drag-look");
+    let mut harness = pick_harness(&dir);
+
+    hold_row_over(&mut harness, "Step", "Other +work");
+
+    assert!(harness.query_by_label(LINE).is_none());
+    assert!(disabled(&harness, Role::Label, "Sub step"));
+    assert!(disabled(&harness, Role::Label, "Done"));
+    assert!(!disabled(&harness, Role::Label, "Plan"));
+    assert!(!disabled(&harness, Role::Label, "Other +work"));
+    assert!(
+        !harness
+            .get_by_role(Role::TextInput)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!disabled(&harness, Role::Button, "Add"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_sub_item_line_stays_during_a_drag_and_ends_with_a_drop_that_moves_an_item() {
+    let dir = temp_dir("ui-drag-sub-item-line");
+    let mut harness = pick_harness(&dir);
+    pick_from_menu(&mut harness, "Plan", "Add sub-item");
+    harness.get_by_label("Sub-item of Plan");
+
+    let end = hold_row_over(&mut harness, "Other +work", "Plan");
+    harness.get_by_label("Sub-item of Plan");
+    primary_button(&harness, end, false);
+    harness.run();
+
+    assert!(harness.query_by_label("Sub-item of Plan").is_none());
+    assert!(file_lines(&dir)[3].ends_with(&format!("sub:{UUID_A}")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drop_on_the_dragged_row_below_it_a_done_row_or_the_add_row_changes_nothing() {
+    let dir = temp_dir("ui-drag-refused");
+    let mut harness = pick_harness(&dir);
+
+    for target in ["Sub step", "Done"] {
+        drag_row(&mut harness, "Step", target);
+        assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file(), "{target}");
+        assert!(!disabled(&harness, Role::Label, "Sub step"), "{target}");
+    }
+    // Away from its row and back onto it.
+    hold_row_over(&mut harness, "Step", "Other +work");
+    let back = text_start(&harness, "Step");
+    harness.event(egui::Event::PointerMoved(back));
+    harness.step();
+    harness.step();
+    primary_button(&harness, back, false);
+    harness.run();
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let add = harness.get_by_role(Role::TextInput).rect().center();
+    hold_row_at(&mut harness, "Step", add);
+    primary_button(&harness, add, false);
+    harness.run();
+
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    assert!(harness.state().move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_short_press_is_still_a_click_and_a_held_press_is_a_drag_that_does_nothing_on_its_row() {
+    let dir = temp_dir("ui-drag-click");
+    let mut harness = pick_harness(&dir);
+
+    // Released in a later frame without moving, and after a move of 3 points.
+    for slip in [0.0, 3.0] {
+        let start = text_start(&harness, "Other +work");
+        harness.event(egui::Event::PointerMoved(start));
+        primary_button(&harness, start, true);
+        harness.step();
+        let end = start + egui::vec2(slip, 0.0);
+        harness.event(egui::Event::PointerMoved(end));
+        harness.step();
+        primary_button(&harness, end, false);
+        harness.run();
+        harness.get_by_label("Save");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+    }
+
+    // Held for over 0.8 s without moving: the drag starts in the fifth step, the look follows in
+    // the sixth, and the release on its own row does nothing.
+    let start = text_start(&harness, "Step");
+    harness.event(egui::Event::PointerMoved(start));
+    primary_button(&harness, start, true);
+    for _ in 0..6 {
+        harness.step();
+    }
+    assert!(disabled(&harness, Role::Label, "Sub step"));
+    primary_button(&harness, start, false);
+    harness.run();
+
+    assert!(harness.query_by_label("Save").is_none());
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escape_during_a_drag_ends_it_and_the_release_that_follows_moves_nothing() {
+    let dir = temp_dir("ui-drag-escape");
+    let mut harness = pick_harness(&dir);
+
+    let end = hold_row_over(&mut harness, "Step", "Other +work");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    primary_button(&harness, end, false);
+    harness.run();
+
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_done_row_the_secondary_button_and_a_picked_parent_start_no_drag() {
+    let dir = temp_dir("ui-drag-none");
+    let mut harness = pick_harness(&dir);
+
+    // Checked while the button is down: the drag ends with the release anyway.
+    let end = hold_row_over(&mut harness, "Done", "Other +work");
+    assert!(harness.state().move_mode.is_none());
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    primary_button(&harness, end, false);
+    harness.run();
+
+    let (start, end) = (
+        text_start(&harness, "Step"),
+        text_start(&harness, "Other +work"),
+    );
+    harness.event(egui::Event::PointerMoved(start));
+    secondary_button(&harness, start, true);
+    harness.step();
+    harness.event(egui::Event::PointerMoved(end));
+    harness.step();
+    harness.step();
+    assert!(harness.state().move_mode.is_none());
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    secondary_button(&harness, end, false);
+    harness.run();
+    assert!(harness.state().move_mode.is_none());
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+
+    // A press on a pickable row of the frozen list that ends on another one picks nothing.
+    start_picking(&mut harness);
+    drag_row(&mut harness, "Other +work", "Plan");
+    harness.get_by_label(LINE);
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_row_under_a_dialog_is_not_dragged() {
+    let dir = temp_dir("ui-drag-dialog");
+    let mut harness = pick_harness(&dir);
+    click_row(&harness, "Other +work", Side::Start);
+    harness.run();
+    harness.get_by_label("Save");
+
+    drag_row(&mut harness, "Step", "Other +work");
+
+    assert!(harness.state().move_mode.is_none());
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn after_a_touch_a_row_is_not_dragged() {
+    let dir = temp_dir("ui-drag-touch");
+    let mut harness = pick_harness(&dir);
+    for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+        harness.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos: egui::pos2(1.0, 1.0),
+            force: None,
+        });
+        harness.step();
+    }
+
+    drag_row(&mut harness, "Step", "Other +work");
+
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
     let _ = std::fs::remove_dir_all(dir);
 }
 

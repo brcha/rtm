@@ -132,6 +132,8 @@ struct MoveMode {
     index: usize,
     /// The item as it is now, to find it again when the list is renumbered.
     item: TodoItem,
+    /// The mode was started by a drag of the item's row and ends with it.
+    drag: bool,
 }
 
 /// Where the exit is and when it gives up waiting; see `App::exit_step`.
@@ -2157,8 +2159,12 @@ impl App {
     }
 
     /// Starts the pick mode on the open item at `index` of the shown, loaded file; anything else
-    /// leaves the modes as they are. The sub-item mode ends: one mode at a time.
-    fn start_move(&mut self, index: usize) {
+    /// leaves the modes as they are. A pick ends the sub-item mode: one mode at a time. A `drag`
+    /// leaves it on, does not start while a mode is on, and ends with egui's drag.
+    fn start_move(&mut self, index: usize, drag: bool) {
+        if drag && self.move_mode.is_some() {
+            return;
+        }
         let Some(file) = self.file().filter(|file| file.broken_links().is_none()) else {
             return;
         };
@@ -2170,8 +2176,11 @@ impl App {
             path: file.path.clone(),
             index,
             item: item.clone(),
+            drag,
         });
-        self.sub_item_mode = None;
+        if !drag {
+            self.sub_item_mode = None;
+        }
     }
 
     /// The index of the moved item, or `None` after ending the mode when it no longer holds:
@@ -2216,6 +2225,8 @@ impl App {
         if above.uuid.is_some() && item.sub == above.uuid {
             return;
         }
+        // A drop that moves an item ends "Sub-item of X"; a pick has ended it already.
+        self.sub_item_mode = None;
         // Made here, so redoing the change on the file a pull brought writes the same uuid.
         let uuid = above.uuid.unwrap_or_else(Uuid::new_v4);
         self.apply(Change::SetParent {
@@ -2247,9 +2258,11 @@ impl App {
     fn add_row(&mut self, ui: &mut Ui, p: &Palette, blocked: bool) {
         let mut submit = false;
         let loaded = self.library().is_some();
-        let picking = self.move_mode.is_some();
+        // A drag shows no line and greys nothing: the pointer is busy.
+        let picking_mode = self.move_mode.as_ref().filter(|mode| !mode.drag);
+        let picking = picking_mode.is_some();
         // The line above the input: the mode it is in, the cross's name, and whether it is live.
-        let line = match (&self.move_mode, &self.sub_item_mode) {
+        let line = match (picking_mode, &self.sub_item_mode) {
             (Some(mode), _) => Some((
                 format!("Click the new parent of {}", mode.item.description),
                 "Stop picking a parent",
@@ -2532,6 +2545,7 @@ impl App {
         }
         self.sub_item_parent();
         let moved = self.moved_item();
+        let drag = self.move_mode.as_ref().is_some_and(|mode| mode.drag);
         self.add_row(ui, p, blocked);
         let row = Frame::new()
             .fill(p.panel)
@@ -2563,8 +2577,11 @@ impl App {
                     let (projects, contexts) = (&file.projects, &file.contexts);
                     // Asked once per frame; no row has a menu while a parent is picked.
                     let parents = moved.map(|index| library.possible_parents(index));
-                    let pick = (moved.zip(parents.as_deref()))
-                        .map(|(moved, parents)| list::Pick { moved, parents });
+                    let pick = (moved.zip(parents.as_deref())).map(|(moved, parents)| list::Pick {
+                        moved,
+                        parents,
+                        drag,
+                    });
                     let targets = (!blocked && pick.is_none()).then(|| self.move_targets());
                     let targets = targets.as_deref();
                     let shown = list::show(
@@ -3057,7 +3074,7 @@ impl eframe::App for App {
         }
         // Escape leaves the pick mode unless it belongs to something else: the title bar's menu,
         // the sidebar over the list and a tab's rename field read the key later in the frame
-        // without consuming it.
+        // without consuming it. A drag ends with egui's own, which Escape ends too.
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escaped
             && !held
@@ -3170,7 +3187,8 @@ impl eframe::App for App {
             Some(Clicked::Row(RowAction::Collapse(index))) => self.toggle_collapsed(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
             Some(Clicked::Row(RowAction::AddSubItem(index))) => self.start_sub_items(index),
-            Some(Clicked::Row(RowAction::MakeSubItem(index))) => self.start_move(index),
+            Some(Clicked::Row(RowAction::MakeSubItem(index))) => self.start_move(index, false),
+            Some(Clicked::Row(RowAction::Drag(index))) => self.start_move(index, true),
             Some(Clicked::Row(RowAction::Picked(index))) => self.pick_parent(index),
             Some(Clicked::Row(RowAction::MakeTopLevel(index))) => self.make_top_level(index),
             // The dialog asks, and its own buttons delete or move.
@@ -3196,6 +3214,11 @@ impl eframe::App for App {
             Some(Clicked::FixCycles) => self.apply(Change::RemoveLinkCycles),
             Some(Clicked::FixParents) => self.apply(Change::RemoveMissingParents),
             None => {}
+        }
+        // The one place a drag ends without a drop: the release anywhere, Escape and whatever else
+        // ends egui's drag. After the row action, so the frame of the release still has its `Pick`.
+        if self.move_mode.as_ref().is_some_and(|mode| mode.drag) && ctx.dragged_id().is_none() {
+            self.move_mode = None;
         }
         if held {
             exit_overlay(ui.ctx());

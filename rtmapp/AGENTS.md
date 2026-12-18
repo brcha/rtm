@@ -9,7 +9,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - Tests never touch the real config: build `App` with a temp `config_path` (`app_with`, `bare_app`) or through `App::with_config`, never `App::new` or `config::config_path()`.
 - UI tests (`egui_kittest`, headless): every visible input needs an accessible name; temp directories need unique names (`ui-` prefix), as tests share a process.
 - UI tests use `step` or `run_steps`, never `run()`, while a spinner shows: it repaints every frame.
-- UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`.
+- UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`; rows are dragged with `drag_row`, never with `drop_at` (it removes the pointer before the drop is seen).
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.
@@ -19,6 +19,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `Change::Toggle` carries the seed of the uuids its completion makes and the items it takes; a change that makes uuids is redone with the same ones, or later changes lose their items, and a completion that would take other items is dropped.
 - `Change::AddSub` and `Change::SetParent` carry the parent as it was and the uuid the parent has or receives, made when the change is created; the add row's sub-item mode finds its parent by index and equal item (`sub_item_parent`) and takes the changed parent after its own add and after a Save of it.
 - The pick mode finds its item by index and equal item (`moved_item`), and the rows that can be picked come from `TodoLibrary::possible_parents`, never from a rule of rtmapp's own; `pick_parent` checks the row again, and Escape leaves the mode only when no popup, modal, open sidebar or tab rename is using the key.
+- A drag is the pick mode with `MoveMode::drag` set: only the row's own `Ui` senses drags (`Sense::CLICK | Sense::DRAG`, the bare flags, so rows stay out of the Tab order), never its widgets, and not on a done item, in the pick mode, in a file with broken links or once a touch screen was seen; it shows no line and ends when egui's drag ends (`dragged_id`), after the frame's row action.
 - The item menu's Move to and Delete open the edit dialog at its question (`open_editor`, then `ask_move` or `ask_delete`) and never move or delete on their own.
 - A move takes the `sub:` off the moved item only in the copy the target gets (`Change::MoveIn`), when the change is made; `Change::MoveOut` keeps it in `original`, `edited` and `removing`, so its redo still finds the item and a failed move puts it back under its parent.
 - Rows report the item's index in the file, never its place in the filtered list.
