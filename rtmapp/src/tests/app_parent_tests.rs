@@ -192,19 +192,90 @@ fn the_pick_mode_starts_on_an_open_item_only_and_ends_the_sub_item_mode() {
     let mut app = app_with(&dir, &tree());
 
     for index in [4, 99] {
-        app.start_move(index);
+        app.start_move(index, false);
         assert!(app.move_mode.is_none());
     }
     app.start_sub_items(0);
-    app.start_move(1);
+    app.start_move(1, false);
     assert_eq!(app.moved_item(), Some(1));
     assert!(app.sub_item_mode.is_none());
     let _ = std::fs::remove_dir_all(dir);
 
     let dir = temp_dir("parent start broken");
     let mut app = app_with(&dir, &format!("Plan uuid:{PLAN}\nCopy uuid:{PLAN}\n"));
-    app.start_move(0);
+    app.start_move(0, false);
     assert!(app.move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drag_starts_on_an_open_item_only_keeps_the_sub_item_mode_and_waits_for_a_free_mode() {
+    let dir = temp_dir("parent drag start");
+    let mut app = app_with(&dir, &tree());
+
+    for index in [4, 99] {
+        app.start_move(index, true);
+        assert!(app.move_mode.is_none());
+    }
+    app.start_sub_items(0);
+    app.start_move(1, true);
+    assert_eq!(app.moved_item(), Some(1));
+    assert!(app.move_mode.as_ref().is_some_and(|mode| mode.drag));
+    assert!(app.sub_item_mode.is_some());
+
+    // Not while a drag or a pick is on.
+    app.start_move(3, true);
+    assert_eq!(app.moved_item(), Some(1));
+    app.move_mode = None;
+    app.start_move(2, false);
+    app.start_move(3, true);
+    assert_eq!(app.moved_item(), Some(2));
+    assert!(app.move_mode.as_ref().is_some_and(|mode| !mode.drag));
+    let _ = std::fs::remove_dir_all(dir);
+
+    let dir = temp_dir("parent drag broken");
+    let mut app = app_with(&dir, &format!("Plan uuid:{PLAN}\nCopy uuid:{PLAN}\n"));
+    app.start_move(0, true);
+    assert!(app.move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drop_moves_the_item_and_ends_the_drag_and_the_sub_item_mode() {
+    let dir = temp_dir("parent drop");
+    let mut app = app_with(&dir, &tree());
+    app.start_sub_items(0);
+
+    app.start_move(3, true);
+    app.pick_parent(0);
+
+    assert!(app.move_mode.is_none());
+    assert!(app.sub_item_mode.is_none());
+    assert!(app.file().unwrap().pending.is_empty());
+    let other = app
+        .library()
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| i.description == "Other");
+    assert_eq!(other.unwrap().sub, Some(PLAN));
+    assert!(on_disk(&dir).contains(&format!("Other sub:{PLAN}\n")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drop_on_the_present_parent_ends_the_drag_changes_nothing_and_keeps_the_sub_item_mode() {
+    let dir = temp_dir("parent drop present");
+    let mut app = app_with(&dir, &tree());
+    app.start_sub_items(0);
+
+    app.start_move(1, true);
+    app.pick_parent(0);
+
+    assert!(app.move_mode.is_none());
+    assert!(app.sub_item_mode.is_some());
+    assert!(app.file().unwrap().pending.is_empty());
+    assert_eq!(on_disk(&dir), tree());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -216,10 +287,10 @@ fn a_pick_under_a_parent_without_a_uuid_gives_it_one_and_the_next_pick_names_the
         &format!("Plan\nOne uuid:{STEP}\nTwo\nKid sub:{STEP}\n"),
     );
 
-    app.start_move(1);
+    app.start_move(1, false);
     app.pick_parent(0);
     assert!(app.move_mode.is_none());
-    app.start_move(2);
+    app.start_move(2, false);
     app.pick_parent(0);
 
     let items = &app.library().unwrap().items;
@@ -240,7 +311,7 @@ fn a_pick_of_the_present_parent_ends_the_mode_and_changes_nothing() {
     let dir = temp_dir("parent present");
     let mut app = app_with(&dir, &tree());
 
-    app.start_move(1);
+    app.start_move(1, false);
     app.pick_parent(0);
 
     assert!(app.move_mode.is_none());
@@ -253,7 +324,7 @@ fn a_pick_of_the_present_parent_ends_the_mode_and_changes_nothing() {
 fn a_pick_that_cannot_be_the_parent_changes_nothing_and_leaves_the_mode_on() {
     let dir = temp_dir("parent refused");
     let mut app = app_with(&dir, &tree());
-    app.start_move(1);
+    app.start_move(1, false);
 
     // The item itself, an item below it, a done item and an index out of bounds.
     for parent in [1, 2, 4, 99] {
@@ -270,16 +341,16 @@ fn the_pick_mode_ends_with_another_tab_and_with_a_reload_that_changes_or_removes
     let dir = temp_dir("parent end");
     let mut app = app_with(&dir, "Plan\nOne\n");
 
-    app.start_move(1);
+    app.start_move(1, false);
     let path = app.active.clone().unwrap();
     app.switch(&path);
     assert_eq!(app.moved_item(), None);
 
-    app.start_move(1);
+    app.start_move(1, false);
     rewrite(&mut app, &dir, "Plan\nOne, edited elsewhere\n");
     assert_eq!(app.moved_item(), None);
 
-    app.start_move(1);
+    app.start_move(1, false);
     rewrite(&mut app, &dir, "Plan\n");
     assert_eq!(app.moved_item(), None);
     let _ = std::fs::remove_dir_all(dir);
@@ -289,7 +360,7 @@ fn the_pick_mode_ends_with_another_tab_and_with_a_reload_that_changes_or_removes
 fn a_reload_that_renumbers_keeps_the_mode_and_the_next_pick_moves_the_same_item() {
     let dir = temp_dir("parent renumber");
     let mut app = app_with(&dir, "Plan\nOne\n");
-    app.start_move(1);
+    app.start_move(1, false);
 
     rewrite(&mut app, &dir, "First\nPlan\nOne\n");
     assert_eq!(app.moved_item(), Some(2));
@@ -309,7 +380,7 @@ fn a_collapsed_parent_is_still_collapsed_after_the_pick() {
     let mut app = app_with(&dir, &format!("Plan uuid:{PLAN}\nKid sub:{PLAN}\nOne\n"));
     app.toggle_collapsed(0);
 
-    app.start_move(2);
+    app.start_move(2, false);
     app.pick_parent(0);
 
     assert!(app.file().unwrap().collapsed.contains(&PLAN));
@@ -321,7 +392,7 @@ fn a_collapsed_parent_is_still_collapsed_after_the_pick() {
 fn a_move_made_on_a_file_another_program_wrote_is_redone_on_what_it_wrote() {
     let dir = temp_dir("parent outside");
     let mut app = app_with(&dir, "Plan\nOne\n");
-    app.start_move(1);
+    app.start_move(1, false);
     std::fs::write(dir.join("todo.txt"), "Plan\nOne\nFrom outside\n").unwrap();
 
     app.pick_parent(0);

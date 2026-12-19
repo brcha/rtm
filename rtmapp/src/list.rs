@@ -132,7 +132,10 @@ pub enum RowAction {
     MakeSubItem(usize),
     /// The menu's Make top-level item: take the sub-item out from under its parent.
     MakeTopLevel(usize),
-    /// A click on a row that can be the new parent, while the list asks for one.
+    /// A drag started on the row of this item: ask for the new parent by the pointer.
+    Drag(usize),
+    /// A click on a row that can be the new parent, while the list asks for one, or the release
+    /// of a drag over it.
     Picked(usize),
     /// The menu's Move to: ask to move the item to the file.
     Move(usize, MoveTarget),
@@ -167,14 +170,20 @@ pub struct Pick<'a> {
     pub moved: usize,
     /// The file indices, ascending, of the items that can be its parent.
     pub parents: &'a [usize],
+    /// The item is dragged: the parent is the row the primary button is released over, and no row
+    /// shifts, as there is no line above the list.
+    pub drag: bool,
 }
 
 /// Rows for `rows`, the items to show, in that order, each `INDENT` further right per level and
 /// each with a column for the arrow before its checkbox, with the tags in the selection
 /// (`projects`, `contexts`) in bold. A right click on a row opens its menu, which offers a move to
-/// each of `targets`; there is none for `None`. With `pick`, the rows that can be the parent
-/// report a click anywhere on them as `Picked`, the moved row is tinted, every other row is dimmed
-/// and none has a menu. Returns what was clicked this frame.
+/// each of `targets`; there is none for `None`. A press on the row of an open item that moves
+/// more than a few points, or is held, starts a drag (`Drag`) when `targets` is given, no touch
+/// screen was seen and no parent is picked. With `pick`, the rows that can be the parent report a
+/// click anywhere on them, or the release of a drag over them, as `Picked`, the moved row is
+/// tinted, every other row is dimmed and none has a menu. A dragged row held near the list's top
+/// or bottom edge scrolls it. Returns what was clicked this frame.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
@@ -188,9 +197,19 @@ pub fn show(
 ) -> Option<RowAction> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    // A touch screen scrolls by a drag on the rows; the item's menu is the way there.
+    let touch = ui.input(|i| i.has_touch_screen());
+    let dragging = pick.is_some_and(|pick| pick.drag);
+    let dropped = dragging && ui.input(|i| i.pointer.primary_released());
+    if dragging {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if dragging {
+                edge_scroll(ui);
+            }
             for (
                 i,
                 &Row {
@@ -212,12 +231,20 @@ pub fn show(
                 };
                 // Filled below once the pointer is known to be over the row.
                 let highlight = ui.painter().add(Shape::Noop);
+                // The sense of an open row does not change under a drag that is running. The bare
+                // flags, as `Sense::drag()` would also make the row a Tab stop.
+                let draggable = !item.done && !touch && (targets.is_some() || dragging);
                 // Senses clicks itself, below the row's widgets, so a right click on the blank part
-                // of the row reaches the menu while the checkbox and the text keep theirs.
+                // of the row reaches the menu while the checkbox and the text keep theirs; only
+                // the row senses drags, and the widgets above it keep their clicks.
                 let row = ui.scope_builder(
                     egui::UiBuilder::new()
                         .id_salt(("row", index))
-                        .sense(Sense::CLICK),
+                        .sense(if draggable {
+                            Sense::CLICK | Sense::DRAG
+                        } else {
+                            Sense::CLICK
+                        }),
                     |ui| {
                         Frame::new()
                             .fill(fill)
@@ -353,6 +380,9 @@ pub fn show(
                     (row.response)
                         .context_menu(|ui| row_menu(ui, item, index, targets, &mut clicked));
                 }
+                if pick.is_none() && row.response.drag_started_by(egui::PointerButton::Primary) {
+                    clicked = Some(RowAction::Drag(index));
+                }
                 if pickable {
                     if row.response.contains_pointer() {
                         ui.painter().set(
@@ -363,6 +393,9 @@ pub fn show(
                                 p.border.gamma_multiply(0.5),
                             ),
                         );
+                    }
+                    if dropped && row.response.contains_pointer() {
+                        clicked = Some(RowAction::Picked(index));
                     }
                     if row.response.clicked()
                         && !row.response.double_clicked()
@@ -382,6 +415,37 @@ pub fn show(
             }
         });
     clicked
+}
+
+/// How close to the list's top or bottom edge a dragged row scrolls it, in points.
+const EDGE_SCROLL_ZONE: f32 = 24.0;
+
+/// How fast a dragged row held in that zone scrolls the list, in points per second.
+const EDGE_SCROLL_SPEED: f32 = 400.0;
+
+/// Scrolls the list the content `ui` is in while the pointer is inside its visible part and within
+/// `EDGE_SCROLL_ZONE` of its top or bottom edge, so that a new parent out of view can be reached.
+fn edge_scroll(ui: &Ui) {
+    let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
+    let view = ui.clip_rect();
+    // Positive moves the content down, towards the first row.
+    let towards = if !view.contains(pos) {
+        return;
+    } else if pos.y < view.top() + EDGE_SCROLL_ZONE {
+        1.0
+    } else if pos.y > view.bottom() - EDGE_SCROLL_ZONE {
+        -1.0
+    } else {
+        return;
+    };
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    ui.scroll_with_delta_animation(
+        egui::vec2(0.0, towards * EDGE_SCROLL_SPEED * dt),
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().request_repaint();
 }
 
 /// The entries of a row's menu; each closes it. Make sub-item of… is left out on a done item, Make

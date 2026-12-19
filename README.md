@@ -343,6 +343,12 @@ of…**, then click the new parent: anywhere on its row. The items that cannot b
 itself, the items below it, completed items) are dimmed, and a click on them does nothing. Escape
 or the × beside "Click the new parent of …" leaves the list as it was; so does showing another tab.
 
+An item can also be dragged onto its new parent: press on its row, move the pointer over the row of
+the parent and release. The item's sub-items go with it, and the dimmed items take no drop. The
+list scrolls while the item is held near its top or bottom edge. Escape, or a release anywhere but
+on a row that can take the item, leaves the list as it was. A completed item cannot be dragged, and
+on a touch screen the menu is the way.
+
 To take a sub-item out from under its parent, right-click it and choose **Make top-level item**; its
 own sub-items go with it. A completed item has neither entry.
 

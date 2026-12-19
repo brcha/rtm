@@ -58,6 +58,17 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   rows that cannot be the parent are dimmed (arrows and the sidebar still work), and the row that
   can be picked under the pointer is filled whole with the border colour at half strength, with
   the pointing hand.
+- **Dragging a row:** the row of an open item is dragged onto the row of its new parent. No row is
+  dragged while a parent is picked, in a file with broken links, under a dialog or once a touch
+  screen was seen (egui's test: one touch event), and a done row never is. A press is a drag once
+  it has moved more than 6 points, was held longer than 0.8 s or left its row (egui's rule); a
+  shorter press that stays put is the click it always was. The list looks as while a parent is
+  picked, without the line above the add row and without greying it, so no row shifts; the pointer
+  is the grabbing hand. A release on a row that can take the item moves it; Escape, or a release
+  anywhere else, ends the drag and changes nothing. "Sub-item of …" stays on during the drag and
+  ends with a drop that moves an item. While the pointer is inside the list and within 24 px of
+  its top or bottom edge, the list scrolls at 400 px per second (`list::EDGE_SCROLL_SPEED`), so a
+  parent out of view can be reached.
 - **Item text:** one `LayoutJob` per row (`list::row_job`), with per-span font, colour and
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first
