@@ -1,3 +1,4 @@
+use super::support_tests::{library, lines};
 use super::*;
 
 #[test]
@@ -178,6 +179,76 @@ fn test_remove_sub_item_keeps_parent_and_siblings() {
     let removed = lib.remove_item(1).unwrap();
     assert_eq!(descriptions(&removed), ["Child A", "Grandchild"]);
     assert_eq!(descriptions(&lib.items), ["Parent", "Child B"]);
+}
+
+#[test]
+fn test_remove_item_in_a_four_level_tree_takes_exactly_its_sub_tree() {
+    let fixture: Vec<&str> = include_str!("../../tests/fixtures/item_tree.txt")
+        .lines()
+        .collect();
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "Renovate the kitchen",
+            &[
+                "Order the tiles",
+                "Renovate the kitchen",
+                "Remove the old floor",
+                "Replace the floor",
+                "Redo the walls",
+                "Tile the floor",
+                "Rent a tile cutter",
+                "Measure the floor",
+                "Paint the walls",
+                "Choose a colour",
+                "Fill the cracks",
+                "Buy paint",
+                "Book the electrician",
+            ],
+        ),
+        (
+            "Replace the floor",
+            &[
+                "Order the tiles",
+                "Remove the old floor",
+                "Replace the floor",
+                "Tile the floor",
+                "Rent a tile cutter",
+                "Measure the floor",
+            ],
+        ),
+        (
+            "Paint the walls",
+            &["Paint the walls", "Choose a colour", "Buy paint"],
+        ),
+        ("Order the tiles", &["Order the tiles"]),
+    ];
+    for (target, gone) in cases {
+        let mut lib = library(&fixture);
+        let index = lib
+            .items
+            .iter()
+            .position(|item| item.description == target)
+            .unwrap();
+        let removed = lib.remove_item(index).unwrap();
+
+        let expected: Vec<&str> = fixture
+            .iter()
+            .copied()
+            .filter(|line| gone.iter().any(|name| line.contains(name)))
+            .collect();
+        assert_eq!(expected.len(), gone.len(), "{target}");
+        assert_eq!(
+            removed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            expected,
+            "{target}"
+        );
+        let left: Vec<&str> = fixture
+            .iter()
+            .copied()
+            .filter(|line| !expected.contains(line))
+            .collect();
+        assert_eq!(lines(&lib), left, "{target}");
+    }
 }
 
 #[test]
