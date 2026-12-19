@@ -323,6 +323,9 @@ keeps its place in the file. A completed item is not moved, and nothing moves un
 item, under itself or under one of its own sub-items. A move to where the item already is changes
 nothing.
 
+`rtmcli delete <ID>` deletes an item with its sub-items and, before it asks, prints them as a tree
+under the item, completed ones included.
+
 `rtmcli complete`, `rtmcli delete`, `rtmcli add --parent` and `rtmcli move` take the numbers
 `rtmcli list` prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
 those of `list -c`.

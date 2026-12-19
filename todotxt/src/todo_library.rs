@@ -62,7 +62,7 @@ impl TodoLibrary {
 
     /// The indices, ascending, of the item at `index` and, recursively, of every item whose
     /// `sub` is the uuid of one of them. `index` must be in bounds.
-    pub(crate) fn sub_tree(&self, index: usize) -> Vec<usize> {
+    pub fn sub_tree(&self, index: usize) -> Vec<usize> {
         let mut children: HashMap<Uuid, Vec<usize>> = HashMap::new();
         for (i, item) in self.items.iter().enumerate() {
             if let Some(parent) = item.sub {
