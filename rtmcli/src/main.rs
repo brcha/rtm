@@ -934,15 +934,21 @@ fn main() {
             pull_and_reload(repo, &mut lib, &file_name);
             let index = find_again(&lib, &target, &[]);
 
+            // Taken before the removal renumbers the items: the set remove_item takes, as a tree.
+            let shown: Vec<String> = lib
+                .tree_order(&lib.sub_tree(index))
+                .iter()
+                .map(|row| format!("{}{}", "  ".repeat(row.depth), lib.items[row.index]))
+                .collect();
+
             // Removed in memory only; the file is written after confirmation.
             let mut removed = lib.remove_item(index).unwrap();
             // remove_item returns file order, where a sub-item can precede its parent.
             let pos = removed.iter().position(|item| *item == target).unwrap();
             removed.remove(pos);
             println!("Deleting from '{}':", file_name);
-            println!("{}", target);
-            for item in &removed {
-                println!("  {}", item);
+            for line in &shown {
+                println!("{line}");
             }
 
             // After the question the repository is checked again: an editor may have left changes,

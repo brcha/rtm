@@ -1,7 +1,8 @@
 use chrono::Local;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const U1: &str = "00000000-0000-0000-0000-000000000001";
 const U2: &str = "00000000-0000-0000-0000-000000000002";
@@ -32,9 +33,10 @@ fn cleanup(file: &Path) {
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
-/// Runs rtmcli on `file` with `args`, with the environment that would change the outcome cleared.
-fn rtmcli(file: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rtmcli"))
+/// rtmcli on `file` with `args`, with the environment that would change the outcome cleared.
+fn command(file: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rtmcli"));
+    command
         .arg("-f")
         .arg(file)
         .args(args)
@@ -42,9 +44,29 @@ fn rtmcli(file: &Path, args: &[&str]) -> Output {
         .env_remove("RTM_VCS")
         .env_remove("RTM_UPDATE_URL")
         .env_remove("RTM_ARCHIVE_DAYS")
-        .env_remove("TODOTXT")
-        .output()
+        .env_remove("TODOTXT");
+    command
+}
+
+fn rtmcli(file: &Path, args: &[&str]) -> Output {
+    command(file, args).output().unwrap()
+}
+
+/// `rtmcli` with `input` on its standard input.
+fn rtmcli_with_input(file: &Path, args: &[&str], input: &str) -> Output {
+    let mut child = command(file, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 /// The lines a successful command prints after the header of `list`.
@@ -180,6 +202,67 @@ fn delete_takes_the_number_list_prints() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(file_lines(&file), expected);
     cleanup(&file);
+}
+
+#[test]
+fn delete_prints_the_items_it_takes_as_a_tree() {
+    let fixture: Vec<&str> = include_str!("../../todotxt/tests/fixtures/item_tree.txt")
+        .lines()
+        .collect();
+    // Order the tiles, Remove the old floor, Replace the floor, Tile the floor, Rent a tile
+    // cutter and the completed Measure the floor go; the list hides the completed one.
+    let gone = [0, 3, 4, 6, 7, 8];
+    let left: Vec<&str> = (0..fixture.len())
+        .filter(|i| !gone.contains(i))
+        .map(|i| fixture[i])
+        .collect();
+    let after = [
+        (0, 1),
+        (1, 5),
+        (2, 10),
+        (3, 11),
+        (3, 14),
+        (2, 13),
+        (1, 15),
+        (0, 2),
+        (0, 9),
+        (1, 12),
+        (0, 16),
+    ];
+    let listed: Vec<String> = after
+        .iter()
+        .enumerate()
+        .map(|(row, (depth, i))| format!("{:>2}. {}{}", row + 1, "  ".repeat(*depth), fixture[*i]))
+        .collect();
+
+    for answer in [None, Some("y\n")] {
+        let file = todo_file("delete-shared-tree", &fixture.join("\n"));
+        let name = file.display();
+        assert_eq!(
+            rows(&rtmcli(&file, &["list"]))[1],
+            format!(" 2.   {}", fixture[4])
+        );
+        let output = match answer {
+            None => rtmcli(&file, &["delete", "2", "--yes"]),
+            Some(input) => rtmcli_with_input(&file, &["delete", "2"], input),
+        };
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut expected = vec![format!("Deleting from '{name}':"), fixture[4].to_string()];
+        for (depth, i) in [(1, 3), (1, 6), (2, 0), (2, 7), (1, 8)] {
+            expected.push(format!("{}{}", "  ".repeat(depth), fixture[i]));
+        }
+        let last = format!("Deleted 6 item(s) from '{name}'");
+        expected.push(if answer.is_some() {
+            format!("Delete? [y/N] {last}")
+        } else {
+            last
+        });
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(file_lines(&file), left);
+        assert_eq!(rows(&rtmcli(&file, &["list"])), listed);
+        cleanup(&file);
+    }
 }
 
 /// The uuid a line carries.

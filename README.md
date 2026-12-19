@@ -323,6 +323,9 @@ keeps its place in the file. A completed item is not moved, and nothing moves un
 item, under itself or under one of its own sub-items. A move to where the item already is changes
 nothing.
 
+`rtmcli delete <ID>` deletes an item with its sub-items and, before it asks, prints them as a tree
+under the item, completed ones included.
+
 `rtmcli complete`, `rtmcli delete`, `rtmcli add --parent` and `rtmcli move` take the numbers
 `rtmcli list` prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
 those of `list -c`.
@@ -546,7 +549,7 @@ in the GitHub issue.
 - [x] Create cloud synchronisation for the Todo.txt files (ideas welcome, my plan is to setup a private git repo, which is what I currently use anyway). Done through Git or Pijul, see [Syncing through Git or Pijul](#syncing-through-git-or-pijul).
 - [x] MCP server for AI assistants. Done in `rtmcli mcp` and `rtmapp mcp`, see [Using rtm with AI assistants (MCP)](#using-rtm-with-ai-assistants-mcp).
 - [ ] Make a mobile GUI for the library (Android centric, but hopefully cross platform).
-- [ ] Add subtasks as a concept (already provided uuid and sub tags for todo.txt items, needs implementation in cli/ui)
+- [x] Add subtasks as a concept. Done as sub-items in the CLI, the desktop app and the MCP server, see [Sub-items](#sub-items).
 - [ ] Add comments for items (using uuid and some comment storage, probably specific subdir of the todotxt git-managed directory)
 
 ## License

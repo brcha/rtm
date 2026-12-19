@@ -3160,6 +3160,49 @@ fn the_menus_delete_asks_in_the_edit_dialog_before_removing_the_item_and_its_sub
 }
 
 #[test]
+fn the_menus_delete_inside_a_four_level_tree_takes_exactly_its_sub_tree() {
+    let dir = temp_dir("ui-menu-delete-tree");
+    let fixture = include_str!("../../../todotxt/tests/fixtures/item_tree.txt");
+    let mut harness = harness(&dir, fixture, |_| {});
+    let before = rows(&harness);
+    // Seventeen items less the completed one, which the list hides.
+    assert_eq!(before.len(), 16);
+
+    pick_from_menu(&mut harness, "Replace the floor", "Delete");
+    // Four visible sub-items and the completed one, which the list hides.
+    harness.get_by_label("Delete this item and 5 sub-items?");
+    harness
+        .get_by_role_and_label(Role::Button, "Delete")
+        .click();
+    harness.run();
+
+    let gone = [
+        "Replace the floor",
+        "Remove the old floor",
+        "Tile the floor",
+        "Order the tiles",
+        "Rent a tile cutter",
+    ];
+    let expected: Vec<String> = before
+        .iter()
+        .filter(|row| !gone.iter().any(|name| row.contains(name)))
+        .cloned()
+        .collect();
+    assert_eq!(before.len() - expected.len(), 5);
+    assert_eq!(rows(&harness), expected);
+    let left: Vec<&str> = fixture
+        .lines()
+        .filter(|line| {
+            !(gone.iter().any(|name| line.contains(name)) || line.contains("Measure the floor"))
+        })
+        .collect();
+    assert_eq!(left.len(), 11);
+    assert_eq!(file_lines(&dir), left);
+    assert!(harness.query_by_label("Edit Item").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn the_menus_move_to_asks_in_the_edit_dialog_before_moving_the_item() {
     let dir = temp_dir("ui-menu-move");
     let mut harness = two_tabs(&dir, false);
