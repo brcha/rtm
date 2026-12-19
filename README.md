@@ -267,6 +267,21 @@ after today:
 $ rtmcli list +work @phone today
 ```
 
+A filtered list numbers its own rows from 1. To use such a number in `complete`, `delete`,
+`add --parent` or `move`, give the same filters as one quoted argument to `--filter`; the number
+then counts in that list:
+
+```
+$ rtmcli list +work today
+$ rtmcli complete --filter '+work today' 2
+```
+
+A number given without `--filter` counts in the unfiltered list. With `--filter`, a UUID must also
+name an item of that list: `rtmcli move --filter '+work' 3 --parent <uuid>` is refused when the
+parent is not a row of `list +work`, and `rtmcli delete --filter '+work' <uuid>` of a completed
+item is refused without `-c`, because `list +work` shows open items only. `complete --filter` takes
+one number or UUID: put a date filter inside `--filter`, not next to it.
+
 In PowerShell, quote contexts (`'@phone'`): an unquoted `@phone` is read as a PowerShell variable
 and the argument disappears.
 
@@ -327,8 +342,9 @@ nothing.
 under the item, completed ones included.
 
 `rtmcli complete`, `rtmcli delete`, `rtmcli add --parent` and `rtmcli move` take the numbers
-`rtmcli list` prints; `complete` with a date filter takes those of `list` with that filter, and `delete -c`
-those of `list -c`.
+`rtmcli list` prints; `complete` with a date filter takes those of `list` with that filter, `delete -c`
+those of `list -c`, and `--filter` those of `list` with the filters it is given (see "Projects and
+contexts").
 
 The desktop app shows the same tree: each sub-item is indented under its parent and sorted among
 its parent's sub-items by due date and priority. An item whose parent a view setting or the tag

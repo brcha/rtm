@@ -59,16 +59,23 @@ enum Commands {
         /// Todo description in Todo.txt format
         description: String,
 
-        /// Add it as a sub-item of this item: its number as shown by `list`, or its UUID
+        /// Add it as a sub-item of this item: its number as shown by `list` (with --filter, by
+        /// `list` with those filters), or its UUID
         #[arg(short, long, value_name = "ID")]
         parent: Option<String>,
+
+        /// The filters given to `list` when the number was read from a filtered list, as one
+        /// argument, for example --filter '+work today'
+        #[arg(long, value_name = "FILTERS", requires = "parent")]
+        filter: Option<String>,
     },
     /// Move an item and its sub-items under another item, or to the top level
     Move {
-        /// Item number as shown by `list`, or a UUID
+        /// Item number as shown by `list` (with --filter, by `list` with those filters), or a UUID
         id: String,
 
-        /// Move it under this item: its number as shown by `list`, or its UUID
+        /// Move it under this item: its number as shown by `list` (with --filter, by `list` with
+        /// those filters), or its UUID
         #[arg(
             short,
             long,
@@ -81,23 +88,40 @@ enum Commands {
         /// Move it to the top level
         #[arg(long)]
         top: bool,
+
+        /// The filters given to `list` when the number was read from a filtered list, as one
+        /// argument, for example --filter '+work today'
+        #[arg(long, value_name = "FILTERS")]
+        filter: Option<String>,
     },
     /// Complete items and their sub-items, by filter or identifier
     Complete {
-        /// First arg: filter or identifier
+        /// First arg: filter or identifier; a number is the one `list` shows (with --filter, the
+        /// one `list` shows with those filters)
         arg1: String,
 
         /// Second arg: optional index or identifier
         arg2: Option<String>,
+
+        /// The filters given to `list` when the number was read from a filtered list, as one
+        /// argument, for example --filter '+work today'
+        #[arg(long, value_name = "FILTERS")]
+        filter: Option<String>,
     },
     /// Delete an item and its sub-items
     Delete {
-        /// Item number as shown by `list` (or `list -c` with -c), or a UUID
+        /// Item number as shown by `list` (or `list -c` with -c; with --filter, by `list` with
+        /// those filters), or a UUID
         id: String,
 
         /// The number counts completed items
         #[arg(short, long)]
         completed: bool,
+
+        /// The filters given to `list` when the number was read from a filtered list, as one
+        /// argument, for example --filter '+work today'
+        #[arg(long, value_name = "FILTERS")]
+        filter: Option<String>,
 
         /// Do not ask for confirmation
         #[arg(short, long)]
@@ -501,7 +525,7 @@ fn parse_filter(s: &str) -> Option<DateFilter> {
 
 /// The rows `list` prints, in tree order: the open or the `completed` items that carry every one
 /// of `projects` and `contexts` and match the date `filter` today. An item number is a place in
-/// these rows, counted from 1; `list`, `complete` and `delete` all take their numbers from here.
+/// these rows, counted from 1; `list` and every command that takes a number take them from here.
 fn list_rows(
     lib: &TodoLibrary,
     completed: bool,
@@ -519,32 +543,57 @@ fn list_rows(
 }
 
 /// The index of the item `id` names: a number is a row of `list` (of `list -c` with `completed`),
-/// a UUID is the first item in the file that has it. Exits 1 with the reason otherwise.
-fn item_by_id(lib: &TodoLibrary, id: &str, completed: bool) -> usize {
+/// with `filters` a row of `list` with those filters. A UUID is the first item in the file that has
+/// it, with `filters` the one of those rows. Exits 1 with the reason otherwise.
+fn item_by_id(lib: &TodoLibrary, id: &str, completed: bool, filters: Option<&Filters>) -> usize {
+    let rows = || match filters {
+        Some((filter, projects, contexts)) => list_rows(
+            lib,
+            completed,
+            filter.unwrap_or_default(),
+            projects,
+            contexts,
+        ),
+        None => list_rows(lib, completed, DateFilter::All, &[], &[]),
+    };
     if let Ok(n) = id.parse::<usize>() {
-        let rows = list_rows(lib, completed, DateFilter::All, &[], &[]);
+        let rows = rows();
         if n == 0 || n > rows.len() {
             eprintln!("Error: Invalid index: {}", n);
             std::process::exit(1);
         }
         rows[n - 1].index
     } else if let Ok(uuid) = id.parse::<uuid::Uuid>() {
-        lib.list_items()
-            .iter()
-            .position(|item| item.uuid == Some(uuid))
-            .unwrap_or_else(|| {
+        let found = if filters.is_some() {
+            rows()
+                .iter()
+                .map(|row| row.index)
+                .find(|&i| lib.items[i].uuid == Some(uuid))
+        } else {
+            lib.list_items()
+                .iter()
+                .position(|item| item.uuid == Some(uuid))
+        };
+        found.unwrap_or_else(|| {
+            if filters.is_some() {
+                eprintln!("Error: UUID {} is not in the filtered list", uuid);
+            } else {
                 eprintln!("Error: UUID {} not found", uuid);
-                std::process::exit(1);
-            })
+            }
+            std::process::exit(1);
+        })
     } else {
         eprintln!("Error: Invalid arg: {}", id);
         std::process::exit(1);
     }
 }
 
+/// The date filter, projects and contexts of `list`'s terms.
+type Filters = (Option<DateFilter>, Vec<TodoProject>, Vec<TodoContext>);
+
 /// Sorts `list`'s terms into its date filter, projects and contexts, or exits 2 on an unknown
 /// term or a second date filter.
-fn list_filters(terms: &[String]) -> (Option<DateFilter>, Vec<TodoProject>, Vec<TodoContext>) {
+fn list_filters(terms: &[String]) -> Filters {
     let mut filter: Option<(&str, DateFilter)> = None;
     let mut projects = Vec::new();
     let mut contexts = Vec::new();
@@ -570,6 +619,12 @@ fn list_filters(terms: &[String]) -> (Option<DateFilter>, Vec<TodoProject>, Vec<
     (filter.map(|(_, date)| date), projects, contexts)
 }
 
+/// The filters of a `--filter` value: the terms given to `list`, as one argument.
+fn option_filters(value: &str) -> Filters {
+    let terms: Vec<String> = value.split_whitespace().map(String::from).collect();
+    list_filters(&terms)
+}
+
 fn main() {
     let cli = Cli::parse();
     // Before the file and its repository are looked at: the check reads no file and syncs nothing.
@@ -582,8 +637,34 @@ fn main() {
         mcp(cli.file, cli.no_sync, cli.vcs);
     }
     // Before the repository is looked at, so a usage error never commits, syncs or hints first.
-    let list_filters = match &cli.command {
+    let filters = match &cli.command {
         Commands::List { filters, .. } => Some(list_filters(filters)),
+        Commands::Complete {
+            arg1,
+            arg2,
+            filter: Some(filter),
+        } => {
+            if parse_filter(arg1).is_some() || arg2.is_some() {
+                eprintln!(
+                    "Error: with --filter, complete takes one number or UUID; put the date filter \
+                     inside --filter"
+                );
+                std::process::exit(2);
+            }
+            Some(option_filters(filter))
+        }
+        Commands::Delete {
+            filter: Some(filter),
+            ..
+        }
+        | Commands::Add {
+            filter: Some(filter),
+            ..
+        }
+        | Commands::Move {
+            filter: Some(filter),
+            ..
+        } => Some(option_filters(filter)),
         _ => None,
     };
     let file_name = cli
@@ -619,7 +700,7 @@ fn main() {
 
     match cli.command {
         Commands::List { completed, .. } => {
-            let (filter, projects, contexts) = list_filters.expect("parsed for list above");
+            let (filter, projects, contexts) = filters.expect("parsed for list above");
             if let Some(repo) = repo {
                 repo.sync();
             }
@@ -676,6 +757,7 @@ fn main() {
         Commands::Add {
             description,
             parent,
+            ..
         } => {
             if let Err(e) = TodoItem::check_one_line(&description) {
                 eprintln!("Error: {e}");
@@ -696,7 +778,8 @@ fn main() {
                     eprintln!("Error loading file '{}': {}", file_name, e);
                     std::process::exit(1);
                 }
-                let target = lib.list_items()[item_by_id(&lib, id, false)].clone();
+                let target =
+                    lib.list_items()[item_by_id(&lib, id, false, filters.as_ref())].clone();
                 pull_and_reload(repo, &mut lib, &file_name);
                 Some((find_again(&lib, &target, &[]), target))
             } else {
@@ -733,7 +816,9 @@ fn main() {
                 repo.commit_and_sync(&format!("rtm: add {description}"));
             }
         }
-        Commands::Move { id, parent, top } => {
+        Commands::Move {
+            id, parent, top, ..
+        } => {
             if let Err(e) = lib.load() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
@@ -741,8 +826,9 @@ fn main() {
             // Both items are resolved against the file before the pull, then looked up again
             // after it.
             let parent = if top { None } else { parent };
-            let index = item_by_id(&lib, &id, false);
-            let parent_index = parent.map(|parent| item_by_id(&lib, &parent, false));
+            let index = item_by_id(&lib, &id, false, filters.as_ref());
+            let parent_index =
+                parent.map(|parent| item_by_id(&lib, &parent, false, filters.as_ref()));
             let same = parent_index == Some(index);
             let target = lib.list_items()[index].clone();
             let parent_target = parent_index.map(|p| lib.list_items()[p].clone());
@@ -790,7 +876,7 @@ fn main() {
                 repo.commit_and_sync(&format!("rtm: move {}", target.without_links()));
             }
         }
-        Commands::Complete { arg1, arg2 } => {
+        Commands::Complete { arg1, arg2, .. } => {
             if let Err(e) = lib.load() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
@@ -800,7 +886,9 @@ fn main() {
             let mut indices_to_complete = Vec::new();
 
             let arg1_ref = &arg1;
-            if let Some(filter) = parse_filter(arg1_ref) {
+            if filters.is_some() {
+                indices_to_complete.push(item_by_id(&lib, arg1_ref, false, filters.as_ref()));
+            } else if let Some(filter) = parse_filter(arg1_ref) {
                 let filtered_indices: Vec<usize> = list_rows(&lib, false, filter, &[], &[])
                     .iter()
                     .map(|row| row.index)
@@ -920,14 +1008,16 @@ fn main() {
                 println!("No items matched the criteria");
             }
         }
-        Commands::Delete { id, completed, yes } => {
+        Commands::Delete {
+            id, completed, yes, ..
+        } => {
             if let Err(e) = lib.load() {
                 eprintln!("Error loading file '{}': {}", file_name, e);
                 std::process::exit(1);
             }
 
             let items = lib.list_items();
-            let index = item_by_id(&lib, &id, completed);
+            let index = item_by_id(&lib, &id, completed, filters.as_ref());
 
             // Resolved against the file before the pull, then looked up again after it.
             let target = items[index].clone();
