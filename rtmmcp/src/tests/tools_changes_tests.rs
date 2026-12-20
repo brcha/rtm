@@ -255,6 +255,34 @@ fn test_delete_removes_sub_items_and_lists_them() {
 }
 
 #[test]
+fn test_delete_lists_the_removed_items_as_a_tree() {
+    let text = include_str!("../../../todotxt/tests/fixtures/item_tree.txt");
+    let fixture: Vec<&str> = text.lines().collect();
+    let source = source_with(text);
+    let result = delete_item(&source, 5, fixture[4]).unwrap();
+    // (depth, fixture index): a sub-item under its parent, though the file holds it before.
+    let tree = [(0, 4), (1, 3), (1, 6), (2, 0), (2, 7), (1, 8)];
+    let listed: Vec<String> = tree
+        .iter()
+        .map(|&(depth, i)| format!("{}{}", "  ".repeat(depth), fixture[i]))
+        .collect();
+    assert_eq!(
+        result,
+        format!(
+            "Deleted 6 items (the item and its sub-items):\n{}",
+            listed.join("\n")
+        )
+    );
+    let gone = [0, 3, 4, 6, 7, 8];
+    let left: Vec<&str> = (0..fixture.len())
+        .filter(|i| !gone.contains(i))
+        .map(|i| fixture[i])
+        .collect();
+    assert_eq!(lines(&source), left);
+    remove(source);
+}
+
+#[test]
 fn test_writes_at_once_all_land() {
     let source = source_with("");
     let writers: Vec<_> = (0..8)
