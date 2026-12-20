@@ -2,6 +2,7 @@
 
 Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul only.
 
+- `Change` is the only wording of rtm's commit messages; it names an item by its line without `uuid:` and `sub:`, an archived one by its description.
 - VCSs are driven through their executables (`git`, `pijul`); never link a Git or Pijul library.
 - `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.

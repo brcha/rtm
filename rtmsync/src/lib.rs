@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+mod change;
 mod executable;
+
+pub use change::Change;
 
 type Cause = Box<dyn std::error::Error + Send + Sync>;
 
