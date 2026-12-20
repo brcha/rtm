@@ -26,12 +26,12 @@ fn the_commit_message_names_one_item_or_counts_them() {
         cutoff,
         archived: vec![item("x 2026-01-02 Pay rent +Home")],
     };
-    assert_eq!(one.describe(), "rtm: archive Pay rent");
+    assert_eq!(one.describe().unwrap().to_string(), "rtm: archive Pay rent");
     let two = Change::Archive {
         cutoff,
         archived: vec![item("x Pay rent"), item("x Call mom")],
     };
-    assert_eq!(two.describe(), "rtm: archive 2 items");
+    assert_eq!(two.describe().unwrap().to_string(), "rtm: archive 2 items");
 }
 
 #[test]

@@ -417,13 +417,13 @@ impl App {
             return;
         };
         if yes {
-            let message = repo.commit_message(question);
+            let change = repo.outside_change(question);
             let path = file.loaded_path();
             if let Some(joined) = find_repo(&mut self.repos, file.repo.as_ref()) {
                 joined.worker.found_remote(repo.remote());
                 if let Some(path) = path {
                     // The worker takes the lock itself.
-                    joined.worker.commit(vec![path], message, None, false);
+                    joined.worker.commit(vec![path], change, None, false);
                 }
             }
             self.sync_repo(&repo.key(), Instant::now());
@@ -510,9 +510,12 @@ impl App {
         if let Some(repo) = find_repo(&mut self.repos, file.repo.as_ref()) {
             // The worker takes the lock itself; the archive is written after this commit, as
             // `flush` waits for an idle worker.
-            let message = "rtm: commit outside changes".to_owned();
-            repo.worker
-                .commit(vec![library.archive_path()], message, None, false);
+            repo.worker.commit(
+                vec![library.archive_path()],
+                rtmsync::Change::OutsideChanges,
+                None,
+                false,
+            );
         }
         file.queue_archive(cutoff);
         self.flush();
@@ -3026,7 +3029,9 @@ impl OpenFile {
             if matches!(change, Change::Archive { .. }) {
                 files.push(library.archive_path());
             }
-            repo.worker.commit(files, change.describe(), lock, unlocked);
+            if let Some(described) = change.describe() {
+                repo.worker.commit(files, described, lock, unlocked);
+            }
         }
         true
     }
@@ -3050,7 +3055,7 @@ impl OpenFile {
         self.pending.retain(|change| {
             let redone = change.redo(library);
             if !redone {
-                dropped.push(change.describe());
+                dropped.extend(change.describe().map(|change| change.to_string()));
             }
             redone
         });
@@ -3543,34 +3548,29 @@ impl Change {
         }
     }
 
-    /// The commit message: what was done and the item's description, without dates or tags.
-    fn describe(&self) -> String {
-        match self {
-            Change::Add(item) | Change::AddSub { item, .. } => {
-                format!("rtm: add {}", item.description)
-            }
-            Change::Toggle { item, .. } if item.done => {
-                format!("rtm: uncomplete {}", item.description)
-            }
-            Change::Toggle { item, .. } => format!("rtm: complete {}", item.description),
-            Change::SetParent { item, .. } => format!("rtm: move {}", item.description),
-            Change::Edit { original, .. } => format!("rtm: edit {}", original.description),
-            Change::Delete { original, .. } => format!("rtm: delete {}", original.description),
-            Change::MoveIn { items, from, .. } => {
-                let description = items.first().map_or("", |item| item.description.as_str());
-                format!("rtm: move {description} from {from}")
-            }
-            Change::MoveOut { original, to, .. } => {
-                format!("rtm: move {} to {to}", original.description)
-            }
-            Change::Archive { archived, .. } => match archived.as_slice() {
-                [item] => format!("rtm: archive {}", item.description),
-                items => format!("rtm: archive {} items", items.len()),
+    /// What the commit of this change says, from copies of its items; `None` for a move of no
+    /// items, which writes nothing.
+    fn describe(&self) -> Option<rtmsync::Change> {
+        Some(match self {
+            Change::Add(item) | Change::AddSub { item, .. } => rtmsync::Change::Add(item.clone()),
+            Change::Toggle { item, .. } if item.done => rtmsync::Change::Uncomplete(item.clone()),
+            Change::Toggle { item, .. } => rtmsync::Change::Complete(item.clone()),
+            Change::SetParent { item, .. } => rtmsync::Change::Move(item.clone()),
+            Change::Edit { original, .. } => rtmsync::Change::Edit(original.clone()),
+            Change::Delete { original, .. } => rtmsync::Change::Delete(original.clone()),
+            Change::MoveIn { items, from, .. } => rtmsync::Change::MoveFrom {
+                item: items.first()?.clone(),
+                from: from.clone(),
             },
-            Change::RemoveRepeatedUuids => "rtm: remove repeated uuids".to_owned(),
-            Change::RemoveLinkCycles => "rtm: remove link cycles".to_owned(),
-            Change::RemoveMissingParents => "rtm: remove missing parents".to_owned(),
-        }
+            Change::MoveOut { original, to, .. } => rtmsync::Change::MoveTo {
+                item: original.clone(),
+                to: to.clone(),
+            },
+            Change::Archive { archived, .. } => rtmsync::Change::Archive(archived.clone()),
+            Change::RemoveRepeatedUuids => rtmsync::Change::RemoveRepeatedUuids,
+            Change::RemoveLinkCycles => rtmsync::Change::RemoveLinkCycles,
+            Change::RemoveMissingParents => rtmsync::Change::RemoveMissingParents,
+        })
     }
 }
 

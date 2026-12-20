@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
-use rtmsync::{Checked, Refusal, State, Vcs};
+use rtmsync::{Change, Checked, Refusal, State, Vcs};
 
 use crate::config::AppConfig;
 
@@ -136,7 +136,7 @@ enum Job {
     /// commit is too, as waiting for it could keep the next change from being written.
     Commit {
         files: Vec<PathBuf>,
-        message: String,
+        change: Box<Change>,
         lock: Option<todotxt::WriteLock>,
         unlocked: bool,
     },
@@ -217,7 +217,7 @@ impl Worker {
                     }
                     Job::Commit {
                         files,
-                        message,
+                        change,
                         lock,
                         unlocked,
                     } => {
@@ -229,7 +229,7 @@ impl Worker {
                                 .and_then(Result::ok)
                         });
                         let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                        let committed = vcs.commit_files(&paths, &message);
+                        let committed = vcs.commit_files(&paths, &change.to_string());
                         drop(lock);
                         match committed {
                             Ok(()) => Done::Committed,
@@ -289,14 +289,14 @@ impl Worker {
         self.remote |= remote;
     }
 
-    /// Queues one commit of the saved `files` (the todo file first) with `message`. Local only:
+    /// Queues one commit of the saved `files` (the todo file first) worded by `change`. Local only:
     /// the next sync pushes it. `lock` is the write lock taken for the write, released once the
     /// commit is done; without one the worker takes it, unless `unlocked` says the write was made
     /// without it.
     pub fn commit(
         &mut self,
         files: Vec<PathBuf>,
-        message: String,
+        change: Change,
         lock: Option<todotxt::WriteLock>,
         unlocked: bool,
     ) {
@@ -304,7 +304,7 @@ impl Worker {
             .jobs
             .send(Job::Commit {
                 files,
-                message,
+                change: Box::new(change),
                 lock,
                 unlocked,
             })
@@ -378,14 +378,11 @@ impl Repo {
         }
     }
 
-    /// rtmcli's message for committing what `question` asked about.
-    pub fn commit_message(&self, question: Question) -> String {
+    /// The change that commits what `question` asked about.
+    pub fn outside_change(&self, question: Question) -> Change {
         match question {
-            Question::Modified => "rtm: commit outside changes".to_owned(),
-            Question::Untracked => format!(
-                "rtm: track {}",
-                self.file.file_name().unwrap_or_default().to_string_lossy()
-            ),
+            Question::Modified => Change::OutsideChanges,
+            Question::Untracked => Change::Track(self.file.clone()),
         }
     }
 }

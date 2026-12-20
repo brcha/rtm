@@ -2,7 +2,7 @@ use super::support_tests::*;
 use super::*;
 
 #[test]
-fn a_commit_message_names_only_the_description() {
+fn a_commit_message_names_the_line_of_the_item() {
     let item: TodoItem = "(A) 2026-10-30 Pay bill +Home @online due:2026-11-01 rec:w"
         .parse()
         .unwrap();
@@ -12,7 +12,34 @@ fn a_commit_message_names_only_the_description() {
         seed: Uuid::new_v4(),
         completing: Vec::new(),
     };
-    assert_eq!(change.describe(), "rtm: complete Pay bill");
+    assert_eq!(
+        change.describe().unwrap().to_string(),
+        "rtm: complete (A) 2026-10-30 Pay bill +Home @online due:2026-11-01 rec:w"
+    );
+}
+
+#[test]
+fn a_move_in_is_described_by_the_first_of_its_items() {
+    let item = |line: &str| line.parse::<TodoItem>().unwrap();
+    let change = Change::MoveIn {
+        items: vec![item("One due:2026-12-24"), item("Two")],
+        from: "Work".to_owned(),
+        id: 1,
+    };
+    assert_eq!(
+        change.describe().unwrap().to_string(),
+        "rtm: move One due:2026-12-24 from Work"
+    );
+}
+
+#[test]
+fn a_move_in_of_no_items_is_not_described() {
+    let change = Change::MoveIn {
+        items: Vec::new(),
+        from: "Work".to_owned(),
+        id: 1,
+    };
+    assert!(change.describe().is_none());
 }
 
 /// A recurring item and its sub-item.
@@ -345,7 +372,7 @@ fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
     assert_eq!(errors(&app), Vec::<&str>::new());
     assert_eq!(
         subjects(&dir.join("a"), 2),
-        "rtm: complete Vacuum\nrtm: complete Clean"
+        format!("rtm: complete {today} Vacuum\nrtm: complete Clean rec:1w")
     );
     let _ = std::fs::remove_dir_all(dir);
 }
