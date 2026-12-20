@@ -282,7 +282,10 @@ fn test_a_change_of_a_synced_file_is_committed() {
     let source = synced_source();
     add_item(&source, "2026-01-01 Pay rent").unwrap();
     let dir = source.path.parent().unwrap();
-    assert_eq!(git(dir, &["log", "-1", "--format=%s"]), "rtm: add Pay rent");
+    assert_eq!(
+        git(dir, &["log", "-1", "--format=%s"]),
+        "rtm: add 2026-01-01 Pay rent"
+    );
     assert_eq!(git(dir, &["status", "--porcelain", "todo.txt"]), "");
     remove(source);
 }

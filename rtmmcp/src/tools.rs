@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use chrono::{Local, NaiveDate};
+use rtmsync::Change;
 use todotxt::{
     DateFilter, SetParentError, TodoContext, TodoItem, TodoLibrary, TodoProject, WriteLock,
 };
@@ -117,11 +118,11 @@ pub(crate) fn add_item(source: &Source, line: &str) -> Result<String, String> {
     item.check_links(None)
         .map_err(|e| cannot_be_saved(line, e))?;
     write(source, true, None, |lib| {
-        let message = format!("rtm: add {}", item.description);
+        let change = Change::Add(item.clone());
         lib.add_item(item);
         let i = lib.items.len() - 1;
         Ok((
-            Some(message),
+            Some(change),
             format!("Added {}", numbered(i, &lib.items[i])),
         ))
     })
@@ -140,12 +141,12 @@ pub(crate) fn add_sub_item(
         .map_err(|e| cannot_be_saved(line, e))?;
     write(source, false, None, |lib| {
         let parent = find(lib, number, text)?;
-        let message = format!("rtm: add {}", item.description);
+        let change = Change::Add(item.clone());
         lib.add_sub_item(parent, item, None)
             .map_err(|e| format!("Item {} cannot be the parent: {e}.", parent + 1))?;
         let i = lib.items.len() - 1;
         Ok((
-            Some(message),
+            Some(change),
             format!(
                 "Added {}\nParent: {}",
                 numbered(i, &lib.items[i]),
@@ -161,7 +162,7 @@ pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Resul
         if lib.items[i].done {
             return Err(format!("Item {} is already completed.", i + 1));
         }
-        let message = format!("rtm: complete {}", lib.items[i].without_links());
+        let change = Change::Complete(lib.items[i].clone());
         let completion = lib.complete_item(i).unwrap_or_default();
         let mut result = match completion.completed.as_slice() {
             [_] => format!("Completed {}", numbered(i, &lib.items[i])),
@@ -174,7 +175,7 @@ pub(crate) fn complete_item(source: &Source, number: usize, text: &str) -> Resul
         for next in completion.next {
             result.push_str(&format!("\nNext: {}", numbered(next, &lib.items[next])));
         }
-        Ok((Some(message), result))
+        Ok((Some(change), result))
     })
 }
 
@@ -188,7 +189,7 @@ pub(crate) fn uncomplete_item(
         if !lib.items[i].done {
             return Err(format!("Item {} is not completed.", i + 1));
         }
-        let message = format!("rtm: uncomplete {}", lib.items[i].without_links());
+        let change = Change::Uncomplete(lib.items[i].clone());
         let result = match lib.uncomplete_item(i).unwrap_or_default().as_slice() {
             [_] => format!("Reopened {}", numbered(i, &lib.items[i])),
             several => format!(
@@ -197,7 +198,7 @@ pub(crate) fn uncomplete_item(
                 numbered_lines(lib, several)
             ),
         };
-        Ok((Some(message), result))
+        Ok((Some(change), result))
     })
 }
 
@@ -218,10 +219,10 @@ pub(crate) fn edit_item(
         new.creation_date = new.creation_date.or(old.creation_date);
         new.uuid = new.uuid.or(old.uuid);
         new.sub = new.sub.or(old.sub);
-        let message = format!("rtm: edit {}", old.without_links());
+        let change = Change::Edit(old.clone());
         lib.replace_item(i, new);
         Ok((
-            Some(message),
+            Some(change),
             format!("Changed {}", numbered(i, &lib.items[i])),
         ))
     })
@@ -243,7 +244,7 @@ pub(crate) fn move_item(
             .map(|(number, text)| find(lib, number, text))
             .transpose()?;
         let kept = lib.items[i].sub;
-        let message = format!("rtm: move {}", lib.items[i].without_links());
+        let change = Change::Move(lib.items[i].clone());
         let sub = lib
             .set_parent(i, parent, None)
             .map_err(|e| match (e, parent) {
@@ -273,14 +274,14 @@ pub(crate) fn move_item(
                 numbered(i, &lib.items[i])
             ),
         };
-        Ok((Some(message), result))
+        Ok((Some(change), result))
     })
 }
 
 pub(crate) fn delete_item(source: &Source, number: usize, text: &str) -> Result<String, String> {
     write(source, false, None, |lib| {
         let i = find(lib, number, text)?;
-        let message = format!("rtm: delete {}", lib.items[i].without_links());
+        let change = Change::Delete(lib.items[i].clone());
         let removed = lib.remove_item(i).unwrap_or_default();
         let lines: Vec<String> = removed.iter().map(TodoItem::to_string).collect();
         let result = if lines.len() == 1 {
@@ -292,7 +293,7 @@ pub(crate) fn delete_item(source: &Source, number: usize, text: &str) -> Result<
                 lines.join("\n")
             )
         };
-        Ok((Some(message), result))
+        Ok((Some(change), result))
     })
 }
 
@@ -317,14 +318,10 @@ pub(crate) fn archive_items(source: &Source, cutoff: Option<NaiveDate>) -> Resul
         let archived = lib
             .archive(cutoff)
             .map_err(|e| format!("Cannot write '{}': {e}.", archive.display()))?;
-        let message = match archived.as_slice() {
-            [] => {
-                let none = format!("No items to archive in '{}'.", source.path.display());
-                return Ok((None, counted(none)));
-            }
-            [one] => format!("rtm: archive {}", one.description),
-            many => format!("rtm: archive {} items", many.len()),
-        };
+        if archived.is_empty() {
+            let none = format!("No items to archive in '{}'.", source.path.display());
+            return Ok((None, counted(none)));
+        }
         let lines: Vec<String> = archived.iter().map(TodoItem::to_string).collect();
         let result = format!(
             "Archived {} item(s) to '{}':\n{}",
@@ -332,14 +329,14 @@ pub(crate) fn archive_items(source: &Source, cutoff: Option<NaiveDate>) -> Resul
             archive.display(),
             lines.join("\n")
         );
-        Ok((Some(message), counted(result)))
+        Ok((Some(Change::Archive(archived)), counted(result)))
     })
 }
 
 /// One change: holds the write lock (on the file's repository, `rtmsync::lock_target`) from before
 /// the repository check (another rtm process between its save and its commit would look like an
 /// outside change) until after the push; pulls, loads, applies `change`, saves, commits and pushes.
-/// `change` returns the commit message and the result, or a refusal; no message means it changed
+/// `change` returns the `Change` to commit and the result, or a refusal; `None` means it changed
 /// nothing, so nothing is saved or committed. With `may_create`, a missing file starts empty. An
 /// `archive` the change writes too is checked for outside changes first and committed with the
 /// file.
@@ -347,7 +344,7 @@ fn write(
     source: &Source,
     may_create: bool,
     archive: Option<&Path>,
-    change: impl FnOnce(&mut TodoLibrary) -> Result<(Option<String>, String), String>,
+    change: impl FnOnce(&mut TodoLibrary) -> Result<(Option<Change>, String), String>,
 ) -> Result<String, String> {
     // Everything up to the save refuses the change and leaves the file as it was.
     let refused = |e: String| format!("{e} Nothing was changed.");
@@ -370,8 +367,8 @@ fn write(
     if let Some(message) = broken_links_message(&lib) {
         return Err(refused(message));
     }
-    let (message, result) = change(&mut lib).map_err(refused)?;
-    let Some(message) = message else {
+    let (changed, result) = change(&mut lib).map_err(refused)?;
+    let Some(changed) = changed else {
         return Ok(std::iter::once(result)
             .chain(repo.notes)
             .collect::<Vec<_>>()
@@ -382,7 +379,7 @@ fn write(
     if let Some(archive) = archive {
         repo.note_if_ignored(archive);
     }
-    repo.commit_and_push(archive.as_slice(), &message);
+    repo.commit_and_push(archive.as_slice(), &changed);
     Ok(std::iter::once(result)
         .chain(repo.notes)
         .collect::<Vec<_>>()
