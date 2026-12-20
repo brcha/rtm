@@ -193,6 +193,44 @@ fn complete_with_a_date_filter_takes_the_number_of_that_list() {
 }
 
 #[test]
+fn complete_prints_the_items_it_completes_as_a_tree() {
+    let fixture: Vec<&str> = include_str!("../../todotxt/tests/fixtures/item_tree.txt")
+        .lines()
+        .collect();
+    let file = todo_file("complete-shared-tree", &fixture.join("\n"));
+    let name = file.display();
+    assert_eq!(
+        rows(&rtmcli(&file, &["list"]))[1],
+        format!(" 2.   {}", fixture[4])
+    );
+    let output = rtmcli(&file, &["complete", "2"]);
+    assert!(output.status.success(), "{output:?}");
+    let today = today();
+    let done = |i: usize| format!("x {today} {}", fixture[i]);
+    // The completed Measure the floor (line 8) is not printed: the count is 5, not the 6 that
+    // delete takes.
+    let mut expected = vec![format!("Completed 5 item(s) in '{name}':"), done(4)];
+    for (depth, i) in [(1, 3), (1, 6), (2, 0), (2, 7)] {
+        expected.push(format!("{}{}", "  ".repeat(depth), done(i)));
+    }
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
+    let after: Vec<String> = fixture
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            if [0, 3, 4, 6, 7].contains(&i) {
+                done(i)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert_eq!(file_lines(&file), after);
+    cleanup(&file);
+}
+
+#[test]
 fn delete_takes_the_number_list_prints() {
     let file = todo_file("delete", &tree());
     let mut expected = file_lines(&file);

@@ -208,7 +208,7 @@ fn complete_of_a_parent_completes_and_prints_its_tree() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         format!(
-            "Completed 3 item(s) in '{}':\n{house}\n  {vacuum}\n  {bag}\n",
+            "Completed 3 item(s) in '{}':\n{house}\n  {vacuum}\n    {bag}\n",
             file.display()
         )
     );

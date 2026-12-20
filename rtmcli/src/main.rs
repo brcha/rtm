@@ -977,11 +977,11 @@ fn main() {
                 [one] => Some(lib.list_items()[*one].without_links()),
                 _ => None,
             };
-            let trees: Vec<(usize, Vec<usize>)> = tops
+            let trees: Vec<Vec<usize>> = tops
                 .into_iter()
-                .map(|top| (top, lib.complete_item(top).unwrap().completed))
+                .map(|top| lib.complete_item(top).unwrap().completed)
                 .collect();
-            let count: usize = trees.iter().map(|(_, completed)| completed.len()).sum();
+            let count: usize = trees.iter().map(Vec::len).sum();
 
             if !indices_to_complete.is_empty() {
                 if let Err(e) = lib.save() {
@@ -989,10 +989,10 @@ fn main() {
                     std::process::exit(1);
                 }
                 println!("Completed {count} item(s) in '{file_name}':");
-                for (top, completed) in &trees {
-                    println!("{}", lib.list_items()[*top]);
-                    for &i in completed.iter().filter(|&i| i != top) {
-                        println!("  {}", lib.list_items()[i]);
+                // Only what this call completed, so the lines match the count.
+                for completed in &trees {
+                    for row in lib.tree_order(completed) {
+                        println!("{}{}", "  ".repeat(row.depth), lib.items[row.index]);
                     }
                 }
                 let change = match only {
