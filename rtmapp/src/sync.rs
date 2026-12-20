@@ -132,11 +132,13 @@ enum Job {
     Check { root: PathBuf, file: PathBuf },
     /// `files`: the todo file first, then any other file of the same change (its archive).
     /// `lock`: the write lock the app took for the write being committed; the worker takes it
-    /// itself when there is none.
+    /// itself when there is none, unless `unlocked`: the write was made without the lock, so the
+    /// commit is too, as waiting for it could keep the next change from being written.
     Commit {
         files: Vec<PathBuf>,
         message: String,
         lock: Option<todotxt::WriteLock>,
+        unlocked: bool,
     },
     /// The state of the archive of the todo file `file`, before archiving to it.
     ArchiveState { file: PathBuf, archive: PathBuf },
@@ -217,11 +219,14 @@ impl Worker {
                         files,
                         message,
                         lock,
+                        unlocked,
                     } => {
                         let file = files[0].clone();
                         // Held until the commit is done, then released.
                         let lock = lock.or_else(|| {
-                            todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).ok()
+                            (!unlocked)
+                                .then(|| todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)))
+                                .and_then(Result::ok)
                         });
                         let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
                         let committed = vcs.commit_files(&paths, &message);
@@ -286,12 +291,14 @@ impl Worker {
 
     /// Queues one commit of the saved `files` (the todo file first) with `message`. Local only:
     /// the next sync pushes it. `lock` is the write lock taken for the write, released once the
-    /// commit is done; without one the worker takes it.
+    /// commit is done; without one the worker takes it, unless `unlocked` says the write was made
+    /// without it.
     pub fn commit(
         &mut self,
         files: Vec<PathBuf>,
         message: String,
         lock: Option<todotxt::WriteLock>,
+        unlocked: bool,
     ) {
         if self
             .jobs
@@ -299,6 +306,7 @@ impl Worker {
                 files,
                 message,
                 lock,
+                unlocked,
             })
             .is_ok()
         {

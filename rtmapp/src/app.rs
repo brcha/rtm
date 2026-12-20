@@ -102,8 +102,8 @@ pub struct App {
     /// focus at the last frame (gaining it checks at once).
     next_disk_check: Instant,
     focused: bool,
-    /// Set on exit once the wait for another process's write lock is over: the changes are written
-    /// without it rather than lost.
+    /// Set on exit once the wait for another process's write lock is over, and kept until the exit
+    /// is done: the changes are written, and committed, without it rather than lost.
     write_unlocked: bool,
     /// The exit sequence, from the moment the app starts to leave (`exit_step`).
     exit: Option<Exit>,
@@ -174,7 +174,8 @@ impl Exit {
 enum ExitStep {
     /// The outstanding jobs of the open files' repositories.
     Jobs,
-    /// Pending changes held back by another process's write lock.
+    /// Pending changes held back by another process's write lock, and the held changes still to
+    /// be committed one by one.
     Lock,
     /// The sync queued once everything is written.
     LastSync,
@@ -422,7 +423,7 @@ impl App {
                 joined.worker.found_remote(repo.remote());
                 if let Some(path) = path {
                     // The worker takes the lock itself.
-                    joined.worker.commit(vec![path], message, None);
+                    joined.worker.commit(vec![path], message, None, false);
                 }
             }
             self.sync_repo(&repo.key(), Instant::now());
@@ -511,7 +512,7 @@ impl App {
             // `flush` waits for an idle worker.
             let message = "rtm: commit outside changes".to_owned();
             repo.worker
-                .commit(vec![library.archive_path()], message, None);
+                .commit(vec![library.archive_path()], message, None, false);
         }
         file.queue_archive(cutoff);
         self.flush();
@@ -1016,29 +1017,43 @@ impl App {
                     });
                     repo.worker.busy() && now < exit.limit(&repo.worker, pending)
                 }),
+                // A file locked out, or changes held behind a commit that will write them one by
+                // one: the last sync is queued after every commit.
                 ExitStep::Lock => {
-                    self.files.iter().any(|file| file.locked_out.is_some()) && now < exit.save_until
+                    let held = self.repos.iter().any(|repo| {
+                        repo.worker.committing()
+                            && self.files.iter().any(|file| {
+                                file.repo.as_ref() == Some(&repo.key) && !file.pending.is_empty()
+                            })
+                    });
+                    (held || self.files.iter().any(|file| file.locked_out.is_some()))
+                        && now < exit.save_until
                 }
                 ExitStep::Closed => self
                     .closing
                     .iter()
                     .any(|worker| worker.busy() && now < exit.limit(worker, false)),
-                ExitStep::Done => break true,
+                ExitStep::Done => {
+                    self.write_unlocked = false;
+                    break true;
+                }
             };
             if waiting {
                 break false;
             }
             exit.step = match exit.step {
                 ExitStep::Jobs => ExitStep::Lock,
-                ExitStep::Lock => {
+                ExitStep::Lock if self.files.iter().any(|file| file.locked_out.is_some()) => {
                     // Past the wait for another process's write lock: written without it, as
-                    // before the lock existed. In a rare case that overwrites another process's
-                    // change, rather than losing the user's.
-                    if self.files.iter().any(|file| file.locked_out.is_some()) {
-                        self.write_unlocked = true;
-                        self.flush();
-                        self.write_unlocked = false;
-                    }
+                    // before the lock existed, and so is every change that follows, until the
+                    // exit is done. In a rare case that overwrites another process's change,
+                    // rather than losing the user's. No file is locked out after this, so the
+                    // step is left after at most one more wait.
+                    self.write_unlocked = true;
+                    self.flush();
+                    ExitStep::Lock
+                }
+                ExitStep::Lock => {
                     self.sync_now(now);
                     ExitStep::LastSync
                 }
@@ -2851,14 +2866,17 @@ impl OpenFile {
 
     /// Writes the pending changes and queues their commit on `repo`, the file's repository,
     /// unless it has a job outstanding: it may be a pull about to change the file, and the changes
-    /// are redone on what it brings. An item moved out of the file is removed from it on disk only
-    /// after its target was written: the move's id is in `delivered`, to which this file's arriving
-    /// moves are added once written. False when the write failed; the changes then stay pending.
+    /// are redone on what it brings. With a commit to follow, one change is written and committed
+    /// per call, so every commit holds one change; the next follows once the commit is done. An
+    /// archive not written yet comes last. An item moved out of the file is removed from it on disk
+    /// only after its target was written: the move's id is in `delivered`, to which this file's
+    /// arriving moves are added once written. False when the write failed; the changes then stay
+    /// pending.
     fn flush(
         &mut self,
         mut repo: Option<&mut RepoSync>,
         delivered: &mut Vec<u64>,
-        form: Option<&mut EditForm>,
+        mut form: Option<&mut EditForm>,
         unlocked: bool,
     ) -> bool {
         // Set again below if the lock is still held; a file skipped here is not waiting for it.
@@ -2901,7 +2919,7 @@ impl OpenFile {
             if self.recheck(repo.as_deref_mut()) {
                 return true;
             }
-            self.reload(form);
+            self.reload(form.as_deref_mut());
             // A failed read, or a file written again during it: no save over what was not read.
             if self.pending.is_empty() || self.changed_on_disk() {
                 return true;
@@ -2910,6 +2928,9 @@ impl OpenFile {
         let Some(library) = &mut self.library else {
             return true;
         };
+        // While the outside-changes question is open, a commit would take those changes (or add
+        // the untracked file) before the user answers; the write alone keeps the edit.
+        let commit = repo.is_some() && self.asking.is_none();
         let mut changes = std::mem::take(&mut self.pending);
         // Nothing is committed while the todo file's question is open, so the archive waits for
         // the answer; written now, it would look like an outside change to the archive later.
@@ -2922,6 +2943,19 @@ impl OpenFile {
                 .partition(|change| change.due_archive().is_some());
             self.pending = archives;
             changes = rest;
+        }
+        // One change per commit: the first that is not an archive still to be written; the others
+        // stay pending, and the archive comes when nothing else is.
+        let mut single = false;
+        if commit
+            && let Some(at) = changes
+                .iter()
+                .position(|change| change.due_archive().is_none())
+        {
+            let change = changes.remove(at);
+            self.pending.append(&mut changes);
+            changes.push(change);
+            single = true;
         }
         // The archive is written here, under the lock and with the worker idle, since
         // `TodoLibrary::archive` appends to it at once; the later cutoff covers an earlier one.
@@ -2940,31 +2974,59 @@ impl OpenFile {
         if changes.is_empty() {
             return true;
         }
-        if let Err(e) = library.save() {
-            self.error = Some(format!("{}: {e}", library.file_name));
-            // Tried again with the next flush, ahead of anything held back or added since.
-            changes.append(&mut self.pending);
-            self.pending = changes;
-            return false;
+        // The list in memory shows every pending change, so with others pending the change is
+        // written on the file as it is on disk, and the list stays as it is.
+        let others = single
+            && self
+                .pending
+                .iter()
+                .any(|change| change.due_archive().is_none());
+        let written = match changes.as_slice() {
+            [change] if others => {
+                let mut disk = TodoLibrary::new(library.file_name.clone());
+                disk.load().and_then(|()| {
+                    if change.redo(&mut disk) {
+                        disk.save().map(|()| true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+            }
+            _ => library.save().map(|()| true),
+        };
+        match written {
+            Ok(true) => {}
+            // The file no longer holds the change's item: read again, which redoes what still
+            // applies and names what it dropped.
+            Ok(false) => {
+                changes.append(&mut self.pending);
+                self.pending = changes;
+                self.reload(form);
+                return true;
+            }
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", library.file_name));
+                // Tried again with the next flush, ahead of anything held back or added since.
+                changes.append(&mut self.pending);
+                self.pending = changes;
+                return false;
+            }
         }
         self.seen = disk_state(&self.path);
         delivered.extend(changes.iter().filter_map(|change| match change {
             Change::MoveIn { id, .. } => Some(*id),
             _ => None,
         }));
-        // While the outside-changes question is open, a commit would take those changes (or add
-        // the untracked file) before the user answers; the write alone keeps the edit.
         // The lock goes with the commit and is released once it is done; with no commit queued it
         // is released here.
-        if let Some(repo) = repo.filter(|_| self.asking.is_none()) {
+        if let Some(repo) = repo.filter(|_| commit)
+            && let [change] = changes.as_slice()
+        {
             let mut files = vec![PathBuf::from(&library.file_name)];
-            if changes
-                .iter()
-                .any(|change| matches!(change, Change::Archive { .. }))
-            {
+            if matches!(change, Change::Archive { .. }) {
                 files.push(library.archive_path());
             }
-            repo.worker.commit(files, commit_message(&changes), lock);
+            repo.worker.commit(files, change.describe(), lock, unlocked);
         }
         true
     }
@@ -3560,17 +3622,6 @@ fn vcs_label(vcs: rtmsync::Vcs) -> &'static str {
     match vcs {
         rtmsync::Vcs::Git => "Git",
         rtmsync::Vcs::Pijul => "Pijul",
-    }
-}
-
-/// One change's own message, or a count with one line per change.
-fn commit_message(changes: &[Change]) -> String {
-    match changes {
-        [change] => change.describe(),
-        changes => {
-            let lines: Vec<_> = changes.iter().map(Change::describe).collect();
-            format!("rtm: {} changes\n\n{}", changes.len(), lines.join("\n"))
-        }
     }
 }
 
