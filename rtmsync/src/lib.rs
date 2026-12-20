@@ -80,19 +80,19 @@ impl Vcs {
         executable::has_remote(self, file)
     }
 
-    /// Commits the current content of `file`, and nothing else in its repository, with `message`.
-    /// An untracked file is added first; an unchanged or ignored file commits nothing.
-    pub fn commit(self, file: &Path, message: &str) -> Result<(), Error> {
-        self.commit_files(&[file], message)
+    /// Commits the current content of `file`, and nothing else in its repository, worded by
+    /// `change`. An untracked file is added first; an unchanged or ignored file commits nothing.
+    pub fn commit(self, file: &Path, change: &Change) -> Result<(), Error> {
+        self.commit_files(&[file], change)
     }
 
     /// Commits the current content of `files`, and nothing else in their repository, in one
-    /// commit (Git) or change (Pijul) with `message`. Untracked files are added first, files the
-    /// repository ignores are left out, and when none changed nothing is committed. Every file
-    /// must exist and be in the first one's repository: a missing untracked file fails at `add`
-    /// with Git and is taken for ignored by Pijul.
-    pub fn commit_files(self, files: &[&Path], message: &str) -> Result<(), Error> {
-        executable::commit_files(self, files, message)
+    /// commit (Git) or change (Pijul) worded by `change`. Untracked files are added first, files
+    /// the repository ignores are left out, and when none changed nothing is committed. Every
+    /// file must exist and be in the first one's repository: a missing untracked file fails at
+    /// `add` with Git and is taken for ignored by Pijul.
+    pub fn commit_files(self, files: &[&Path], change: &Change) -> Result<(), Error> {
+        executable::commit_files(self, files, &change.to_string())
     }
 
     /// Syncs the repository holding `file` with its remote: pulls, then pushes if the pull applied

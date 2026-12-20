@@ -229,7 +229,7 @@ impl Worker {
                                 .and_then(Result::ok)
                         });
                         let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                        let committed = vcs.commit_files(&paths, &change.to_string());
+                        let committed = vcs.commit_files(&paths, &change);
                         drop(lock);
                         match committed {
                             Ok(()) => Done::Committed,

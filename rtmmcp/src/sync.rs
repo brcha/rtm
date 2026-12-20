@@ -150,7 +150,7 @@ impl RepoWrite {
         let files: Vec<&Path> = std::iter::once(repo.file.as_path())
             .chain(others.iter().copied())
             .collect();
-        if let Err(e) = repo.vcs.commit_files(&files, &change.to_string()) {
+        if let Err(e) = repo.vcs.commit_files(&files, change) {
             self.notes.push(format!("Not committed: {e}"));
             return;
         }

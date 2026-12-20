@@ -310,7 +310,7 @@ impl Repo {
             State::Clean | State::Ignored => None,
         };
         if let Some(change) = change
-            && let Err(e) = vcs.commit(&file, &change.to_string())
+            && let Err(e) = vcs.commit(&file, &change)
         {
             eprintln!("Not committed: {e}");
             std::process::exit(1);
@@ -339,7 +339,7 @@ impl Repo {
     }
 
     fn commit_files_and_sync(&self, files: &[&Path], change: &Change) {
-        if let Err(e) = self.vcs.commit_files(files, &change.to_string()) {
+        if let Err(e) = self.vcs.commit_files(files, change) {
             eprintln!("Not committed: {e}");
             return;
         }
@@ -363,10 +363,7 @@ impl Repo {
                 std::process::exit(1);
             }
             Ok(State::Modified) => {
-                if let Err(e) = self
-                    .vcs
-                    .commit(archive, &Change::OutsideChanges.to_string())
-                {
+                if let Err(e) = self.vcs.commit(archive, &Change::OutsideChanges) {
                     eprintln!("Not committed: {e}");
                     std::process::exit(1);
                 }

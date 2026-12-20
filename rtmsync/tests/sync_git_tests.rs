@@ -1,7 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rtmsync::{Checked, Error, Refusal, State, Vcs, check};
+use rtmsync::{Change, Checked, Error, Refusal, State, Vcs, check};
+use todotxt::TodoItem;
+
+fn item(text: &str) -> TodoItem {
+    text.parse().unwrap()
+}
+
+fn add(text: &str) -> Change {
+    Change::Add(item(text))
+}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -54,7 +63,9 @@ fn remote_and_clones(name: &str) -> PathBuf {
         if clone == "a" {
             std::fs::create_dir(dir.join("a/sub")).unwrap();
             std::fs::write(dir.join("a/sub/todo.txt"), "one\n").unwrap();
-            Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "one").unwrap();
+            Vcs::Git
+                .commit(&dir.join("a/sub/todo.txt"), &add("one"))
+                .unwrap();
             git(&dir.join("a"), &["push", "--quiet", "-u", "origin", "HEAD"]);
         }
     }
@@ -65,9 +76,12 @@ fn remote_and_clones(name: &str) -> PathBuf {
 fn an_untracked_file_is_added_and_committed() {
     let dir = repo("untracked");
     Vcs::Git
-        .commit(&dir.join("sub/todo.txt"), "rtm: add")
+        .commit(&dir.join("sub/todo.txt"), &add("Buy milk"))
         .unwrap();
-    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "rtm: add");
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]),
+        "rtm: add Buy milk"
+    );
     assert_eq!(
         git(&dir, &["show", "--name-only", "--format=", "HEAD"]),
         "sub/todo.txt"
@@ -77,12 +91,14 @@ fn an_untracked_file_is_added_and_committed() {
 #[test]
 fn only_the_file_is_committed() {
     let dir = repo("only");
-    Vcs::Git.commit(&dir.join("sub/todo.txt"), "first").unwrap();
+    Vcs::Git
+        .commit(&dir.join("sub/todo.txt"), &add("first"))
+        .unwrap();
     std::fs::write(dir.join("other.txt"), "staged\n").unwrap();
     git(&dir, &["add", "other.txt"]);
     std::fs::write(dir.join("sub/todo.txt"), "Buy milk\n").unwrap();
     Vcs::Git
-        .commit(&dir.join("sub/todo.txt"), "second")
+        .commit(&dir.join("sub/todo.txt"), &add("second"))
         .unwrap();
     assert_eq!(
         git(&dir, &["show", "--name-only", "--format=", "HEAD"]),
@@ -94,9 +110,11 @@ fn only_the_file_is_committed() {
 #[test]
 fn an_unchanged_file_commits_nothing() {
     let dir = repo("unchanged");
-    Vcs::Git.commit(&dir.join("sub/todo.txt"), "first").unwrap();
     Vcs::Git
-        .commit(&dir.join("sub/todo.txt"), "second")
+        .commit(&dir.join("sub/todo.txt"), &add("first"))
+        .unwrap();
+    Vcs::Git
+        .commit(&dir.join("sub/todo.txt"), &add("second"))
         .unwrap();
     assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
 }
@@ -105,15 +123,18 @@ fn an_unchanged_file_commits_nothing() {
 fn two_files_are_committed_together() {
     let dir = repo("two files");
     let (todo, done) = (dir.join("sub/todo.txt"), dir.join("sub/done.txt"));
-    Vcs::Git.commit(&todo, "first").unwrap();
+    Vcs::Git.commit(&todo, &add("first")).unwrap();
     std::fs::write(dir.join("other.txt"), "staged\n").unwrap();
     git(&dir, &["add", "other.txt"]);
     std::fs::write(&todo, "Open\n").unwrap();
     std::fs::write(&done, "x Done\n").unwrap();
     Vcs::Git
-        .commit_files(&[&todo, &done], "rtm: archive")
+        .commit_files(&[&todo, &done], &Change::Archive(vec![item("x Done")]))
         .unwrap();
-    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "rtm: archive");
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]),
+        "rtm: archive Done"
+    );
     assert_eq!(
         git(&dir, &["show", "--name-only", "--format=", "HEAD"]),
         "sub/done.txt\nsub/todo.txt"
@@ -128,7 +149,7 @@ fn an_ignored_file_is_left_out() {
     std::fs::write(dir.join(".gitignore"), "done.txt\n").unwrap();
     std::fs::write(&done, "x Done\n").unwrap();
     Vcs::Git
-        .commit_files(&[&todo, &done], "rtm: archive")
+        .commit_files(&[&todo, &done], &Change::Archive(vec![item("x Done")]))
         .unwrap();
     assert_eq!(
         git(&dir, &["show", "--name-only", "--format=", "HEAD"]),
@@ -142,8 +163,12 @@ fn unchanged_files_commit_nothing() {
     let dir = repo("unchanged files");
     let (todo, done) = (dir.join("sub/todo.txt"), dir.join("sub/done.txt"));
     std::fs::write(&done, "x Done\n").unwrap();
-    Vcs::Git.commit_files(&[&todo, &done], "first").unwrap();
-    Vcs::Git.commit_files(&[&todo, &done], "second").unwrap();
+    Vcs::Git
+        .commit_files(&[&todo, &done], &add("first"))
+        .unwrap();
+    Vcs::Git
+        .commit_files(&[&todo, &done], &add("second"))
+        .unwrap();
     assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
 }
 
@@ -151,11 +176,13 @@ fn unchanged_files_commit_nothing() {
 fn sync_pushes_a_local_commit() {
     let dir = remote_and_clones("push");
     std::fs::write(dir.join("a/sub/todo.txt"), "one\ntwo\n").unwrap();
-    Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "two").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("two"))
+        .unwrap();
     Vcs::Git.sync(&dir.join("a/sub/todo.txt")).unwrap();
     assert_eq!(
         git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
-        "two"
+        "rtm: add two"
     );
 }
 
@@ -167,11 +194,13 @@ fn sync_rebases_local_commits_onto_the_remote() {
     git(&dir.join("b"), &["commit", "--quiet", "-m", "other"]);
     git(&dir.join("b"), &["push", "--quiet"]);
     std::fs::write(dir.join("a/sub/todo.txt"), "one\ntwo\n").unwrap();
-    Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "two").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("two"))
+        .unwrap();
     Vcs::Git.sync(&dir.join("a/sub/todo.txt")).unwrap();
     assert_eq!(
         git(&dir.join("remote"), &["log", "-3", "--format=%s"]),
-        "two\nother\none"
+        "rtm: add two\nother\nrtm: add one"
     );
 }
 
@@ -186,21 +215,30 @@ fn sync_stops_on_a_conflict_and_leaves_it_to_the_user() {
     let dir = remote_and_clones("conflict");
     git(&dir.join("b"), &["pull", "--quiet"]);
     std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
-    Vcs::Git.commit(&dir.join("b/sub/todo.txt"), "b").unwrap();
+    Vcs::Git
+        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
+        .unwrap();
     git(&dir.join("b"), &["push", "--quiet"]);
     std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom a\n").unwrap();
-    Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "a").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("a"))
+        .unwrap();
     let result = Vcs::Git.sync(&dir.join("a/sub/todo.txt"));
     assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
     // The stopped rebase stays for the user, and nothing was pushed.
     assert!(dir.join("a/.git/rebase-merge").exists());
-    assert_eq!(git(&dir.join("remote"), &["log", "-1", "--format=%s"]), "b");
+    assert_eq!(
+        git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
+        "rtm: add b"
+    );
 }
 
 #[test]
 fn sync_without_an_upstream_fails() {
     let dir = repo("no upstream");
-    Vcs::Git.commit(&dir.join("sub/todo.txt"), "first").unwrap();
+    Vcs::Git
+        .commit(&dir.join("sub/todo.txt"), &add("first"))
+        .unwrap();
     let result = Vcs::Git.sync(&dir.join("sub/todo.txt"));
     assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
 }
@@ -210,10 +248,14 @@ fn sync_treats_a_resolved_but_unfinished_rebase_as_a_conflict() {
     let dir = remote_and_clones("unfinished");
     git(&dir.join("b"), &["pull", "--quiet"]);
     std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
-    Vcs::Git.commit(&dir.join("b/sub/todo.txt"), "b").unwrap();
+    Vcs::Git
+        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
+        .unwrap();
     git(&dir.join("b"), &["push", "--quiet"]);
     std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom a\n").unwrap();
-    Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "a").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("a"))
+        .unwrap();
     assert!(matches!(
         Vcs::Git.sync(&dir.join("a/sub/todo.txt")),
         Err(Error::Conflict)
@@ -225,7 +267,10 @@ fn sync_treats_a_resolved_but_unfinished_rebase_as_a_conflict() {
     assert!(Vcs::Git.is_conflicted(&dir.join("a/sub/todo.txt")).unwrap());
     let result = Vcs::Git.sync(&dir.join("a/sub/todo.txt"));
     assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
-    assert_eq!(git(&dir.join("remote"), &["log", "-1", "--format=%s"]), "b");
+    assert_eq!(
+        git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
+        "rtm: add b"
+    );
 }
 
 #[test]
@@ -233,7 +278,9 @@ fn a_file_is_tracked_once_committed() {
     let dir = repo("tracked");
     assert!(!Vcs::Git.is_conflicted(&dir.join("sub/todo.txt")).unwrap());
     assert!(!Vcs::Git.is_tracked(&dir.join("sub/todo.txt")).unwrap());
-    Vcs::Git.commit(&dir.join("sub/todo.txt"), "first").unwrap();
+    Vcs::Git
+        .commit(&dir.join("sub/todo.txt"), &add("first"))
+        .unwrap();
     assert!(Vcs::Git.is_tracked(&dir.join("sub/todo.txt")).unwrap());
 }
 
@@ -241,7 +288,7 @@ fn a_file_is_tracked_once_committed() {
 fn only_a_clone_with_an_upstream_has_a_remote() {
     let plain = repo("no remote");
     Vcs::Git
-        .commit(&plain.join("sub/todo.txt"), "first")
+        .commit(&plain.join("sub/todo.txt"), &add("first"))
         .unwrap();
     assert!(!Vcs::Git.has_remote(&plain.join("sub/todo.txt")).unwrap());
     let dir = remote_and_clones("remote");
@@ -251,7 +298,9 @@ fn only_a_clone_with_an_upstream_has_a_remote() {
 #[test]
 fn commit_waits_out_a_briefly_held_index_lock() {
     let dir = repo("short lock");
-    Vcs::Git.commit(&dir.join("sub/todo.txt"), "first").unwrap();
+    Vcs::Git
+        .commit(&dir.join("sub/todo.txt"), &add("first"))
+        .unwrap();
     std::fs::write(dir.join("sub/todo.txt"), "Buy milk\n").unwrap();
     // Another git process, such as rtmcli, holding the index for a moment.
     let lock = dir.join(".git/index.lock");
@@ -261,10 +310,10 @@ fn commit_waits_out_a_briefly_held_index_lock() {
         std::fs::remove_file(lock).unwrap();
     });
     Vcs::Git
-        .commit(&dir.join("sub/todo.txt"), "second")
+        .commit(&dir.join("sub/todo.txt"), &add("second"))
         .unwrap();
     releaser.join().unwrap();
-    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "second");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "rtm: add second");
 }
 
 #[test]
@@ -272,7 +321,7 @@ fn commit_gives_up_on_an_index_lock_that_stays() {
     let dir = repo("held lock");
     let lock = dir.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
-    let result = Vcs::Git.commit(&dir.join("sub/todo.txt"), "first");
+    let result = Vcs::Git.commit(&dir.join("sub/todo.txt"), &add("first"));
     assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
     // rtm never removes another process's lock.
     assert!(lock.exists());
@@ -290,7 +339,7 @@ fn state_tells_untracked_clean_and_modified() {
         State::Modified,
         "added, never committed"
     );
-    Vcs::Git.commit(&todo, "one").unwrap();
+    Vcs::Git.commit(&todo, &add("one")).unwrap();
     assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Clean);
 
     // Another dirty file leaves the todo.txt clean.
@@ -326,10 +375,14 @@ fn stopped_rebase(name: &str) -> PathBuf {
     let dir = remote_and_clones(name);
     git(&dir.join("b"), &["pull", "--quiet"]);
     std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
-    Vcs::Git.commit(&dir.join("b/sub/todo.txt"), "b").unwrap();
+    Vcs::Git
+        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
+        .unwrap();
     git(&dir.join("b"), &["push", "--quiet"]);
     std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom a\n").unwrap();
-    Vcs::Git.commit(&dir.join("a/sub/todo.txt"), "a").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("a"))
+        .unwrap();
     assert!(matches!(
         Vcs::Git.sync(&dir.join("a/sub/todo.txt")),
         Err(Error::Conflict)
@@ -385,7 +438,7 @@ fn check_syncs_a_missing_file_only_when_it_is_tracked() {
     let result = check(&dir.join("sub/never.txt"), None, true);
     assert!(matches!(result, Ok(Checked::NotVersioned)), "{result:?}");
     let todo = dir.join("sub/todo.txt");
-    Vcs::Git.commit(&todo, "one").unwrap();
+    Vcs::Git.commit(&todo, &add("one")).unwrap();
     std::fs::remove_file(&todo).unwrap();
     // Not `Modified`: committing the deletion would remove every item.
     let result = check(&todo, None, true);
@@ -405,7 +458,7 @@ fn check_syncs_a_missing_file_only_when_it_is_tracked() {
 fn check_refuses_outside_changes_unless_the_caller_commits_them() {
     let dir = repo("check modified");
     let todo = dir.join("sub/todo.txt");
-    Vcs::Git.commit(&todo, "one").unwrap();
+    Vcs::Git.commit(&todo, &add("one")).unwrap();
     let result = check(&todo, None, false);
     assert!(
         matches!(
@@ -484,7 +537,7 @@ fn check_tells_an_untracked_file_in_a_conflicted_repository() {
 fn check_needs_a_choice_the_directory_has() {
     let dir = repo("check choice");
     let todo = dir.join("sub/todo.txt");
-    Vcs::Git.commit(&todo, "one").unwrap();
+    Vcs::Git.commit(&todo, &add("one")).unwrap();
     assert_eq!(
         check(&todo, Some(Vcs::Pijul), false).unwrap_err(),
         Refusal::NotChosen {
