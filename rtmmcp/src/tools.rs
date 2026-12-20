@@ -282,8 +282,13 @@ pub(crate) fn delete_item(source: &Source, number: usize, text: &str) -> Result<
     write(source, false, None, |lib| {
         let i = find(lib, number, text)?;
         let change = Change::Delete(lib.items[i].clone());
-        let removed = lib.remove_item(i).unwrap_or_default();
-        let lines: Vec<String> = removed.iter().map(TodoItem::to_string).collect();
+        // Taken before the removal renumbers the items: the set remove_item takes, as a tree.
+        let lines: Vec<String> = lib
+            .tree_order(&lib.sub_tree(i))
+            .iter()
+            .map(|row| format!("{}{}", "  ".repeat(row.depth), lib.items[row.index]))
+            .collect();
+        lib.remove_item(i);
         let result = if lines.len() == 1 {
             format!("Deleted: {}", lines[0])
         } else {
