@@ -2,7 +2,7 @@ use super::support_tests::*;
 use super::*;
 
 #[test]
-fn a_commit_message_names_only_the_description() {
+fn a_commit_message_names_the_line_of_the_item() {
     let item: TodoItem = "(A) 2026-10-30 Pay bill +Home @online due:2026-11-01 rec:w"
         .parse()
         .unwrap();
@@ -12,7 +12,34 @@ fn a_commit_message_names_only_the_description() {
         seed: Uuid::new_v4(),
         completing: Vec::new(),
     };
-    assert_eq!(change.describe(), "rtm: complete Pay bill");
+    assert_eq!(
+        change.describe().unwrap().to_string(),
+        "rtm: complete (A) 2026-10-30 Pay bill +Home @online due:2026-11-01 rec:w"
+    );
+}
+
+#[test]
+fn a_move_in_is_described_by_the_first_of_its_items() {
+    let item = |line: &str| line.parse::<TodoItem>().unwrap();
+    let change = Change::MoveIn {
+        items: vec![item("One due:2026-12-24"), item("Two")],
+        from: "Work".to_owned(),
+        id: 1,
+    };
+    assert_eq!(
+        change.describe().unwrap().to_string(),
+        "rtm: move One due:2026-12-24 from Work"
+    );
+}
+
+#[test]
+fn a_move_in_of_no_items_is_not_described() {
+    let change = Change::MoveIn {
+        items: Vec::new(),
+        from: "Work".to_owned(),
+        id: 1,
+    };
+    assert!(change.describe().is_none());
 }
 
 /// A recurring item and its sub-item.
@@ -164,9 +191,34 @@ fn a_change_made_while_a_job_runs_shows_at_once_and_is_written_after_it() {
         "{lines:?}"
     );
     assert_eq!(
-        git(&dir.join("a"), &["log", "-1", "--format=%B"]),
-        "rtm: 2 changes\n\nrtm: complete Alpha\nrtm: add Call mom"
+        subjects(&dir.join("a"), 2),
+        "rtm: add Call mom\nrtm: complete Alpha"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn changes_held_during_a_job_are_committed_one_at_a_time() {
+    let dir = remote_and_clones("sync held one by one", "Alpha\n");
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    sync(&mut app);
+    app.toggle(0);
+    app.new_item = "Call mom".to_owned();
+    app.add_item();
+    wait(&mut app);
+
+    // The older commit holds the first change only.
+    let first = git(&dir.join("a"), &["show", "HEAD~1:todo.txt"]);
+    let [completed] = first.lines().collect::<Vec<_>>()[..] else {
+        panic!("one line: {first:?}");
+    };
+    assert!(
+        completed.starts_with("x ") && completed.ends_with("Alpha"),
+        "{completed}"
+    );
+    let both = git(&dir.join("a"), &["show", "HEAD:todo.txt"]);
+    assert!(both.ends_with("Call mom"), "{both}");
+    assert_eq!(errors(&app), Vec::<&str>::new());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -215,10 +267,7 @@ fn sub_items_added_while_a_pull_runs_are_written_after_it_under_one_uuid() {
             format!("{today} Two sub:{uuid}"),
         ]
     );
-    assert_eq!(
-        git(&dir.join("a"), &["log", "-1", "--format=%B"]),
-        "rtm: 2 changes\n\nrtm: add One\nrtm: add Two"
-    );
+    assert_eq!(subjects(&dir.join("a"), 2), "rtm: add Two\nrtm: add One");
     assert_eq!(app.sub_item_parent(), Some(1));
     assert_eq!(errors(&app), Vec::<&str>::new());
     let _ = std::fs::remove_dir_all(dir);
@@ -322,8 +371,8 @@ fn a_change_on_a_copy_made_while_a_pull_runs_is_written_after_it() {
     assert_eq!(copy, &format!("x {today} {today} Vacuum sub:{parent}"));
     assert_eq!(errors(&app), Vec::<&str>::new());
     assert_eq!(
-        git(&dir.join("a"), &["log", "-1", "--format=%B"]),
-        "rtm: 2 changes\n\nrtm: complete Clean\nrtm: complete Vacuum"
+        subjects(&dir.join("a"), 2),
+        format!("rtm: complete {today} Vacuum\nrtm: complete Clean rec:1w")
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1723,5 +1772,131 @@ fn an_archive_waits_while_the_todo_file_is_asked_about() {
         "rtm: archive Pay rent\nrtm: commit outside changes"
     );
     assert_eq!(last_files(&a), "done.txt\ntodo.txt");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_archive_held_during_a_job_is_committed_after_the_change_held_with_it() {
+    let dir = remote_and_clones("archive held", WITH_DONE);
+    let a = dir.join("a");
+    let mut app = synced_app(&dir, &a.join("todo.txt"));
+    sync(&mut app);
+    app.new_item = "Call mom".to_owned();
+    app.add_item();
+    archive(&mut app);
+    wait(&mut app);
+
+    assert_eq!(subjects(&a, 2), "rtm: archive Pay rent\nrtm: add Call mom");
+    assert_eq!(last_files(&a), "done.txt\ntodo.txt");
+    assert_eq!(
+        git(&a, &["show", "--name-only", "--format=", "HEAD~1"]),
+        "todo.txt"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn held_changes_stay_pending_when_the_file_cannot_be_written() {
+    let dir = remote_and_clones("sync held read only", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    let mut app = synced_app(&dir, &file);
+    sync(&mut app);
+    app.toggle(0);
+    app.new_item = "Call mom".to_owned();
+    app.add_item();
+    let original = read_only(&file);
+    wait(&mut app);
+    assert_eq!(app.file().unwrap().pending.len(), 2);
+    assert_eq!(errors(&app).len(), 1, "{:?}", errors(&app));
+    assert_eq!(file_lines(&dir.join("a")), ["Alpha"]);
+
+    std::fs::set_permissions(&file, original).unwrap();
+    app.flush();
+    wait(&mut app);
+    assert_eq!(
+        subjects(&dir.join("a"), 2),
+        "rtm: add Call mom\nrtm: complete Alpha"
+    );
+    assert!(app.file().unwrap().pending.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn exit_commits_held_changes_one_at_a_time_and_the_last_sync_pushes_them() {
+    let dir = remote_and_clones("sync exit held", "Alpha\n");
+    let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    sync(&mut app);
+    app.toggle(0);
+    app.new_item = "Call mom".to_owned();
+    app.add_item();
+    eframe::App::on_exit(&mut app);
+
+    let expected = "rtm: add Call mom\nrtm: complete Alpha";
+    assert_eq!(subjects(&dir.join("a"), 2), expected);
+    wait(&mut app);
+    assert_eq!(subjects(&dir.join("remote"), 2), expected);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn exit_behind_a_lock_held_for_good_writes_and_commits_held_changes_one_at_a_time() {
+    let dir = remote_and_clones("sync exit held lock", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    // Without a remote the last sync does not wait for the lock.
+    git(&dir.join("a"), &["remote", "remove", "origin"]);
+    let mut app = synced_app(&dir, &file);
+    let _held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    for text in ["Bravo", "Charlie"] {
+        app.new_item = text.to_owned();
+        app.add_item();
+    }
+    assert_eq!(file_lines(&dir.join("a")), ["Alpha"]);
+
+    let now = Instant::now();
+    app.exit = Some(Exit {
+        step: ExitStep::Lock,
+        save_until: now + Duration::from_millis(300),
+        ..Exit::new(now)
+    });
+    eframe::App::on_exit(&mut app);
+    wait(&mut app);
+
+    let lines = file_lines(&dir.join("a"));
+    assert!(
+        lines.len() == 3 && lines[1].ends_with("Bravo") && lines[2].ends_with("Charlie"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        subjects(&dir.join("a"), 2),
+        "rtm: add Charlie\nrtm: add Bravo"
+    );
+    let older = git(&dir.join("a"), &["show", "HEAD~1:todo.txt"]);
+    assert!(older.ends_with("Bravo"), "{older}");
+    assert!(!app.write_unlocked);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn exit_that_gets_the_lock_while_it_waits_commits_held_changes_one_at_a_time() {
+    let dir = remote_and_clones("sync exit lock released", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    let mut app = synced_app(&dir, &file);
+    let held = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)).unwrap();
+    for text in ["Bravo", "Charlie"] {
+        app.new_item = text.to_owned();
+        app.add_item();
+    }
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+
+    eframe::App::on_exit(&mut app);
+    wait(&mut app);
+    releaser.join().unwrap();
+
+    let expected = "rtm: add Charlie\nrtm: add Bravo";
+    assert_eq!(subjects(&dir.join("a"), 2), expected);
+    assert_eq!(subjects(&dir.join("remote"), 2), expected);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -4,7 +4,11 @@
 use std::path::Path;
 use std::process::Command;
 
-use rtmsync::{Checked, Error, Refusal, State, Vcs, check};
+use rtmsync::{Change, Checked, Error, Refusal, State, Vcs, check};
+
+fn add(text: &str) -> Change {
+    Change::Add(text.parse().unwrap())
+}
 
 fn pijul(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("pijul")
@@ -175,7 +179,7 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
         Vcs::Pijul.state(&repo.join("top.txt")).unwrap(),
         State::Untracked
     );
-    Vcs::Pijul.commit(&todo, "first").unwrap();
+    Vcs::Pijul.commit(&todo, &add("first")).unwrap();
     assert!(Vcs::Pijul.is_tracked(&todo).unwrap());
     assert_eq!(Vcs::Pijul.state(&todo).unwrap(), State::Clean);
     assert!(!Vcs::Pijul.has_remote(&todo).unwrap());
@@ -194,7 +198,7 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
     let log = pijul(&sub, &["log"]);
     assert!(log.contains("first"), "{log}");
 
-    Vcs::Pijul.commit(&todo, "unchanged").unwrap();
+    Vcs::Pijul.commit(&todo, &add("unchanged")).unwrap();
     assert_eq!(
         pijul(&sub, &["log"]),
         log,
@@ -204,21 +208,23 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
     std::fs::write(&todo, "Buy milk\nCall mom\n").unwrap();
     assert_eq!(Vcs::Pijul.state(&todo).unwrap(), State::Modified);
     assert_eq!(check(&todo, None, false).unwrap_err(), Refusal::Modified);
-    Vcs::Pijul.commit(&todo, "second").unwrap();
+    Vcs::Pijul.commit(&todo, &add("second")).unwrap();
     assert!(pijul(&sub, &["log"]).contains("second"));
 
     // The todo file and its archive in one change.
     let done = sub.join("done.txt");
     std::fs::write(&todo, "Call mom\n").unwrap();
     std::fs::write(&done, "x Buy milk\n").unwrap();
-    Vcs::Pijul.commit_files(&[&todo, &done], "archive").unwrap();
+    Vcs::Pijul
+        .commit_files(&[&todo, &done], &add("archive"))
+        .unwrap();
     assert!(pijul(&sub, &["log"]).contains("archive"));
     assert_eq!(Vcs::Pijul.state(&todo).unwrap(), State::Clean);
     assert_eq!(Vcs::Pijul.state(&done).unwrap(), State::Clean);
     // An ignored file is left out; the todo file is still recorded.
     std::fs::write(&todo, "Buy milk\nCall mom\n").unwrap();
     Vcs::Pijul
-        .commit_files(&[&todo, &ignored], "with ignored")
+        .commit_files(&[&todo, &ignored], &add("with ignored"))
         .unwrap();
     assert!(pijul(&sub, &["log"]).contains("with ignored"));
     assert_eq!(Vcs::Pijul.state(&todo).unwrap(), State::Clean);
@@ -242,17 +248,17 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
     );
 
     std::fs::write(&a, "Buy milk\nCall mom\nFrom a\n").unwrap();
-    Vcs::Pijul.commit(&a, "from a").unwrap();
+    Vcs::Pijul.commit(&a, &add("from a")).unwrap();
     Vcs::Pijul.sync(&a).unwrap();
     assert!(pijul(&repo, &["log"]).contains("from a"));
     Vcs::Pijul.sync(&b).unwrap();
     assert!(std::fs::read_to_string(&b).unwrap().contains("From a"));
 
     std::fs::write(&a, "Buy milk\nCall mom\nFrom a\nAgain a\n").unwrap();
-    Vcs::Pijul.commit(&a, "again a").unwrap();
+    Vcs::Pijul.commit(&a, &add("again a")).unwrap();
     Vcs::Pijul.sync(&a).unwrap();
     std::fs::write(&b, "Buy milk\nCall mom\nFrom a\nThen b\n").unwrap();
-    Vcs::Pijul.commit(&b, "then b").unwrap();
+    Vcs::Pijul.commit(&b, &add("then b")).unwrap();
     assert!(!Vcs::Pijul.is_conflicted(&b).unwrap());
     let result = Vcs::Pijul.sync(&b);
     assert!(matches!(result, Err(Error::Conflict)), "{result:?}");

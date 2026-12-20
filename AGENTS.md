@@ -9,12 +9,12 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 
 - Rust edition 2024 in every crate; async only where a library needs it (rtmapp's file dialogs, `rmcp`), and never delaying a save.
 - `todotxt` is the only code that parses or prints todo.txt lines and holds the shared logic (filters, tag matching, archive); frontends call it so they behave alike.
-- Save right after every change and, for a synced file, commit right after the save; only rtmapp holds changes made during one of its sync jobs, then writes them in one commit.
+- Save right after every change and, for a synced file, commit right after the save; only rtmapp holds changes made during one of its sync jobs, then writes and commits them one at a time, in order.
 - Every process writing a todo file, a pull included, holds `todotxt::WriteLock` on `rtmsync::lock_target(file)` from before the repository check until after the push.
 - Every frontend refuses a todo file that is itself a symlink (`todotxt::refuse_symlink`), before locking, syncing or creating it.
 - A todo path that is a directory or has no file name is an error, not an edge case; directories matter only for repository detection.
 - A `uuid:` is unique in a todo file: every frontend refuses typed `uuid:` and `sub:` tags (`TodoItem::check_links`) and every change but the fix to a file in which two items share a uuid (`TodoLibrary::repeated_uuids`), whose `sub:` links form a cycle (`TodoLibrary::link_cycles`) or in which a `sub:` names no item (`TodoLibrary::missing_parents`), reporting the three one at a time in that order, while reads still work.
-- rtm's own commits are `rtm: <verb> <description>` (`add`, `complete`, `delete`, `archive`, …), the same in every frontend.
+- rtm's own commits are worded only by `rtmsync::Change` (`rtm: <verb> …`), the same in every frontend, one change per commit; a frontend builds no message text.
 - The `update-check` feature of rtmcli and rtmapp is on by default and off in the Nix packages; test both builds (`--no-default-features`).
 - **Branches:** `issues/RTM-NN/<slug>` from `main`, or from `releases/vYY.M` for a PR against a release branch; a cherry-pick to a release branch goes on `cherry/RTM-NN/<slug>`.
 - **Commit subjects** and PR titles: `type(scope): summary -- RTM-NN`, one conventional type, exactly one scope; `.github/workflows/pr-title.yml` checks them, and a new scope goes there and here together.

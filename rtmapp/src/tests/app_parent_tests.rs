@@ -167,12 +167,18 @@ fn a_move_is_not_redone_when_the_item_or_the_parent_changed_or_the_two_cannot_be
 }
 
 #[test]
-fn a_move_is_described_by_the_item_for_a_parent_and_for_the_top_level() {
+fn a_move_is_described_by_the_item_line_for_a_parent_and_for_the_top_level() {
     let library = library(&["Plan", "One due:2026-12-24"]);
     let under = set_parent(&library, 1, Some((0, Uuid::new_v4())));
     let top = set_parent(&library, 1, None);
-    assert_eq!(under.describe(), "rtm: move One");
-    assert_eq!(top.describe(), "rtm: move One");
+    assert_eq!(
+        under.describe().unwrap().to_string(),
+        "rtm: move One due:2026-12-24"
+    );
+    assert_eq!(
+        top.describe().unwrap().to_string(),
+        "rtm: move One due:2026-12-24"
+    );
 }
 
 /// Writes `contents` over the shown file and reads it, as after another program's write.

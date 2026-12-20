@@ -1,6 +1,6 @@
 use chrono::Local;
 use clap::{Parser, Subcommand, ValueEnum};
-use rtmsync::{Checked, Refusal, State, Vcs};
+use rtmsync::{Change, Checked, Refusal, State, Vcs};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use todotxt::WriteLock;
@@ -304,16 +304,13 @@ impl Repo {
                     std::process::exit(1);
                 }
             };
-        let message = match state {
-            State::Modified => Some("rtm: commit outside changes".to_owned()),
-            State::Untracked => Some(format!(
-                "rtm: track {}",
-                file.file_name().unwrap_or_default().to_string_lossy()
-            )),
+        let change = match state {
+            State::Modified => Some(Change::OutsideChanges),
+            State::Untracked => Some(Change::Track(file.clone())),
             State::Clean | State::Ignored => None,
         };
-        if let Some(message) = message
-            && let Err(e) = vcs.commit(&file, &message)
+        if let Some(change) = change
+            && let Err(e) = vcs.commit(&file, &change)
         {
             eprintln!("Not committed: {e}");
             std::process::exit(1);
@@ -337,12 +334,12 @@ impl Repo {
         }
     }
 
-    fn commit_and_sync(&self, message: &str) {
-        self.commit_files_and_sync(&[&self.file], message);
+    fn commit_and_sync(&self, change: &Change) {
+        self.commit_files_and_sync(&[&self.file], change);
     }
 
-    fn commit_files_and_sync(&self, files: &[&Path], message: &str) {
-        if let Err(e) = self.vcs.commit_files(files, message) {
+    fn commit_files_and_sync(&self, files: &[&Path], change: &Change) {
+        if let Err(e) = self.vcs.commit_files(files, change) {
             eprintln!("Not committed: {e}");
             return;
         }
@@ -366,7 +363,7 @@ impl Repo {
                 std::process::exit(1);
             }
             Ok(State::Modified) => {
-                if let Err(e) = self.vcs.commit(archive, "rtm: commit outside changes") {
+                if let Err(e) = self.vcs.commit(archive, &Change::OutsideChanges) {
                     eprintln!("Not committed: {e}");
                     std::process::exit(1);
                 }
@@ -799,6 +796,7 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }
+            let change = Change::Add(item.clone());
             match parent {
                 Some((index, target)) => {
                     if let Err(e) = lib.add_sub_item(index, item, None) {
@@ -813,7 +811,7 @@ fn main() {
             }
             println!("Added item to '{}'", file_name);
             if let Some(repo) = repo {
-                repo.commit_and_sync(&format!("rtm: add {description}"));
+                repo.commit_and_sync(&change);
             }
         }
         Commands::Move {
@@ -873,7 +871,7 @@ fn main() {
                 None => println!("{}", lib.list_items()[index]),
             }
             if let Some(repo) = repo {
-                repo.commit_and_sync(&format!("rtm: move {}", target.without_links()));
+                repo.commit_and_sync(&Change::Move(target));
             }
         }
         Commands::Complete { arg1, arg2, .. } => {
@@ -997,12 +995,12 @@ fn main() {
                         println!("  {}", lib.list_items()[i]);
                     }
                 }
-                let message = match only {
-                    Some(item) => format!("rtm: complete {item}"),
-                    None => format!("rtm: complete {count} items"),
+                let change = match only {
+                    Some(item) => Change::Complete(item),
+                    None => Change::CompleteItems(count),
                 };
                 if let Some(repo) = repo {
-                    repo.commit_and_sync(&message);
+                    repo.commit_and_sync(&change);
                 }
             } else {
                 println!("No items matched the criteria");
@@ -1083,7 +1081,7 @@ fn main() {
             println!("Deleted {} item(s) from '{}'", removed.len() + 1, file_name);
             let repo = if asked { rechecked.as_ref() } else { repo };
             if let Some(repo) = repo {
-                repo.commit_and_sync(&format!("rtm: delete {}", target.without_links()));
+                repo.commit_and_sync(&Change::Delete(target));
             }
         }
         Commands::Archive { older_than } => {
@@ -1144,11 +1142,10 @@ fn main() {
                         repo.vcs
                     );
                 }
-                let message = match archived.as_slice() {
-                    [one] => format!("rtm: archive {}", one.description),
-                    many => format!("rtm: archive {} items", many.len()),
-                };
-                repo.commit_files_and_sync(&[Path::new(&file_name), &archive], &message);
+                repo.commit_files_and_sync(
+                    &[Path::new(&file_name), &archive],
+                    &Change::Archive(archived),
+                );
             }
         }
         Commands::FixUuids => {
@@ -1177,7 +1174,7 @@ fn main() {
                 println!("  {}", lib.list_items()[i]);
             }
             if let Some(repo) = repo {
-                repo.commit_and_sync("rtm: remove repeated uuids");
+                repo.commit_and_sync(&Change::RemoveRepeatedUuids);
             }
         }
         Commands::FixCycles => {
@@ -1206,7 +1203,7 @@ fn main() {
             );
             print!("{}", indented(&lib, &changed));
             if let Some(repo) = repo {
-                repo.commit_and_sync("rtm: remove link cycles");
+                repo.commit_and_sync(&Change::RemoveLinkCycles);
             }
         }
         Commands::FixParents => {
@@ -1239,7 +1236,7 @@ fn main() {
             );
             print!("{}", indented(&lib, &changed));
             if let Some(repo) = repo {
-                repo.commit_and_sync("rtm: remove missing parents");
+                repo.commit_and_sync(&Change::RemoveMissingParents);
             }
         }
         Commands::Sync => match repo {

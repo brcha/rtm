@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rtmsync::{Checked, Refusal, State, Vcs};
+use rtmsync::{Change, Checked, Refusal, State, Vcs};
 
 use crate::Source;
 
@@ -139,18 +139,18 @@ impl RepoWrite {
         }
     }
 
-    /// Commits the saved file, and `others` of its repository, in one commit with `message`, then
-    /// pulls and pushes when there is a remote. The change is saved by then, so nothing here fails
-    /// the tool (a client might repeat it): a failed commit or push, and a conflict on the pull, are
-    /// notes.
-    pub(crate) fn commit_and_push(&mut self, others: &[&Path], message: &str) {
+    /// Commits the saved file, and `others` of its repository, in one commit worded by `change`,
+    /// then pulls and pushes when there is a remote. The change is saved by then, so nothing here
+    /// fails the tool (a client might repeat it): a failed commit or push, and a conflict on the
+    /// pull, are notes.
+    pub(crate) fn commit_and_push(&mut self, others: &[&Path], change: &Change) {
         let Some(repo) = &self.repo else {
             return;
         };
         let files: Vec<&Path> = std::iter::once(repo.file.as_path())
             .chain(others.iter().copied())
             .collect();
-        if let Err(e) = repo.vcs.commit_files(&files, message) {
+        if let Err(e) = repo.vcs.commit_files(&files, change) {
             self.notes.push(format!("Not committed: {e}"));
             return;
         }

@@ -231,8 +231,11 @@ fn a_change_whose_parent_changed_or_was_completed_is_not_redone() {
 }
 
 #[test]
-fn a_commit_message_names_the_sub_item() {
+fn a_commit_message_names_the_line_of_the_sub_item() {
     let library = library(&["Plan"]);
     let change = add_sub(&library, 0, "One due:2026-12-24", Uuid::new_v4());
-    assert_eq!(change.describe(), "rtm: add One");
+    assert_eq!(
+        change.describe().unwrap().to_string(),
+        "rtm: add One due:2026-12-24"
+    );
 }
