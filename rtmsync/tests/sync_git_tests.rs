@@ -29,7 +29,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Local config that keeps the user's global identity, signing, hooks and rerere out of the tests.
+/// Local config that keeps the user's global identity, signing, hooks, rerere and line-ending
+/// conversion out of the tests.
 /// `scratch` is the directory holding the empty `no hooks` directory.
 fn isolate(repo: &Path, scratch: &Path) {
     let hooks = scratch.join("no hooks");
@@ -38,6 +39,7 @@ fn isolate(repo: &Path, scratch: &Path) {
     git(repo, &["config", "commit.gpgsign", "false"]);
     git(repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
     git(repo, &["config", "rerere.enabled", "false"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
 }
 
 /// A scratch git repository holding an empty, untracked `sub/todo.txt`.
