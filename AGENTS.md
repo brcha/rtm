@@ -49,6 +49,7 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 - `vercel[bot]` comments are status notices, not review: ignore them unless a website PR's deployment failed.
 - `claude[bot]` comments (`claude-review.yml`) are review feedback: fix what holds, reply where you disagree.
 - **Native dependency sync:** a native library a crate links goes into both `rust.yml` (a hardened apt step, see [CI](doc/ci.md)) and `default.nix`'s `eguiDeps` (and `shell.nix` if the dev-shell build needs it).
+- The C libraries git2 builds from its crates' sources (libgit2, libssh2, OpenSSL) are linked only into mobile builds and the `rtmsync` `linked` test feature, and go into no apt step and no Nix list.
 - Libraries rtmapp loads with `dlopen` go only into `eguiDeps`, the deb's `depends`/`suggests` and the RPM's `requires`/`suggests` by soname ([desktop app](doc/rtmapp.md)), never into an apt step.
 - Never trim the Nix lists to match apt's; test tools such as pijul go into `nativeCheckInputs` and the dev shell, never `eguiDeps` or the packages.
 

@@ -1,0 +1,536 @@
+//! Drives Git through git2 (libgit2), linked into the program. Pijul is not supported.
+
+use std::path::{Path, PathBuf};
+
+use git2::build::CheckoutBuilder;
+use git2::{
+    ErrorCode, Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository,
+    RepositoryState, Status, Tree,
+};
+
+use crate::{Error, State, Vcs, resolve, root};
+
+/// How long libgit2 waits to connect, and then for each silence of the server. It bounds a
+/// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
+const NETWORK_TIMEOUT_MS: i32 = 20_000;
+
+/// The process-wide setup of libgit2, run once before the first repository is opened.
+fn setup() {
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    SETUP.call_once(|| {
+        // SAFETY: every linked operation passes through `with_repository`, which calls this
+        // before it opens a repository, so no other thread of the process is inside libgit2
+        // while the `Once` runs.
+        unsafe {
+            // A setter that fails leaves libgit2's own defaults, which are longer.
+            let _ = git2::opts::set_server_connect_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
+            let _ = git2::opts::set_server_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
+        }
+        // After the setters: they initialise libgit2, which adding a root needs.
+        #[cfg(target_os = "android")]
+        // SAFETY: libgit2 is initialised by the setters above, and the `Once` keeps every other
+        // thread out of it, as for the setters.
+        unsafe {
+            crate::roots::add_android_roots();
+        }
+    });
+}
+
+/// A failure of the linked backend: libgit2's, or a refusal of its own.
+#[derive(Debug, thiserror::Error)]
+enum LinkedError {
+    /// Printed as libgit2's message alone; git2's own `Display` adds the class and code.
+    #[error("{}", .0.message())]
+    Git(#[from] git2::Error),
+    #[error("{0}")]
+    Refused(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("the repository has conflicts to resolve by hand")]
+    Conflict,
+    #[error("Pijul is not supported on this platform")]
+    Pijul,
+}
+
+impl From<LinkedError> for Error {
+    fn from(e: LinkedError) -> Self {
+        match e {
+            LinkedError::Conflict => Error::Conflict,
+            LinkedError::Pijul => Error::Unavailable(Box::new(e)),
+            LinkedError::Git(_) | LinkedError::Refused(_) | LinkedError::Io(_) => {
+                Error::Failed(Box::new(e))
+            }
+        }
+    }
+}
+
+fn refused(text: &str) -> LinkedError {
+    LinkedError::Refused(text.to_owned())
+}
+
+/// Runs `operation` on the Git repository holding `file`, with the file's path inside it, after
+/// removing leftover lock files and finishing an interrupted sync.
+fn with_repository<T>(
+    vcs: Vcs,
+    file: &Path,
+    operation: impl FnOnce(&Repository, &Path) -> Result<T, LinkedError>,
+) -> Result<T, Error> {
+    let run = || {
+        if vcs == Vcs::Pijul {
+            return Err(LinkedError::Pijul);
+        }
+        setup();
+        let repository = open(file)?;
+        let path = relative(&repository, file)?;
+        remove_lock_files(&repository)?;
+        finish_recorded_sync(&repository)?;
+        operation(&repository, &path)
+    };
+    run().map_err(Error::from)
+}
+
+/// Opens the repository at the directory `root` finds, without searching further up: a search
+/// could pass a broken `.git` and reach an outer repository.
+fn open(file: &Path) -> Result<Repository, LinkedError> {
+    let dir = root(file).ok_or_else(|| refused("the file is not in a repository"))?;
+    Ok(Repository::open(dir)?)
+}
+
+/// `file`'s path inside the working directory of `repository`.
+fn relative(repository: &Repository, file: &Path) -> Result<PathBuf, LinkedError> {
+    let workdir = repository
+        .workdir()
+        .ok_or_else(|| refused("the repository has no working directory"))?;
+    // A missing file cannot be canonicalised, so its directory is, as libgit2 reports the
+    // working directory canonical.
+    let file = match (file.exists(), file.parent(), file.file_name()) {
+        (false, Some(dir), Some(name)) => resolve(dir).join(name),
+        _ => resolve(file),
+    };
+    file.strip_prefix(resolve(workdir))
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            LinkedError::Refused(format!(
+                "{} is not in the repository's working directory",
+                file.display()
+            ))
+        })
+}
+
+pub(crate) fn is_tracked(vcs: Vcs, file: &Path) -> Result<bool, Error> {
+    with_repository(vcs, file, |repository, path| {
+        Ok(tracked(&repository.index()?, path))
+    })
+}
+
+/// Whether the index has an entry for `path`, at any stage: a conflicted path has none at stage 0.
+fn tracked(index: &Index, path: &Path) -> bool {
+    (0..=3).any(|stage| index.get_path(path, stage).is_some())
+}
+
+pub(crate) fn state(vcs: Vcs, file: &Path) -> Result<State, Error> {
+    with_repository(vcs, file, file_state)
+}
+
+fn file_state(repository: &Repository, path: &Path) -> Result<State, LinkedError> {
+    let status = repository.status_file(path)?;
+    Ok(if status.contains(Status::IGNORED) {
+        State::Ignored
+    } else if status == Status::WT_NEW {
+        State::Untracked
+    } else if status.is_empty() {
+        State::Clean
+    } else {
+        State::Modified
+    })
+}
+
+pub(crate) fn is_conflicted(vcs: Vcs, file: &Path) -> Result<bool, Error> {
+    with_repository(vcs, file, |repository, _| conflicted(repository))
+}
+
+/// Unmerged paths, or a merge, rebase or `am` stopped half-way.
+fn conflicted(repository: &Repository) -> Result<bool, LinkedError> {
+    Ok(repository.index()?.has_conflicts()
+        || matches!(
+            repository.state(),
+            RepositoryState::Merge
+                | RepositoryState::Rebase
+                | RepositoryState::RebaseInteractive
+                | RepositoryState::RebaseMerge
+                | RepositoryState::ApplyMailbox
+                | RepositoryState::ApplyMailboxOrRebase
+        ))
+}
+
+pub(crate) fn has_remote(vcs: Vcs, file: &Path) -> Result<bool, Error> {
+    with_repository(vcs, file, |repository, _| {
+        let head = match repository.head() {
+            Ok(head) if head.is_branch() => head,
+            Ok(_) => return Ok(false),
+            Err(e) if e.code() == ErrorCode::UnbornBranch => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let Ok(name) = head.name() else {
+            return Ok(false);
+        };
+        match repository.branch_upstream_name(name) {
+            Ok(upstream) => Ok(upstream
+                .as_str()
+                .is_ok_and(|upstream| repository.refname_to_id(upstream).is_ok())),
+            Err(e) if e.code() == ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    })
+}
+
+pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(), Error> {
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    with_repository(vcs, first, |repository, _| {
+        let mut paths = Vec::new();
+        for file in files {
+            let path = relative(repository, file)?;
+            if file_state(repository, &path)? != State::Ignored {
+                paths.push(path);
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut index = repository.index()?;
+        for path in &paths {
+            index.add_path(path)?;
+        }
+        index.write()?;
+        // The commit's tree is HEAD's with these files replaced, built apart from the repository's
+        // index so that other staged changes stay staged and uncommitted.
+        let parent = match repository.head() {
+            Ok(head) => Some(head.peel_to_commit()?),
+            Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+            Err(e) => return Err(e.into()),
+        };
+        let mut replaced = Index::new()?;
+        if let Some(parent) = &parent {
+            replaced.read_tree(&parent.tree()?)?;
+        }
+        for path in &paths {
+            let entry = index
+                .get_path(path, 0)
+                .ok_or_else(|| refused("a file added to the index is missing from it"))?;
+            replaced.add(&entry)?;
+        }
+        let tree = replaced.write_tree_to(repository)?;
+        if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
+            return Ok(());
+        }
+        let signature = repository.signature()?;
+        let parents: Vec<_> = parent.iter().collect();
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            &git2::message_prettify(message, None)?,
+            &repository.find_tree(tree)?,
+            &parents,
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {
+    with_repository(vcs, file, |repository, _| sync_repository(repository))
+}
+
+fn sync_repository(repository: &Repository) -> Result<(), LinkedError> {
+    let prepared = prepare(repository)?;
+    if let Some(target) = prepared.target {
+        apply(repository, &prepared.branch, prepared.local, target)?;
+    }
+    let tip = prepared.target.unwrap_or(prepared.local);
+    if repository.graph_ahead_behind(tip, prepared.upstream)?.0 > 0 {
+        let merge = repository.branch_upstream_merge(&prepared.branch)?;
+        push(
+            repository,
+            &prepared.remote,
+            &format!("{}:{}", prepared.branch, merge.as_str()?),
+        )?;
+    }
+    Ok(())
+}
+
+/// What a sync works out before it writes anything to the working files.
+struct Prepared {
+    branch: String,
+    remote: String,
+    local: Oid,
+    upstream: Oid,
+    /// The commit the branch moves to; `None` when the branch is not behind its upstream.
+    target: Option<Oid>,
+}
+
+/// Fetches, then works out the commit the branch moves to.
+fn prepare(repository: &Repository) -> Result<Prepared, LinkedError> {
+    if conflicted(repository)? {
+        return Err(LinkedError::Conflict);
+    }
+    let head = repository.head()?;
+    let branch = match head.name() {
+        Ok(name) if head.is_branch() => name.to_owned(),
+        _ => return Err(refused("HEAD is not on a branch")),
+    };
+    let local = head.peel_to_commit()?.id();
+    let no_upstream = |e: git2::Error| match e.code() {
+        ErrorCode::NotFound => refused("the branch has no upstream"),
+        _ => e.into(),
+    };
+    let remote = repository
+        .branch_upstream_remote(&branch)
+        .map_err(no_upstream)?;
+    let remote = remote.as_str()?.to_owned();
+    let upstream_name = repository
+        .branch_upstream_name(&branch)
+        .map_err(no_upstream)?;
+    fetch(repository, &remote)?;
+    let upstream = repository.refname_to_id(upstream_name.as_str()?)?;
+
+    let (ahead, behind) = repository.graph_ahead_behind(local, upstream)?;
+    let target = match (ahead, behind) {
+        (_, 0) => None,
+        (0, _) => Some(upstream),
+        _ => Some(replay(repository, local, upstream)?),
+    };
+    Ok(Prepared {
+        branch,
+        remote,
+        local,
+        upstream,
+        target,
+    })
+}
+
+/// Fetches with the remote's configured refspecs. No credential or certificate callback is set:
+/// libgit2's own certificate check decides.
+fn fetch(repository: &Repository, remote: &str) -> Result<(), LinkedError> {
+    repository
+        .find_remote(remote)?
+        .fetch::<&str>(&[], None, None)?;
+    Ok(())
+}
+
+/// Replays the local commits onto `upstream` in memory and returns the last one. A conflict in
+/// the in-memory index ends the replay; nothing in the repository was written. A commit the
+/// upstream already has is skipped.
+fn replay(repository: &Repository, local: Oid, upstream: Oid) -> Result<Oid, LinkedError> {
+    let committer = repository.signature()?;
+    let branch = repository.find_annotated_commit(local)?;
+    let onto = repository.find_annotated_commit(upstream)?;
+    let mut options = RebaseOptions::new();
+    options.inmemory(true);
+    let mut rebase =
+        repository.rebase(Some(&branch), Some(&onto), Some(&onto), Some(&mut options))?;
+    let mut last = upstream;
+    while let Some(operation) = rebase.next() {
+        match operation {
+            Err(e) if e.code() == ErrorCode::MergeConflict => return Err(LinkedError::Conflict),
+            other => other?,
+        };
+        if rebase.inmemory_index()?.has_conflicts() {
+            return Err(LinkedError::Conflict);
+        }
+        match rebase.commit(None, &committer, None) {
+            Ok(id) => last = id,
+            Err(e) if e.code() == ErrorCode::Applied => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(last)
+}
+
+/// Makes the branch `name`, now at `local`, point at `target`, with the working files and the
+/// index of its tree. An uncommitted change in the way fails the sync before anything is written,
+/// the record included: a record left by a refused sync would make the next operation overwrite
+/// that change.
+fn apply(repository: &Repository, name: &str, local: Oid, target: Oid) -> Result<(), LinkedError> {
+    if in_the_way(repository, local, target)? {
+        return Err(refused("an uncommitted change is in the way of the sync"));
+    }
+    write_record(repository, local, target)?;
+    if let Err(e) = checkout_target(repository, target) {
+        // A refused checkout wrote nothing, so there is nothing to finish.
+        if matches!(&e, LinkedError::Git(git) if git.code() == ErrorCode::Conflict) {
+            remove_record(repository)?;
+        }
+        return Err(e);
+    }
+    move_branch(repository, name, target)?;
+    remove_record(repository)
+}
+
+/// The paths in which two trees differ.
+fn changed_paths(
+    repository: &Repository,
+    old: &Tree<'_>,
+    new: &Tree<'_>,
+) -> Result<Vec<PathBuf>, LinkedError> {
+    let diff = repository.diff_tree_to_tree(Some(old), Some(new), None)?;
+    let mut paths = Vec::new();
+    for delta in diff.deltas() {
+        for file in [delta.old_file(), delta.new_file()] {
+            paths.extend(file.path().map(Path::to_path_buf));
+        }
+    }
+    Ok(paths)
+}
+
+/// Whether a change of the user's, staged or not, or an untracked file, touches a path that the
+/// move from `local` to `target` changes. git2's `CheckoutBuilder::dry_run` sets libgit2's `NONE`
+/// strategy, which skips the conflict check, and it cannot set `DRY_RUN`, which does it.
+fn in_the_way(repository: &Repository, local: Oid, target: Oid) -> Result<bool, LinkedError> {
+    let old = repository.find_commit(local)?.tree()?;
+    let new = repository.find_commit(target)?.tree()?;
+    for path in changed_paths(repository, &old, &new)? {
+        match repository.status_file(&path) {
+            Ok(status) if !status.is_empty() => return Ok(true),
+            Err(e) if e.code() != ErrorCode::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn checkout_target(repository: &Repository, target: Oid) -> Result<(), LinkedError> {
+    let tree = repository.find_commit(target)?.tree()?;
+    let mut checkout = CheckoutBuilder::new();
+    checkout.safe();
+    repository.checkout_tree(tree.as_object(), Some(&mut checkout))?;
+    Ok(())
+}
+
+fn move_branch(repository: &Repository, name: &str, target: Oid) -> Result<(), LinkedError> {
+    repository
+        .find_reference(name)?
+        .set_target(target, "rtm: sync")?;
+    Ok(())
+}
+
+/// The file in the Git directory that says a sync is half done: the branch's commit before it,
+/// and the one it moves to.
+const RECORD: &str = "rtm-sync";
+
+/// Writes the record under a temporary name, syncs it to disk and renames it, so that it is there
+/// whole or not at all.
+fn write_record(repository: &Repository, old: Oid, new: Oid) -> Result<(), LinkedError> {
+    let temporary = repository.path().join("rtm-sync.tmp");
+    let mut file = std::fs::File::create(&temporary)?;
+    std::io::Write::write_all(&mut file, format!("{old}\n{new}\n").as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, repository.path().join(RECORD))?;
+    Ok(())
+}
+
+fn remove_record(repository: &Repository) -> Result<(), LinkedError> {
+    match std::fs::remove_file(repository.path().join(RECORD)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Finishes a sync that was stopped between its writes. A working file left old, empty or partly
+/// written would read as a change of the user's and be committed over the other device's.
+fn finish_recorded_sync(repository: &Repository) -> Result<(), LinkedError> {
+    let record = match std::fs::read_to_string(repository.path().join(RECORD)) {
+        Ok(record) => record,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let ids: Vec<_> = record.lines().map(Oid::from_str).collect();
+    let [Ok(old), Ok(new)] = ids.as_slice() else {
+        return Err(refused("the record of an interrupted sync is damaged"));
+    };
+    let (old, new) = (*old, *new);
+    let head = repository.find_reference("HEAD")?;
+    let Some(name) = head.symbolic_target()? else {
+        return Err(refused(
+            "an interrupted sync cannot be finished: HEAD is not on a branch",
+        ));
+    };
+    let current = repository.refname_to_id(name)?;
+    if current == old {
+        // Only the paths the two commits differ in can be half written.
+        let old_tree = repository.find_commit(old)?.tree()?;
+        let new_tree = repository.find_commit(new)?.tree()?;
+        let paths = changed_paths(repository, &old_tree, &new_tree)?;
+        // Without a path the checkout would cover every file.
+        if !paths.is_empty() {
+            let mut checkout = CheckoutBuilder::new();
+            checkout.force().disable_pathspec_match(true);
+            for path in &paths {
+                checkout.path(path);
+            }
+            repository.checkout_tree(new_tree.as_object(), Some(&mut checkout))?;
+        }
+        move_branch(repository, name, new)?;
+    } else if current != new {
+        return Err(refused(
+            "an interrupted sync cannot be finished: the branch is neither at its old nor at its new commit",
+        ));
+    }
+    remove_record(repository)
+}
+
+/// Removes the lock files a stopped app left: directly in the Git directory and below `refs/`.
+/// Only rtm works in such a clone, one operation at a time, so none is held by anyone else.
+fn remove_lock_files(repository: &Repository) -> Result<(), LinkedError> {
+    fn remove_in(dir: &Path, recurse: bool) -> std::io::Result<()> {
+        let entries = match std::fs::read_dir(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if recurse {
+                    remove_in(&path, true)?;
+                }
+            } else if path.extension().is_some_and(|e| e == "lock") {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    }
+    remove_in(repository.path(), false)?;
+    remove_in(&repository.path().join("refs"), true)?;
+    Ok(())
+}
+
+/// Pushes `refspec` to `remote`; a reference the remote refuses is a failure.
+fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), LinkedError> {
+    let mut rejected = None;
+    {
+        let mut callbacks = RemoteCallbacks::new();
+        callbacks.push_update_reference(|reference, status| {
+            if let Some(status) = status {
+                rejected.get_or_insert_with(|| format!("{reference}: {status}"));
+            }
+            Ok(())
+        });
+        let mut options = PushOptions::new();
+        options.remote_callbacks(callbacks);
+        repository
+            .find_remote(remote)?
+            .push(&[refspec], Some(&mut options))?;
+    }
+    match rejected {
+        Some(rejected) => Err(LinkedError::Refused(format!(
+            "the remote refused {rejected}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/linked_interrupt_tests.rs"]
+mod interrupt_tests;

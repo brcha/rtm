@@ -3,7 +3,20 @@
 use std::path::{Path, PathBuf};
 
 mod change;
-mod executable;
+
+// Android and iOS drive Git through git2; so does a desktop build with the `linked` feature, for
+// tests. Every other target runs the `git` and `pijul` executables.
+#[cfg(any(target_os = "android", target_os = "ios", feature = "linked"))]
+#[path = "linked.rs"]
+mod backend;
+#[cfg(not(any(target_os = "android", target_os = "ios", feature = "linked")))]
+#[path = "executable.rs"]
+mod backend;
+
+// The listing part runs on the desktop in tests; the part that hands the roots to libgit2 is
+// Android's.
+#[cfg(any(target_os = "android", test))]
+mod roots;
 
 pub use change::Change;
 
@@ -21,7 +34,8 @@ pub enum Error {
     /// The pull left the repository conflicted; the user resolves it by hand before syncing again.
     #[error("the repository has conflicts to resolve by hand")]
     Conflict,
-    /// A network call ran too long and was given up.
+    /// A network call ran too long and was given up. Only the executable backend reports it; the
+    /// linked backend reports every network failure as `Failed`.
     #[error(transparent)]
     Timeout(Cause),
 }
@@ -40,6 +54,10 @@ pub enum State {
 }
 
 /// A version control system, recognised by the marker its repositories carry.
+///
+/// On the linked backend every method first removes leftover lock files and finishes an
+/// interrupted sync, which may rewrite the repository's files: a caller reads a file after the
+/// call, not before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Vcs {
     Git,
@@ -57,13 +75,13 @@ impl Vcs {
     }
 
     pub fn is_tracked(self, file: &Path) -> Result<bool, Error> {
-        executable::is_tracked(self, file)
+        backend::is_tracked(self, file)
     }
 
     /// The state of `file` in its repository. A missing file is not classified reliably: Git
     /// reports a deleted tracked file as `Modified`, Pijul a missing untracked one as `Ignored`.
     pub fn state(self, file: &Path) -> Result<State, Error> {
-        executable::state(self, file)
+        backend::state(self, file)
     }
 
     /// Whether the repository holding `file` is in a state rtm must leave to the user: unmerged
@@ -71,13 +89,13 @@ impl Vcs {
     /// which writes them into the file on a conflicting pull). A conflicted todo.txt would be read
     /// with its markers as items.
     pub fn is_conflicted(self, file: &Path) -> Result<bool, Error> {
-        executable::is_conflicted(self, file)
+        backend::is_conflicted(self, file)
     }
 
     /// Whether the repository holding `file` has a remote to sync with: an upstream branch for
     /// Git, any remote for Pijul.
     pub fn has_remote(self, file: &Path) -> Result<bool, Error> {
-        executable::has_remote(self, file)
+        backend::has_remote(self, file)
     }
 
     /// Commits the current content of `file`, and nothing else in its repository, worded by
@@ -92,15 +110,16 @@ impl Vcs {
     /// file must exist and be in the first one's repository: a missing untracked file fails at
     /// `add` with Git and is taken for ignored by Pijul.
     pub fn commit_files(self, files: &[&Path], change: &Change) -> Result<(), Error> {
-        executable::commit_files(self, files, &change.to_string())
+        backend::commit_files(self, files, &change.to_string())
     }
 
     /// Syncs the repository holding `file` with its remote: pulls, then pushes if the pull applied
     /// cleanly. Git rebases local commits onto the remote. A pull that leaves conflicts is
     /// `Conflict`, and so is a rebase or merge already stopped, even with every path resolved; rtm
-    /// leaves them for the user.
+    /// leaves them for the user. On the linked backend (Android and iOS), a conflict leaves the
+    /// repository as it was, and a sync that would overwrite an uncommitted change fails.
     pub fn sync(self, file: &Path) -> Result<(), Error> {
-        executable::sync(self, file)
+        backend::sync(self, file)
     }
 }
 
@@ -161,7 +180,8 @@ pub enum Refusal {
 /// (the check on open). `choice` picks the VCS in a directory used by
 /// several. With `commit_changes` the caller commits outside changes, and adds an untracked file,
 /// before anything else; without it outside changes are refused and an untracked file is not
-/// synced. Commits nothing itself.
+/// synced. Commits nothing itself. On the linked backend it may rewrite the file (see `Vcs`), so
+/// the caller reads the file after `check`, not before.
 pub fn check(file: &Path, choice: Option<Vcs>, commit_changes: bool) -> Result<Checked, Refusal> {
     let found = detect(file);
     let vcs = match (found.as_slice(), choice) {

@@ -4,15 +4,19 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 
 - `Change` is the only wording of rtm's commit messages; it names an item by its line without `uuid:` and `sub:`, an archived one by its description.
 - `commit` and `commit_files` take a `Change`, never text; `Change` owns its items (a copy is cheap), so nothing that carries one takes a lifetime.
-- VCSs are driven through their executables (`git`, `pijul`); never link a Git or Pijul library.
+- Desktop builds drive VCSs through their executables (`git`, `pijul`) and link no Git or Pijul library; Android and iOS builds use git2 in `linked.rs`, Git only, chosen by the target inside `rtmsync`.
+- The `linked` feature puts the git2 backend into a desktop build for tests, without HTTPS and SSH; no crate enables it.
+- A linked operation first removes leftover lock files and finishes a sync recorded in `rtm-sync`, so it may rewrite files: only rtm works in such a clone, one operation at a time under the write lock, and a frontend reads the file after `check`.
+- Linked sync writes nothing on a conflict or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
+- git2, libgit2-sys, libssh2-sys, openssl-sys and openssl-src have exact versions in `Cargo.toml`: bump them together, after reading their advisories.
 - `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.
 - `check` is the one copy of the repository rules; frontends map its result to messages, exit codes or dialogs and never re-implement them.
 - `commit_files` commits only the files named and leaves the user's other staged changes staged; never `add -A` or `commit -a`.
 - Executables get paths after `--` (git also `--literal-pathspecs`, except for `check-ignore`), a null stdin, and `CREATE_NO_WINDOW` on Windows.
 - Parse only locale-independent output (porcelain v2, plain path lists); no `LC_ALL`.
-- Pull and push run with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout, their stderr in a private temp file, not a pipe (ssh can outlive git and hold it open).
-- A local call failing on `index.lock` is retried for about 3 s; rtm never removes the lock and never aborts a stopped rebase.
+- The executable backend's pull and push run with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout, their stderr in a private temp file, not a pipe (ssh can outlive git and hold it open).
+- The executable backend retries a call failing on `index.lock` for about 3 s, never removes the lock and never aborts a stopped rebase.
 - A missing file's state is unreliable: callers skip the check, and rtm never commits a deletion.
 - Canonical Windows paths lose their `\\?\` prefix, which git refuses as a working directory.
 - `tests/sync_pijul_tests.rs` holds exactly one test, as it sets process-wide environment variables; it skips without `pijul` unless `RTM_REQUIRE_PIJUL` is set.
