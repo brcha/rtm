@@ -5,6 +5,7 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - `Change` is the only wording of rtm's commit messages; it names an item by its line without `uuid:` and `sub:`, an archived one by its description.
 - `commit` and `commit_files` take a `Change`, never text; `Change` owns its items (a copy is cheap), so nothing that carries one takes a lifetime.
 - VCSs are driven through their executables (`git`, `pijul`); never link a Git or Pijul library.
+- git2, libgit2-sys, libssh2-sys, openssl-sys and openssl-src have exact versions in `Cargo.toml`: bump them together, after reading their advisories.
 - `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.
 - `check` is the one copy of the repository rules; frontends map its result to messages, exit codes or dialogs and never re-implement them.
