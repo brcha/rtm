@@ -517,7 +517,9 @@ fn a_config_that_does_not_parse_is_shown_and_never_saved() {
     let mut harness = Harness::builder()
         .with_size(WIDE)
         .with_max_steps(60)
-        .build_eframe(|cc| App::with_config(cc, config_path.clone(), closed_url()));
+        .build_eframe(|cc| {
+            App::with_config(cc, config_path.clone(), closed_url(), LockDir::Shared)
+        });
     harness.run();
     harness.get_by_label_contains("Could not read the config");
 
@@ -1368,7 +1370,7 @@ fn a_collapsed_section_is_saved_and_stays_collapsed() {
     let mut harness = Harness::builder()
         .with_size(WIDE)
         .with_max_steps(60)
-        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()));
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url(), LockDir::Shared));
     harness.run();
     assert_eq!(tag_rows(&harness), ["@office 1"]);
     let _ = std::fs::remove_dir_all(dir);

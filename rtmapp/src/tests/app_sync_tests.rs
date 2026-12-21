@@ -1559,6 +1559,30 @@ fn a_pull_waits_while_another_process_holds_the_lock() {
 }
 
 #[test]
+fn a_pull_waits_while_the_lock_is_held_in_the_apps_lock_directory() {
+    let dir = remote_and_clones("sync lock supplied", "Alpha\n");
+    let file = dir.join("a/todo.txt");
+    let locks = todotxt::LockDir::Supplied(dir.join("locks"));
+    let mut app = bare_app(&dir, Some(load_library(&file).unwrap()));
+    app.locks = locks.clone();
+    app.connect();
+    wait(&mut app);
+    push_from_b(&dir, "Alpha\nFrom b\n");
+    let held = locks.acquire(&rtmsync::lock_target(&file)).unwrap();
+
+    sync(&mut app);
+    // Long enough for an unlocked pull to land.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(file_lines(&dir.join("a")), ["Alpha"]);
+
+    drop(held);
+    wait(&mut app);
+    assert_eq!(file_lines(&dir.join("a")), ["Alpha", "From b"]);
+    assert_eq!(descriptions(&app), ["Alpha", "From b"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn exit_writes_once_a_job_waiting_for_the_same_lock_is_done() {
     let dir = remote_and_clones("sync lock exit", "Alpha\n");
     let file = dir.join("a/todo.txt");

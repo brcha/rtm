@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
 use rtmsync::{Change, Checked, Refusal, State, Vcs};
+use todotxt::LockDir;
 
 use crate::config::AppConfig;
 
@@ -199,7 +200,7 @@ impl Worker {
     /// Starts the worker for a repository of `vcs`. It asks `ctx` to repaint after each job, so
     /// the app picks the result up without waiting for input. It has no remote until a check on
     /// open finds one (`found_remote`).
-    pub fn start(vcs: Vcs, ctx: egui::Context) -> Worker {
+    pub fn start(vcs: Vcs, ctx: egui::Context, locks: LockDir) -> Worker {
         let (jobs, job_rx) = mpsc::channel::<Job>();
         let (result_tx, results) = mpsc::channel();
         std::thread::spawn(move || {
@@ -209,7 +210,7 @@ impl Worker {
                     Job::Check { root, file } => {
                         // Another rtm process between its save and its commit would look like
                         // an outside change; its lock is held until it has committed.
-                        let _lock = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file));
+                        let _lock = locks.acquire(&rtmsync::lock_target(&file));
                         Done::Checked {
                             found: check(vcs, root, &file),
                             file,
@@ -225,7 +226,7 @@ impl Worker {
                         // Held until the commit is done, then released.
                         let lock = lock.or_else(|| {
                             (!unlocked)
-                                .then(|| todotxt::WriteLock::acquire(&rtmsync::lock_target(&file)))
+                                .then(|| locks.acquire(&rtmsync::lock_target(&file)))
                                 .and_then(Result::ok)
                         });
                         let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -240,7 +241,7 @@ impl Worker {
                         }
                     }
                     Job::ArchiveState { file, archive } => {
-                        let _lock = todotxt::WriteLock::acquire(&rtmsync::lock_target(&file));
+                        let _lock = locks.acquire(&rtmsync::lock_target(&file));
                         let state = archive.exists().then(|| vcs.state(&archive));
                         Done::ArchiveState {
                             file,
@@ -254,7 +255,7 @@ impl Worker {
                             },
                         }
                     }
-                    Job::Sync(files) => sync_files(vcs, &files),
+                    Job::Sync(files) => sync_files(vcs, &files, &locks),
                 };
                 if result_tx.send((sync, done)).is_err() {
                     break;
@@ -390,14 +391,14 @@ impl Repo {
 /// Pulls and pushes (queued only when the repository has a remote). The pull is for the whole
 /// repository; each of `files` is then checked for conflicts (Pijul writes its markers into the
 /// files) and compared with what it held before.
-fn sync_files(vcs: Vcs, files: &[PathBuf]) -> Done {
+fn sync_files(vcs: Vcs, files: &[PathBuf], locks: &LockDir) -> Done {
     let Some(first) = files.first() else {
         return Done::Synced {
             changed: Vec::new(),
         };
     };
     // A pull rewrites the repository's files: no other rtm process may be writing one meanwhile.
-    let _lock = todotxt::WriteLock::acquire(&rtmsync::lock_target(first));
+    let _lock = locks.acquire(&rtmsync::lock_target(first));
     let before: Vec<_> = files.iter().map(|file| std::fs::read(file).ok()).collect();
     let result = vcs.sync(first);
     if matches!(result, Err(rtmsync::Error::Conflict))
