@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rtmsync::{Change, Checked, Error, Refusal, State, Vcs, check};
+use rtmsync::{Change, Checked, Error, Identity, Refusal, State, Vcs, check};
 use todotxt::TodoItem;
 
 fn item(text: &str) -> TodoItem {
@@ -764,4 +764,99 @@ fn an_operation_that_fails_prints_git_status_and_stderr() {
     let error = Vcs::Git.is_conflicted(&todo).unwrap_err();
     assert!(matches!(error, Error::Failed { .. }), "{error:?}");
     assert_eq!(error.to_string(), expected);
+}
+
+fn identity() -> Identity {
+    Identity {
+        name: "Phone User".into(),
+        email: "phone@example.com".into(),
+    }
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_holds_the_remotes_file_and_syncs_back() {
+    let dir = remote_and_clones("clone");
+    let remote = dir.join("remote");
+    let clone = dir.join("c");
+    rtmsync::clone(remote.to_str().unwrap(), &clone, &identity()).unwrap();
+    let file = clone.join("sub/todo.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    assert_eq!(
+        git(&clone, &["config", "--local", "user.name"]),
+        "Phone User"
+    );
+    assert_eq!(
+        git(&clone, &["config", "--local", "user.email"]),
+        "phone@example.com"
+    );
+    assert!(Vcs::Git.has_remote(&file).unwrap());
+    // `isolate` would overwrite the identity `clone` wrote, which is asserted above.
+    let hooks = dir.join("no hooks");
+    git(&clone, &["config", "commit.gpgsign", "false"]);
+    git(
+        &clone,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    git(&clone, &["config", "rerere.enabled", "false"]);
+
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    Vcs::Git.commit(&file, &add("two")).unwrap();
+    assert_eq!(
+        git(&clone, &["log", "-1", "--format=%an <%ae>"]),
+        "Phone User <phone@example.com>"
+    );
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(git(&remote, &["show", "HEAD:sub/todo.txt"]), "one\ntwo");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_failed_clone_leaves_no_directory() {
+    let dir = scratch("failed clone");
+    let clone = dir.join("c");
+    let missing = dir.join("no such remote");
+    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, &identity());
+    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    assert!(!clone.exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_that_would_be_refused_creates_nothing() {
+    let dir = remote_and_clones("refused clone");
+    let remote = dir.join("remote");
+    let remote = remote.to_str().unwrap();
+
+    let existing = dir.join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    assert!(rtmsync::clone(remote, &existing, &identity()).is_err());
+    assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0);
+
+    let with_password = dir.join("with password");
+    let address = "https://user:hunter2-secret@example.com/repo.git";
+    let Err(e) = rtmsync::clone(address, &with_password, &identity()) else {
+        panic!("an address with a password is refused");
+    };
+    assert!(!e.to_string().contains("hunter2"), "{e}");
+    assert!(!with_password.exists());
+
+    for (name, email) in [("", "phone@example.com"), ("Phone User", "")] {
+        let nameless = dir.join("nameless");
+        let identity = Identity {
+            name: name.into(),
+            email: email.into(),
+        };
+        assert!(rtmsync::clone(remote, &nameless, &identity).is_err());
+        assert!(!nameless.exists());
+    }
+}
+
+#[test]
+#[cfg(not(feature = "linked"))]
+fn the_executable_backend_does_not_clone() {
+    let dir = scratch("no clone");
+    let result = rtmsync::clone("/nowhere", &dir.join("c"), &identity());
+    assert!(matches!(result, Err(Error::Unavailable(_))), "{result:?}");
+    assert!(!dir.join("c").exists());
 }

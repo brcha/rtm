@@ -10,6 +10,7 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - Linked sync writes nothing on a conflict or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
 - The `Access` provider answers for credentials and SSH host keys; `rtmsync` stores and logs neither, and `Credentials` never derives `Debug`.
 - A linked operation refuses the second credential request, answers a host key with accept or an error (never passthrough) and any other certificate with passthrough (never accept); the host-key callback is set for non-`http(s)://` remotes only, so that libgit2 reports a bad TLS certificate by its own code.
+- `clone` works on the linked backend only, and the executable backend returns `Unavailable`; it takes no lock, and refuses an address that carries a password and an existing directory.
 - git2, libgit2-sys, libssh2-sys, openssl-sys and openssl-src have exact versions in `Cargo.toml`: bump them together, after reading their advisories.
 - `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.

@@ -82,9 +82,10 @@ fn a_token_is_given_with_the_providers_user() {
         Some("ignored"),
         CredentialType::USER_PASS_PLAINTEXT,
     );
-    assert!(
-        matches!(answer, Some(Answer::Token { user, token }) if user == "carol" && token == "the token")
-    );
+    let Some(Answer::Token { user, token }) = answer else {
+        panic!("a token is given");
+    };
+    assert_eq!((user.as_str(), token.as_str()), ("carol", "the token"));
 }
 
 #[test]
@@ -215,9 +216,10 @@ fn a_recorded_verdict_outranks_libgit2s_failure() {
 fn a_failure_is_told_by_its_code() {
     let certificate = failure(error(ErrorCode::Certificate), Asked::default());
     assert!(matches!(&certificate, LinkedError::Certificate(_)));
-    assert!(
-        matches!(Error::from(certificate), Error::Certificate(e) if e.to_string() == "libgit2's message")
-    );
+    let Error::Certificate(cause) = Error::from(certificate) else {
+        panic!("a certificate failure keeps its own error");
+    };
+    assert_eq!(cause.to_string(), "libgit2's message");
 
     let asked = Asked {
         requests: 1,
@@ -245,8 +247,33 @@ fn the_untrusted_host_key_error_names_the_host_and_the_fingerprint() {
     let Some(failed) = asked.verdict else {
         panic!("an untrusted host key is recorded");
     };
-    let Error::UntrustedHostKey(key) = Error::from(failed) else {
-        panic!("the error carries the key");
-    };
-    assert_eq!(key.host, "example.com");
+    let text = Error::from(failed).to_string();
+    assert!(text.contains("example.com"), "{text}");
+    assert!(text.contains(&"A".repeat(43)), "{text}");
+}
+
+#[test]
+fn an_address_with_a_password_is_found() {
+    for address in [
+        "https://user:token@example.com/repo.git",
+        "ssh://git:secret@example.com/repo.git",
+        "https://:token@example.com/repo.git",
+    ] {
+        assert!(has_password(address), "{address}");
+    }
+}
+
+#[test]
+fn an_address_without_a_password_is_not_found() {
+    for address in [
+        "https://example.com/repo.git",
+        "https://token@example.com/repo.git",
+        "ssh://git@example.com:22/repo.git",
+        "git@example.com:user/repo.git",
+        "/a/local/path",
+        "https://example.com/a@b:c",
+        "https://[::1]/repo.git",
+    ] {
+        assert!(!has_password(address), "{address}");
+    }
 }

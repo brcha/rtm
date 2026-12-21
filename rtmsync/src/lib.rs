@@ -149,6 +149,15 @@ fn resolve(file: &Path) -> PathBuf {
     }
 }
 
+/// Clones the Git repository at `url` into `dir`, which must not exist, and writes `identity` into
+/// the clone's configuration as the name and email of its commits. A clone that fails leaves no
+/// directory behind. Takes no write lock. Asks the registered provider for credentials and host
+/// keys, and refuses an address that carries a password. Only the linked backend (Android and
+/// iOS) clones; on the executable backend it is `Unavailable`.
+pub fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+    backend::clone(url, dir, identity)
+}
+
 /// The version control systems managing `file`: the markers found in the nearest directory, from
 /// the file's own up to the filesystem root, that has any. Empty when the file is not versioned.
 /// More than one means the directory is ambiguous and the caller has to choose. Symlinks are

@@ -3,14 +3,16 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use git2::build::CheckoutBuilder;
+use git2::build::{CheckoutBuilder, RepoBuilder};
 use git2::{
     CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions, Index, Oid,
     PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status, Tree,
 };
 
 use crate::access::ACCESS;
-use crate::{Access, CredentialKind, Credentials, Error, HostKey, State, Vcs, resolve, root};
+use crate::{
+    Access, CredentialKind, Credentials, Error, HostKey, Identity, State, Vcs, resolve, root,
+};
 
 /// How long libgit2 waits to connect, and then for each silence of the server. It bounds a
 /// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
@@ -20,9 +22,9 @@ const NETWORK_TIMEOUT_MS: i32 = 20_000;
 fn setup() {
     static SETUP: std::sync::Once = std::sync::Once::new();
     SETUP.call_once(|| {
-        // SAFETY: every linked operation passes through `with_repository`, which calls this
-        // before it opens a repository, so no other thread of the process is inside libgit2
-        // while the `Once` runs.
+        // SAFETY: every linked operation calls this before it touches libgit2, through
+        // `with_repository` or, for a clone, directly, so no other thread of the process is
+        // inside libgit2 while the `Once` runs.
         unsafe {
             // A setter that fails leaves libgit2's own defaults, which are longer.
             let _ = git2::opts::set_server_connect_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
@@ -77,6 +79,63 @@ impl From<LinkedError> for Error {
             }
         }
     }
+}
+
+pub(crate) fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+    clone_repository(url, dir, identity).map_err(Error::from)
+}
+
+fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), LinkedError> {
+    if identity.name.is_empty() || identity.email.is_empty() {
+        return Err(refused(
+            "the name and email of the commits must not be empty",
+        ));
+    }
+    // The one string here that can hold a secret, so no message quotes it.
+    if has_password(url) {
+        return Err(refused(
+            "the address must not carry a password: credentials come from the provider",
+        ));
+    }
+    if std::fs::symlink_metadata(dir).is_ok() {
+        return Err(LinkedError::Refused(format!(
+            "{} exists already",
+            dir.display()
+        )));
+    }
+    setup();
+    let asked = RefCell::new(Asked::default());
+    let result = {
+        let mut options = FetchOptions::new();
+        options.remote_callbacks(callbacks(url, &asked));
+        RepoBuilder::new().fetch_options(options).clone(url, dir)
+    };
+    // libgit2 removes a directory it created when the clone fails.
+    let repository = result.map_err(|e| failure(e, asked.into_inner()))?;
+    if let Err(e) = write_identity(&repository, identity) {
+        drop(repository);
+        let _ = std::fs::remove_dir_all(dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn write_identity(repository: &Repository, identity: &Identity) -> Result<(), LinkedError> {
+    let mut config = repository.config()?.open_level(git2::ConfigLevel::Local)?;
+    config.set_str("user.name", &identity.name)?;
+    config.set_str("user.email", &identity.email)?;
+    Ok(())
+}
+
+/// Whether the address has the form `scheme://user:password@host/…`.
+fn has_password(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
 }
 
 fn refused(text: &str) -> LinkedError {
