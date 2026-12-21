@@ -56,6 +56,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         exit: None,
         sidebar_open: false,
         ctx: egui::Context::default(),
+        locks: LockDir::Shared,
     }
 }
 
@@ -224,7 +225,7 @@ pub(super) fn harness_stepping(
         .with_step_dt(step_dt)
         // The modal's fade and a focused text cursor take more frames than the default 4.
         .with_max_steps(60)
-        .build_eframe(|cc| App::with_config(cc, config_path, update_url));
+        .build_eframe(|cc| App::with_config(cc, config_path, update_url, LockDir::Shared));
     harness.run();
     harness
 }
@@ -270,7 +271,7 @@ pub(super) fn synced_harness_in(dir: &Path, size: egui::Vec2) -> Harness<'static
     Harness::builder()
         .with_size(size)
         .with_max_steps(60)
-        .build_eframe(|cc| App::with_config(cc, config_path, closed_url()))
+        .build_eframe(|cc| App::with_config(cc, config_path, closed_url(), LockDir::Shared))
 }
 
 /// Steps until no worker is busy, no file is being checked or waits for the write lock and no

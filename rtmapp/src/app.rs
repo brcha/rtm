@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui,
     text::{LayoutJob, TextFormat},
 };
-use todotxt::{TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, WriteLock};
+use todotxt::{LockDir, TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, WriteLock};
 
 use crate::about;
 use crate::archive::{self, ArchiveForm};
@@ -110,6 +110,8 @@ pub struct App {
     /// In a narrow window: the sidebar is open over the list. Never saved.
     sidebar_open: bool,
     ctx: egui::Context,
+    /// Where every write lock the app takes lives, handed to each repository's worker as well.
+    locks: LockDir,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -259,7 +261,7 @@ struct OpenFile {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        App::with_config(cc, config::config_path(), update::url())
+        App::with_config(cc, config::config_path(), update::url(), LockDir::Shared)
     }
 
     /// `new` with the config at `config_path` and the release list at `update_url`: the UI tests
@@ -269,6 +271,7 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         config_path: PathBuf,
         update_url: String,
+        locks: LockDir,
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let (mut config, config_error) = match AppConfig::load(&config_path) {
@@ -313,6 +316,7 @@ impl App {
             exit: None,
             sidebar_open: false,
             ctx: cc.egui_ctx.clone(),
+            locks,
         };
         app.connect_all();
         app
@@ -342,13 +346,13 @@ impl App {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
-        file.connect(&mut self.repos, &self.config, &self.ctx);
+        file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
         self.prune();
     }
 
     fn connect_all(&mut self) {
         for file in &mut self.files {
-            file.connect(&mut self.repos, &self.config, &self.ctx);
+            file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
         }
         self.prune();
     }
@@ -602,7 +606,13 @@ impl App {
                 // A failed write is in the file's line.
                 let repo = find_repo(&mut self.repos, file.repo.as_ref());
                 let unlocked = self.write_unlocked;
-                let _ = file.flush(repo, &mut self.delivered, self.editing.as_mut(), unlocked);
+                let _ = file.flush(
+                    repo,
+                    &mut self.delivered,
+                    self.editing.as_mut(),
+                    unlocked,
+                    &self.locks,
+                );
             }
             // Again when a pass wrote a move's arriving half (its source may come before its
             // target), or a failed move's item was put back (its edit is pending).
@@ -927,7 +937,7 @@ impl App {
             let Some(path) = file.loaded_path() else {
                 continue;
             };
-            if let Ok(Some(_lock)) = try_lock_briefly(&rtmsync::lock_target(&path)) {
+            if let Ok(Some(_lock)) = try_lock_briefly(&self.locks, &rtmsync::lock_target(&path)) {
                 file.reload(self.editing.as_mut());
             }
         }
@@ -1429,8 +1439,13 @@ impl App {
         // Closing is refused while the edit dialog is open, so there is no form to keep. Changes
         // still pending (waiting for a check after an outside change, for a file that could not
         // be read, or after a failed write) would be lost with the tab, so it stays.
-        if !file.flush(repo.as_deref_mut(), &mut self.delivered, None, false)
-            || file.checking
+        if !file.flush(
+            repo.as_deref_mut(),
+            &mut self.delivered,
+            None,
+            false,
+            &self.locks,
+        ) || file.checking
             || !file.pending.is_empty()
         {
             return;
@@ -2696,11 +2711,12 @@ fn ensure_repo<'a>(
     repos: &'a mut Vec<RepoSync>,
     key: &RepoKey,
     ctx: &egui::Context,
+    locks: &LockDir,
 ) -> Option<&'a mut RepoSync> {
     if !repos.iter().any(|known| &known.key == key) {
         repos.push(RepoSync {
             key: key.clone(),
-            worker: Worker::start(key.vcs, ctx.clone()),
+            worker: Worker::start(key.vcs, ctx.clone(), locks.clone()),
             status: None,
             last_sync: Instant::now(),
         });
@@ -2790,7 +2806,13 @@ impl OpenFile {
     /// Finds where the file syncs and, in a repository, assigns it there and queues its check on
     /// open on the repository's worker, so syncs list it from now on. The file has left any
     /// repository it was in.
-    fn connect(&mut self, repos: &mut Vec<RepoSync>, config: &AppConfig, ctx: &egui::Context) {
+    fn connect(
+        &mut self,
+        repos: &mut Vec<RepoSync>,
+        config: &AppConfig,
+        ctx: &egui::Context,
+        locks: &LockDir,
+    ) {
         self.repo = None;
         self.not_syncing = None;
         self.choose_vcs = None;
@@ -2803,7 +2825,7 @@ impl OpenFile {
             Place::NoSync => {}
             Place::Ambiguous(found) => self.choose_vcs = Some(found),
             Place::Repo(key) => {
-                if let Some(repo) = ensure_repo(repos, &key, ctx) {
+                if let Some(repo) = ensure_repo(repos, &key, ctx, locks) {
                     repo.worker.check(key.root.clone(), path);
                     self.repo = Some(key);
                     self.checking = true;
@@ -2881,6 +2903,7 @@ impl OpenFile {
         delivered: &mut Vec<u64>,
         mut form: Option<&mut EditForm>,
         unlocked: bool,
+        locks: &LockDir,
     ) -> bool {
         // Set again below if the lock is still held; a file skipped here is not waiting for it.
         let retry = self.locked_out.take();
@@ -2902,7 +2925,7 @@ impl OpenFile {
                 self.locked_out = retry;
                 return true;
             }
-            Some(path) => match try_lock_briefly(&rtmsync::lock_target(&path)) {
+            Some(path) => match try_lock_briefly(locks, &rtmsync::lock_target(&path)) {
                 Ok(Some(lock)) => Some(lock),
                 Ok(None) => {
                     self.locked_out = Some(Instant::now() + LOCK_RETRY);
@@ -3666,14 +3689,14 @@ fn open_session(config: &mut AppConfig) -> (Vec<OpenFile>, Option<PathBuf>) {
 /// while another rtm process holds it. A lock just released can look held for a moment, while a
 /// process another thread is starting (git, for a worker) still has the lock file open until it
 /// runs its program, so a few quick attempts are made.
-fn try_lock_briefly(target: &Path) -> std::io::Result<Option<WriteLock>> {
+fn try_lock_briefly(locks: &LockDir, target: &Path) -> std::io::Result<Option<WriteLock>> {
     for _ in 0..10 {
-        if let Some(lock) = WriteLock::try_acquire(target)? {
+        if let Some(lock) = locks.try_acquire(target)? {
             return Ok(Some(lock));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    WriteLock::try_acquire(target)
+    locks.try_acquire(target)
 }
 
 /// A file's modification time and size, to notice a change another program made; `None` when it

@@ -36,6 +36,39 @@ fn a_change_waits_while_another_process_holds_the_lock() {
 }
 
 #[test]
+fn the_app_locks_in_its_own_lock_directory() {
+    let dir = temp_dir("lock supplied");
+    let mut app = app_with(&dir, "Alpha\n");
+    let locks = LockDir::Supplied(dir.join("locks"));
+    app.locks = locks.clone();
+
+    // The shared directory is not the app's: the write goes through at once.
+    let held = hold(&dir);
+    app.new_item = "Bravo".to_owned();
+    app.add_item();
+    assert!(app.file().unwrap().locked_out.is_none());
+    assert_eq!(file_lines(&dir).len(), 2);
+    drop(held);
+
+    let target = rtmsync::lock_target(&dir.join("todo.txt").canonicalize().unwrap());
+    let held = locks.acquire(&target).unwrap();
+    app.new_item = "Charlie".to_owned();
+    app.add_item();
+    assert!(app.file().unwrap().locked_out.is_some());
+    assert_eq!(file_lines(&dir).len(), 2);
+
+    drop(held);
+    std::thread::sleep(LOCK_RETRY);
+    app.flush();
+    let lines = file_lines(&dir);
+    assert!(
+        lines.len() == 3 && lines[2].ends_with("Charlie"),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_held_lock_is_tried_again_only_after_lock_retry() {
     let dir = temp_dir("lock retry");
     let mut app = app_with(&dir, "Alpha\n");
