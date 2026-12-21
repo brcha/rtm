@@ -1,11 +1,13 @@
 //! The Files dialog of a platform without file dialogs: it lists the todo files of one directory,
-//! opens one and creates one by name. Also the rules for the names in that directory.
+//! opens one, creates one by name, closes the tab of an open one and removes one that is not open.
+//! Also the rules for the names in that directory.
 
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Key, Layout, RichText, Ui};
+use todotxt::TodoLibrary;
 
 use crate::theme::{self, Palette};
 
@@ -15,16 +17,39 @@ pub enum Outcome {
     Open(String),
     /// Create the file named in the field.
     Create,
+    /// Close the tab at this path; the file stays.
+    CloseTab(PathBuf),
+    /// Ask before removing the file of this name.
+    AskRemove(String),
+    /// Remove the file the question names.
+    Remove,
+    /// Drop the question about a removal.
+    CancelRemove,
     Cancel,
 }
 
-/// The dialog's state: the files as last listed, the name typed so far and the line that says why
-/// its last action failed.
+/// A file of the list.
+pub struct Row {
+    pub name: String,
+    /// The path of its tab, when the file is open.
+    pub tab: Option<PathBuf>,
+}
+
+/// The file a removal is being confirmed for.
+pub struct Removal {
+    pub name: String,
+    /// The name of its archive, when the archive exists.
+    pub archive: Option<String>,
+}
+
+/// The dialog's state: the files as last listed, the name typed so far, the line that says why its
+/// last action failed and the removal being confirmed.
 #[derive(Default)]
 pub struct FilesForm {
-    pub rows: Vec<String>,
+    pub rows: Vec<Row>,
     pub name: String,
     pub error: Option<String>,
+    pub removing: Option<Removal>,
 }
 
 /// Whether `name` is the name of an archive, as `TodoLibrary::archive_path` writes them:
@@ -98,19 +123,71 @@ pub fn create(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The modal, framed like the archive dialog. Escape and a click on the backdrop close it.
-pub fn show(ctx: &egui::Context, p: &Palette, form: &mut FilesForm) -> Option<Outcome> {
+/// The path of the archive of the todo file `name` in `dir`, as `TodoLibrary::archive_path` names
+/// it.
+pub fn archive_of(dir: &Path, name: &str) -> PathBuf {
+    TodoLibrary::new(dir.join(name).to_string_lossy().into_owned()).archive_path()
+}
+
+/// The modal, framed like the archive dialog. Escape and a click on the backdrop close it, or
+/// drop the question about a removal. `closable` says for each row whether its tab can be closed
+/// now.
+pub fn show(
+    ctx: &egui::Context,
+    p: &Palette,
+    form: &mut FilesForm,
+    closable: &[bool],
+) -> Option<Outcome> {
     let mut outcome = None;
     let modal = theme::dialog(ctx, p, "files-dialog", 452.0, |ui| {
-        outcome = form_ui(ui, p, form);
+        outcome = form_ui(ui, p, form, closable);
     });
     if modal.should_close() {
-        outcome = Some(Outcome::Cancel);
+        outcome = Some(if form.removing.is_some() {
+            Outcome::CancelRemove
+        } else {
+            Outcome::Cancel
+        });
     }
     outcome
 }
 
-fn form_ui(ui: &mut Ui, p: &Palette, form: &mut FilesForm) -> Option<Outcome> {
+/// The question about a removal, in place of the field and the list.
+fn question_ui(ui: &mut Ui, p: &Palette, removal: &Removal) -> Option<Outcome> {
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+    ui.label(
+        RichText::new(format!("Remove {}?", removal.name))
+            .font(theme::bold(17.5))
+            .color(p.text),
+    );
+    let text = match &removal.archive {
+        Some(archive) => format!(
+            "The file and its archive, {archive}, are deleted from this device. This cannot be \
+             undone."
+        ),
+        None => "The file is deleted from this device. This cannot be undone.".to_owned(),
+    };
+    ui.label(RichText::new(text).size(13.3).color(p.muted));
+    ui.add_space(8.0);
+    let mut outcome = None;
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        // The question shifts Remove under where the row's button was, so the second click of a
+        // double-click on that button must not confirm.
+        let remove = theme::danger_button(ui, "Remove");
+        if remove.clicked() && !remove.double_clicked() {
+            outcome = Some(Outcome::Remove);
+        }
+        if theme::secondary_button(ui, "Cancel").clicked() {
+            outcome = Some(Outcome::CancelRemove);
+        }
+    });
+    outcome
+}
+
+fn form_ui(ui: &mut Ui, p: &Palette, form: &mut FilesForm, closable: &[bool]) -> Option<Outcome> {
+    if let Some(removal) = &form.removing {
+        return question_ui(ui, p, removal);
+    }
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 16.0);
     ui.label(RichText::new("Files").font(theme::bold(17.5)).color(p.text));
     let mut outcome = None;
@@ -140,14 +217,35 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut FilesForm) -> Option<Outcome> {
     }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        for name in &form.rows {
-            let width = ui.available_width();
-            let button = egui::Button::new(name)
-                .truncate()
-                .min_size(egui::vec2(width, 32.0));
-            if ui.add(button).clicked() {
-                outcome = Some(Outcome::Open(name.clone()));
-            }
+        for (index, row) in form.rows.iter().enumerate() {
+            let size = egui::vec2(ui.available_width(), 32.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                let (label, enabled) = match &row.tab {
+                    Some(_) => ("Close", closable.get(index).copied().unwrap_or(false)),
+                    None => ("Remove", true),
+                };
+                let button = ui.add_enabled(enabled, egui::Button::new(label));
+                // The name tells the rows apart to a screen reader.
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        enabled,
+                        format!("{label} {}", row.name),
+                    )
+                });
+                if button.clicked() {
+                    outcome = Some(match &row.tab {
+                        Some(tab) => Outcome::CloseTab(tab.clone()),
+                        None => Outcome::AskRemove(row.name.clone()),
+                    });
+                }
+                let name = egui::Button::new(&row.name)
+                    .truncate()
+                    .min_size(egui::vec2(ui.available_width(), 32.0));
+                if ui.add(name).clicked() {
+                    outcome = Some(Outcome::Open(row.name.clone()));
+                }
+            });
         }
     });
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

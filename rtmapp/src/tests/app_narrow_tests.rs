@@ -385,3 +385,35 @@ fn the_files_dialog_fits_a_narrow_window() {
     assert!(inside(&harness, &long));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
+    let dir = temp_dir("ui-narrow-remove");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    harness.state_mut().mobile = true;
+    let long = format!("{}.txt", "a long file name ".repeat(6));
+    std::fs::create_dir(dir.join("files")).unwrap();
+    std::fs::write(dir.join("files").join(&long), "").unwrap();
+    std::fs::write(
+        dir.join("files").join(long.replace(".txt", ".done.txt")),
+        "",
+    )
+    .unwrap();
+    open_menu(&mut harness);
+    entry(&harness, "Files…").click();
+    harness.run();
+    // The row's own button stands beside the name, inside the window.
+    controls_across(&harness);
+    harness
+        .get_by_role_and_label(Role::Button, &format!("Remove {long}"))
+        .click();
+    harness.run();
+
+    harness.get_by_label(&format!("Remove {long}?"));
+    controls_across(&harness);
+    floating_inside(&harness);
+    for button in ["Remove", "Cancel"] {
+        assert!(inside(&harness, button), "{button}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

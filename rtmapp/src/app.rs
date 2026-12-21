@@ -1451,15 +1451,28 @@ impl App {
         self.config_path.with_file_name("files")
     }
 
-    /// Lists the Files dialog's directory again.
+    /// Lists the Files dialog's directory again, with the tab each file is open in.
     fn read_files(&mut self) {
-        let rows = files::list(&self.files_dir());
+        let dir = self.files_dir();
+        let rows = files::list(&dir)
+            .into_iter()
+            .map(|name| {
+                let tab = resolve(&dir.join(&name)).ok().and_then(|path| {
+                    let open = self.files.iter().find(|file| file.resolves_to(&path));
+                    open.map(|file| file.path.clone())
+                });
+                files::Row { name, tab }
+            })
+            .collect();
         if let Some(form) = &mut self.file_list {
             form.rows = rows;
         }
     }
 
     fn files_outcome(&mut self, outcome: files::Outcome) {
+        if let Some(form) = &mut self.file_list {
+            form.error = None;
+        }
         match outcome {
             files::Outcome::Cancel => self.file_list = None,
             files::Outcome::Open(name) => {
@@ -1488,7 +1501,73 @@ impl App {
                     }
                 }
             }
+            files::Outcome::CloseTab(path) => {
+                self.close(&path);
+                // `close` leaves the tab, and the reason in the file's line when it has one.
+                let error = self.files.iter().find(|file| file.is(&path)).map(|file| {
+                    (file.error.clone())
+                        .unwrap_or_else(|| format!("{} could not be closed yet.", file.name))
+                });
+                self.read_files();
+                if let Some(form) = &mut self.file_list {
+                    form.error = error;
+                }
+            }
+            files::Outcome::AskRemove(name) => {
+                let archive = files::archive_of(&self.files_dir(), &name);
+                let archive = archive.exists().then(|| file_name_of(&archive));
+                if let Some(form) = &mut self.file_list {
+                    form.removing = Some(files::Removal { name, archive });
+                }
+            }
+            files::Outcome::Remove => self.remove_file(),
+            files::Outcome::CancelRemove => {
+                if let Some(form) = &mut self.file_list {
+                    form.removing = None;
+                }
+            }
         }
+    }
+
+    /// Removes the file the Files dialog asked about, and its archive. Either way the list is read
+    /// again and a failure is shown in the dialog.
+    fn remove_file(&mut self) {
+        let removal = (self.file_list.as_mut()).and_then(|form| form.removing.take());
+        let Some(removal) = removal else {
+            return;
+        };
+        let error = self.delete_listed(&removal.name).err();
+        self.read_files();
+        if let Some(form) = &mut self.file_list {
+            form.error = error;
+        }
+    }
+
+    /// Deletes the file `name` of the Files dialog's directory under the write lock, its archive
+    /// first, so a failure between the two never leaves an archive nobody can reach. Both paths are
+    /// built from the directory and the names, never from a resolved path: a row replaced by a link
+    /// since the list was read must not lead out of the directory.
+    fn delete_listed(&self, name: &str) -> Result<(), String> {
+        let dir = self.files_dir();
+        let path = dir.join(name);
+        let open = resolve(&path).is_ok_and(|path| self.files.iter().any(|f| f.resolves_to(&path)));
+        if open {
+            return Err(format!("{name} is open; close its tab first."));
+        }
+        todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
+        let _lock = match try_lock_briefly(&self.locks, &rtmsync::lock_target(&path)) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return Err(format!("{name} is in use by another rtm program.")),
+            Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
+        };
+        let archive = files::archive_of(&dir, name);
+        match std::fs::remove_file(&archive) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", archive.display()));
+            }
+            _ => {}
+        }
+        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Opens `path` for the Files dialog, which closes. A failure stays in the dialog's line: the
@@ -3526,8 +3605,14 @@ impl App {
                 None => {}
             }
         }
+        let closable: Vec<bool> = (self.file_list.iter().flat_map(|form| &form.rows))
+            .map(|row| {
+                let tab = row.tab.as_deref();
+                tab.is_some_and(|tab| self.files.iter().any(|f| f.is(tab) && self.can_close(f)))
+            })
+            .collect();
         if let Some(form) = &mut self.file_list
-            && let Some(outcome) = files::show(ui.ctx(), p, form)
+            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable)
         {
             self.files_outcome(outcome);
         }
