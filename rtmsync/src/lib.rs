@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod access;
 mod change;
 
 // Android and iOS drive Git through git2; so does a desktop build with the `linked` feature, for
@@ -18,6 +19,7 @@ mod backend;
 #[cfg(any(target_os = "android", test))]
 mod roots;
 
+pub use access::{Access, CredentialKind, Credentials, HostKey, Identity, set_access};
 pub use change::Change;
 
 type Cause = Box<dyn std::error::Error + Send + Sync>;
@@ -38,6 +40,19 @@ pub enum Error {
     /// linked backend reports every network failure as `Failed`.
     #[error(transparent)]
     Timeout(Cause),
+    /// The remote asks for credentials and the provider has none to give, or no provider is
+    /// registered.
+    #[error("the remote needs credentials and none are available")]
+    CredentialsMissing,
+    /// The remote refused the credentials the provider gave.
+    #[error("the remote refused the credentials")]
+    CredentialsRefused,
+    /// The SSH host key is not one the provider trusts.
+    #[error("the host key of {} is not trusted: {}", .0.host, .0.fingerprint)]
+    UntrustedHostKey(HostKey),
+    /// The server's certificate does not verify. The message is the library's.
+    #[error(transparent)]
+    Certificate(Cause),
 }
 
 /// The state of a file in its repository, which rtm checks when it opens the file.
