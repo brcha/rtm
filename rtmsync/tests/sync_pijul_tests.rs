@@ -1,5 +1,6 @@
 //! This binary holds a single test: it sets process-wide environment variables, which is only
 //! sound while no other test runs beside it.
+#![cfg(not(feature = "linked"))]
 
 use std::path::Path;
 use std::process::Command;

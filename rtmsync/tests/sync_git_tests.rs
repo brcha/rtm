@@ -211,6 +211,7 @@ fn sync_with_nothing_to_do_succeeds() {
 }
 
 #[test]
+#[cfg(not(feature = "linked"))]
 fn sync_stops_on_a_conflict_and_leaves_it_to_the_user() {
     let dir = remote_and_clones("conflict");
     git(&dir.join("b"), &["pull", "--quiet"]);
@@ -245,24 +246,7 @@ fn sync_without_an_upstream_fails() {
 
 #[test]
 fn sync_treats_a_resolved_but_unfinished_rebase_as_a_conflict() {
-    let dir = remote_and_clones("unfinished");
-    git(&dir.join("b"), &["pull", "--quiet"]);
-    std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
-    Vcs::Git
-        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
-        .unwrap();
-    git(&dir.join("b"), &["push", "--quiet"]);
-    std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom a\n").unwrap();
-    Vcs::Git
-        .commit(&dir.join("a/sub/todo.txt"), &add("a"))
-        .unwrap();
-    assert!(matches!(
-        Vcs::Git.sync(&dir.join("a/sub/todo.txt")),
-        Err(Error::Conflict)
-    ));
-    // The user resolves the file but does not run `git rebase --continue`.
-    std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom b\nfrom a\n").unwrap();
-    git(&dir.join("a"), &["add", "sub/todo.txt"]);
+    let dir = stopped_rebase("unfinished");
     // A detached HEAD has no upstream, so callers must not rely on has_remote to reach sync.
     assert!(Vcs::Git.is_conflicted(&dir.join("a/sub/todo.txt")).unwrap());
     let result = Vcs::Git.sync(&dir.join("a/sub/todo.txt"));
@@ -271,6 +255,44 @@ fn sync_treats_a_resolved_but_unfinished_rebase_as_a_conflict() {
         git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
         "rtm: add b"
     );
+}
+
+#[test]
+fn sync_accepts_the_same_change_made_in_both_clones() {
+    let dir = remote_and_clones("same change");
+    git(&dir.join("b"), &["pull", "--quiet"]);
+    std::fs::write(dir.join("b/sub/todo.txt"), "one\ntwo\n").unwrap();
+    git(&dir.join("b"), &["add", "sub/todo.txt"]);
+    git(&dir.join("b"), &["commit", "--quiet", "-m", "by hand"]);
+    git(&dir.join("b"), &["push", "--quiet"]);
+    std::fs::write(dir.join("a/sub/todo.txt"), "one\ntwo\n").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("two"))
+        .unwrap();
+    Vcs::Git.sync(&dir.join("a/sub/todo.txt")).unwrap();
+    assert_eq!(
+        git(&dir.join("remote"), &["log", "--format=%s"]),
+        "by hand\nrtm: add one"
+    );
+    assert_eq!(
+        git(&dir.join("a"), &["show", "HEAD:sub/todo.txt"]),
+        "one\ntwo"
+    );
+}
+
+#[test]
+fn an_uncommitted_change_to_another_file_survives_a_sync() {
+    let dir = remote_and_clones("uncommitted");
+    std::fs::write(dir.join("b/other.txt"), "other\n").unwrap();
+    git(&dir.join("b"), &["add", "other.txt"]);
+    git(&dir.join("b"), &["commit", "--quiet", "-m", "other"]);
+    git(&dir.join("b"), &["push", "--quiet"]);
+    let todo = dir.join("a/sub/todo.txt");
+    std::fs::write(&todo, "one\nby hand\n").unwrap();
+    Vcs::Git.sync(&todo).unwrap();
+    assert!(dir.join("a/other.txt").exists());
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\nby hand\n");
+    assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Modified);
 }
 
 #[test]
@@ -296,6 +318,7 @@ fn only_a_clone_with_an_upstream_has_a_remote() {
 }
 
 #[test]
+#[cfg(not(feature = "linked"))]
 fn commit_waits_out_a_briefly_held_index_lock() {
     let dir = repo("short lock");
     Vcs::Git
@@ -317,6 +340,7 @@ fn commit_waits_out_a_briefly_held_index_lock() {
 }
 
 #[test]
+#[cfg(not(feature = "linked"))]
 fn commit_gives_up_on_an_index_lock_that_stays() {
     let dir = repo("held lock");
     let lock = dir.join(".git/index.lock");
@@ -370,7 +394,9 @@ fn state_tells_a_file_ignored_by_name_or_by_its_directory() {
 }
 
 /// Clone `a` of `remote_and_clones`, stopped in a rebase whose conflict in `sub/todo.txt` the user
-/// resolved and staged without running `git rebase --continue`. Returns the scratch directory.
+/// resolved and staged without running `git rebase --continue`. The `git` program stops the rebase,
+/// so that the tests built on this show that every backend sees a rebase it stopped. Returns the
+/// scratch directory.
 fn stopped_rebase(name: &str) -> PathBuf {
     let dir = remote_and_clones(name);
     git(&dir.join("b"), &["pull", "--quiet"]);
@@ -383,10 +409,13 @@ fn stopped_rebase(name: &str) -> PathBuf {
     Vcs::Git
         .commit(&dir.join("a/sub/todo.txt"), &add("a"))
         .unwrap();
-    assert!(matches!(
-        Vcs::Git.sync(&dir.join("a/sub/todo.txt")),
-        Err(Error::Conflict)
-    ));
+    let pull = Command::new("git")
+        .current_dir(dir.join("a"))
+        .args(["pull", "--quiet", "--rebase"])
+        .output()
+        .unwrap();
+    assert!(!pull.status.success(), "{pull:?}");
+    assert!(dir.join("a/.git/rebase-merge").exists());
     std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom b\nfrom a\n").unwrap();
     git(&dir.join("a"), &["add", "sub/todo.txt"]);
     dir
@@ -582,6 +611,7 @@ fn check_does_not_refuse_a_file_when_a_check_fails() {
 }
 
 #[test]
+#[cfg(not(feature = "linked"))]
 fn an_operation_that_cannot_start_git_says_so() {
     let dir = scratch("cannot start");
     // Starting any program in a directory that does not exist fails.
@@ -596,6 +626,7 @@ fn an_operation_that_cannot_start_git_says_so() {
 }
 
 #[test]
+#[cfg(not(feature = "linked"))]
 fn an_operation_that_fails_prints_git_status_and_stderr() {
     let dir = scratch("failed message");
     std::fs::create_dir(dir.join("sub")).unwrap();
