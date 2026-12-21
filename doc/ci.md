@@ -64,6 +64,17 @@
   - A pull request's run restores its own cache, else `main`'s; the cache is saved only when the
     job succeeds. The workspace crates themselves still compile on every run.
   - pijul keeps its own cache (`~/.pijul-ci`), outside what the action saves.
+- **Linked backend tests:** after "Run tests", `rust.yml`'s Linux job runs
+  `cargo test -p rtmsync --features linked`, which switches `rtmsync` to the git2 backend that
+  Android and iOS builds use.
+  - It covers the local operations, the in-memory rebase and the repair after a stopped sync, not
+    the network transports: the feature builds libgit2 without HTTPS and SSH.
+  - It runs on Linux only; the Windows and macOS jobs skip it.
+  - It needs no apt package: libgit2 builds from the crate's sources with the runner's C compiler,
+    and zlib is found on the system or built from its crate. A system library that this build
+    starts to need goes into the apt step and the dev shell, as the native-dependency rule in
+    `AGENTS.md` says.
+  - The first run on a runner compiles libgit2 before the build cache holds it.
 - **PR title and issue links (RTM-219):** `pr-title.yml` (job `validate`) runs when a pull request
   against `main` or `releases/**` is opened, edited, pushed to or reopened.
   - When the title lacks ` -- RTM-NN` and the branch name carries a key (`issues/RTM-27/foo`), it

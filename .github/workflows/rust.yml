@@ -143,6 +143,12 @@ jobs:
       env:
         RTM_REQUIRE_PIJUL: 1
       run: cargo test --verbose
+    # The git2 backend that Android and iOS builds use, run on the desktop: without this, its code
+    # would never run in CI. Its tests drive local repositories only. It needs a C compiler and no
+    # apt package: zlib is found on the system or built from the crate's sources.
+    - name: Run the linked backend's tests (Linux)
+      if: runner.os == 'Linux'
+      run: cargo test -p rtmsync --features linked --verbose
 
   # The check the main ruleset requires: passes when the builds passed, or were skipped
   # because the pull request changes none of their inputs; fails when any of them failed or was
