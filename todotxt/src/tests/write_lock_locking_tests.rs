@@ -96,7 +96,34 @@ fn test_a_directory_can_be_locked() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[cfg(unix)]
+#[test]
+fn test_a_supplied_directory_is_created_when_missing() {
+    let base = scratch();
+    let locks = base.join("locks");
+    let todo = base.join("todo.txt");
+    let held = LockDir::Supplied(locks.clone()).acquire(&todo).unwrap();
+    assert!(locks.is_dir());
+    assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1);
+    drop(held);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn test_locks_exclude_each_other_within_one_supplied_directory_only() {
+    let base = scratch();
+    let (a, b) = (
+        LockDir::Supplied(base.join("a")),
+        LockDir::Supplied(base.join("b")),
+    );
+    let todo = base.join("todo.txt");
+    let held = a.acquire(&todo).unwrap();
+    assert!(a.try_acquire(&todo).unwrap().is_none());
+    assert!(b.try_acquire(&todo).unwrap().is_some());
+    drop(held);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 mod lock_dir_tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

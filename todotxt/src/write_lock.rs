@@ -9,25 +9,65 @@ use std::path::{Path, PathBuf};
 /// An exclusive lock on a todo.txt, or on the repository directory holding it, held until it is
 /// dropped.
 ///
-/// The lock is taken on a file in a per-user directory, never next to the todo.txt, where its
-/// repository would see it. Its name is a hash of the locked path's canonical form, so every
-/// spelling of the path, in every rtm program, takes the same lock.
+/// The lock is taken on a file in a per-user directory (the shared one, or one the app supplies),
+/// never next to the todo.txt, where its repository would see it. Its name is a hash of the locked
+/// path's canonical form, so every spelling of the path, in every rtm program, takes the same lock.
 #[derive(Debug)]
 pub struct WriteLock {
     _file: File,
 }
 
-impl WriteLock {
+/// Where an rtm process keeps its lock files. Two processes exclude each other only when they
+/// lock in the same directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockDir {
+    /// The per-user directory every rtm program on the machine shares ([`lock_dir`]), resolved at
+    /// every lock.
+    #[cfg(not(target_os = "android"))]
+    Shared,
+    /// A directory the app supplies, for a platform without a shared one. Created when missing and
+    /// not checked further: it is the app's to keep private.
+    Supplied(PathBuf),
+}
+
+impl LockDir {
     /// Waits for the lock on `path`: a todo.txt (which need not exist yet; its directory must), or
     /// the repository directory holding it.
-    pub fn acquire(path: &Path) -> io::Result<WriteLock> {
-        Self::acquire_in(&lock_dir()?, path)
+    pub fn acquire(&self, path: &Path) -> io::Result<WriteLock> {
+        WriteLock::acquire_in(&self.resolve()?, path)
     }
 
     /// Takes the lock on `path` if no one holds it, without waiting: `None` while another
     /// holder has it. For a thread that must not block, such as a user interface's.
+    pub fn try_acquire(&self, path: &Path) -> io::Result<Option<WriteLock>> {
+        WriteLock::try_acquire_in(&self.resolve()?, path)
+    }
+
+    fn resolve(&self) -> io::Result<PathBuf> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            LockDir::Shared => lock_dir(),
+            LockDir::Supplied(dir) => {
+                std::fs::create_dir_all(dir)?;
+                Ok(dir.clone())
+            }
+        }
+    }
+}
+
+impl WriteLock {
+    /// Waits for the lock on `path`: a todo.txt (which need not exist yet; its directory must), or
+    /// the repository directory holding it.
+    #[cfg(not(target_os = "android"))]
+    pub fn acquire(path: &Path) -> io::Result<WriteLock> {
+        LockDir::Shared.acquire(path)
+    }
+
+    /// Takes the lock on `path` if no one holds it, without waiting: `None` while another
+    /// holder has it. For a thread that must not block, such as a user interface's.
+    #[cfg(not(target_os = "android"))]
     pub fn try_acquire(path: &Path) -> io::Result<Option<WriteLock>> {
-        Self::try_acquire_in(&lock_dir()?, path)
+        LockDir::Shared.try_acquire(path)
     }
 
     fn acquire_in(dir: &Path, path: &Path) -> io::Result<WriteLock> {
@@ -92,6 +132,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// It must not depend on the environment: MCP clients start servers with a trimmed one (no
 /// `XDG_RUNTIME_DIR`, no `TMPDIR`), and a server locking elsewhere than the app would not exclude
 /// it. On Unix it is `/tmp/rtm-<uid>`; on Windows the temporary directory, which is per user.
+/// Android has no such directory, so this is not compiled there and the app supplies one.
+#[cfg(not(target_os = "android"))]
 pub fn lock_dir() -> io::Result<PathBuf> {
     #[cfg(unix)]
     {
@@ -113,7 +155,7 @@ pub fn lock_dir() -> io::Result<PathBuf> {
 /// `dir`, created with mode 0700 when missing, once it is known to be a directory of its own owned
 /// by `uid` and closed to everyone else: `/tmp` is shared, so another user could have created it
 /// (or a symlink by its name) first.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn private_dir(dir: &Path, uid: u32) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -134,6 +176,7 @@ fn private_dir(dir: &Path, uid: u32) -> io::Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
+#[cfg(not(target_os = "android"))]
 fn not_private(dir: &Path, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,

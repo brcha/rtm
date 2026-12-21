@@ -15,4 +15,4 @@ pub use todo_library::{
 pub use todo_priority::TodoPriority;
 pub use todo_project::TodoProject;
 pub use uuid::Uuid;
-pub use write_lock::WriteLock;
+pub use write_lock::{LockDir, WriteLock};
