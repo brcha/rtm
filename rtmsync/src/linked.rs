@@ -10,6 +10,32 @@ use git2::{
 
 use crate::{Error, State, Vcs, resolve, root};
 
+/// How long libgit2 waits to connect, and then for each silence of the server. It bounds a
+/// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
+const NETWORK_TIMEOUT_MS: i32 = 20_000;
+
+/// The process-wide setup of libgit2, run once before the first repository is opened.
+fn setup() {
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    SETUP.call_once(|| {
+        // SAFETY: every linked operation passes through `with_repository`, which calls this
+        // before it opens a repository, so no other thread of the process is inside libgit2
+        // while the `Once` runs.
+        unsafe {
+            // A setter that fails leaves libgit2's own defaults, which are longer.
+            let _ = git2::opts::set_server_connect_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
+            let _ = git2::opts::set_server_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
+        }
+        // After the setters: they initialise libgit2, which adding a root needs.
+        #[cfg(target_os = "android")]
+        // SAFETY: libgit2 is initialised by the setters above, and the `Once` keeps every other
+        // thread out of it, as for the setters.
+        unsafe {
+            crate::roots::add_android_roots();
+        }
+    });
+}
+
 /// A failure of the linked backend: libgit2's, or a refusal of its own.
 #[derive(Debug, thiserror::Error)]
 enum LinkedError {
@@ -53,6 +79,7 @@ fn with_repository<T>(
         if vcs == Vcs::Pijul {
             return Err(LinkedError::Pijul);
         }
+        setup();
         let repository = open(file)?;
         let path = relative(&repository, file)?;
         remove_lock_files(&repository)?;

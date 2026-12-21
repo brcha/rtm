@@ -13,6 +13,11 @@ mod backend;
 #[path = "executable.rs"]
 mod backend;
 
+// The listing part runs on the desktop in tests; the part that hands the roots to libgit2 is
+// Android's.
+#[cfg(any(target_os = "android", test))]
+mod roots;
+
 pub use change::Change;
 
 type Cause = Box<dyn std::error::Error + Send + Sync>;
