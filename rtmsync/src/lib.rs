@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod access;
 mod change;
 
 // Android and iOS drive Git through git2; so does a desktop build with the `linked` feature, for
@@ -18,6 +19,7 @@ mod backend;
 #[cfg(any(target_os = "android", test))]
 mod roots;
 
+pub use access::{Access, CredentialKind, Credentials, HostKey, Identity, set_access};
 pub use change::Change;
 
 type Cause = Box<dyn std::error::Error + Send + Sync>;
@@ -38,6 +40,19 @@ pub enum Error {
     /// linked backend reports every network failure as `Failed`.
     #[error(transparent)]
     Timeout(Cause),
+    /// The remote asks for credentials and the provider has none to give, or no provider is
+    /// registered.
+    #[error("the remote needs credentials and none are available")]
+    CredentialsMissing,
+    /// The remote refused the credentials the provider gave.
+    #[error("the remote refused the credentials")]
+    CredentialsRefused,
+    /// The SSH host key is not one the provider trusts.
+    #[error("the host key of {} is not trusted: {}", .0.host, .0.fingerprint)]
+    UntrustedHostKey(HostKey),
+    /// The server's certificate does not verify. The message is the library's.
+    #[error(transparent)]
+    Certificate(Cause),
 }
 
 /// The state of a file in its repository, which rtm checks when it opens the file.
@@ -121,6 +136,35 @@ impl Vcs {
     pub fn sync(self, file: &Path) -> Result<(), Error> {
         backend::sync(self, file)
     }
+
+    /// Whether the branch of the repository holding `file` has commits that were never pushed:
+    /// false with no commit, true with commits and no upstream commit as the last sync fetched
+    /// it, else whether the branch is ahead of that upstream. Uses no network. Only the linked
+    /// backend (Android and iOS) answers; on the executable backend it is `Unavailable`.
+    pub fn has_unpushed(self, file: &Path) -> Result<bool, Error> {
+        backend::has_unpushed(self, file)
+    }
+
+    /// Exit from a conflict that cannot be resolved by hand: pushes the branch to the branch
+    /// `branch` on the upstream's remote, without force, and only when the remote reported that
+    /// push as accepted, resets the clone to the upstream as the last sync fetched it. Any failure
+    /// before that leaves the clone as it was; so does an uncommitted change in the way of the
+    /// reset, which fails before anything is pushed. It does not fetch: the next sync brings
+    /// anything newer. A repeat with the same `branch` after a stop between the push and the
+    /// reset finishes the reset. Only the linked backend answers; on the executable backend it is
+    /// `Unavailable`.
+    pub fn set_aside(self, file: &Path, branch: &str) -> Result<(), Error> {
+        backend::set_aside(self, file, branch)
+    }
+
+    /// Exit from a conflict that cannot be resolved by hand: resets the clone to the upstream as
+    /// the last sync fetched it, dropping the commits never pushed and overwriting uncommitted
+    /// changes in the paths that differ. Uses no network and no credentials, and does not fetch:
+    /// the next sync brings anything newer. A reset stopped half-way is finished by the next
+    /// operation. Only the linked backend answers; on the executable backend it is `Unavailable`.
+    pub fn discard(self, file: &Path) -> Result<(), Error> {
+        backend::discard(self, file)
+    }
 }
 
 fn resolve(file: &Path) -> PathBuf {
@@ -132,6 +176,15 @@ fn resolve(file: &Path) -> PathBuf {
         Some(plain) if plain.as_bytes().get(1) == Some(&b':') => PathBuf::from(plain),
         _ => resolved,
     }
+}
+
+/// Clones the Git repository at `url` into `dir`, which must not exist, and writes `identity` into
+/// the clone's configuration as the name and email of its commits. A clone that fails leaves no
+/// directory behind. Takes no write lock. Asks the registered provider for credentials and host
+/// keys, and refuses an address that carries a password. Only the linked backend (Android and
+/// iOS) clones; on the executable backend it is `Unavailable`.
+pub fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+    backend::clone(url, dir, identity)
 }
 
 /// The version control systems managing `file`: the markers found in the nearest directory, from

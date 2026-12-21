@@ -6,9 +6,34 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Error, State, Vcs, resolve};
+use crate::{Error, Identity, State, Vcs, resolve};
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What this backend answers for an operation only the linked backend has.
+#[derive(Debug, thiserror::Error)]
+#[error("not supported on this platform")]
+struct NotSupported;
+
+fn not_supported<T>() -> Result<T, Error> {
+    Err(Error::Unavailable(Box::new(NotSupported)))
+}
+
+pub(crate) fn clone(_: &str, _: &Path, _: &Identity) -> Result<(), Error> {
+    not_supported()
+}
+
+pub(crate) fn set_aside(_: Vcs, _: &Path, _: &str) -> Result<(), Error> {
+    not_supported()
+}
+
+pub(crate) fn discard(_: Vcs, _: &Path) -> Result<(), Error> {
+    not_supported()
+}
+
+pub(crate) fn has_unpushed(_: Vcs, _: &Path) -> Result<bool, Error> {
+    not_supported()
+}
 
 /// A failure to run an executable, with the details only a started program has.
 #[derive(Debug, thiserror::Error)]

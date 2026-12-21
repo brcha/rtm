@@ -1,14 +1,19 @@
 //! Drives Git through git2 (libgit2), linked into the program. Pijul is not supported.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use git2::build::CheckoutBuilder;
+use git2::build::{CheckoutBuilder, RepoBuilder};
 use git2::{
-    ErrorCode, Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository,
-    RepositoryState, Status, Tree,
+    Branch, CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions,
+    Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status,
+    Tree,
 };
 
-use crate::{Error, State, Vcs, resolve, root};
+use crate::access::ACCESS;
+use crate::{
+    Access, CredentialKind, Credentials, Error, HostKey, Identity, State, Vcs, resolve, root,
+};
 
 /// How long libgit2 waits to connect, and then for each silence of the server. It bounds a
 /// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
@@ -18,9 +23,9 @@ const NETWORK_TIMEOUT_MS: i32 = 20_000;
 fn setup() {
     static SETUP: std::sync::Once = std::sync::Once::new();
     SETUP.call_once(|| {
-        // SAFETY: every linked operation passes through `with_repository`, which calls this
-        // before it opens a repository, so no other thread of the process is inside libgit2
-        // while the `Once` runs.
+        // SAFETY: every linked operation calls this before it touches libgit2, through
+        // `with_repository` or, for a clone, directly, so no other thread of the process is
+        // inside libgit2 while the `Once` runs.
         unsafe {
             // A setter that fails leaves libgit2's own defaults, which are longer.
             let _ = git2::opts::set_server_connect_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
@@ -50,6 +55,15 @@ enum LinkedError {
     Conflict,
     #[error("Pijul is not supported on this platform")]
     Pijul,
+    #[error("the remote needs credentials and none are available")]
+    CredentialsMissing,
+    #[error("the remote refused the credentials")]
+    CredentialsRefused,
+    #[error("the host key of {} is not trusted: {}", .0.host, .0.fingerprint)]
+    UntrustedHostKey(HostKey),
+    /// Printed as libgit2's message alone, like `Git`.
+    #[error("{}", .0.message())]
+    Certificate(#[source] git2::Error),
 }
 
 impl From<LinkedError> for Error {
@@ -57,11 +71,72 @@ impl From<LinkedError> for Error {
         match e {
             LinkedError::Conflict => Error::Conflict,
             LinkedError::Pijul => Error::Unavailable(Box::new(e)),
+            LinkedError::CredentialsMissing => Error::CredentialsMissing,
+            LinkedError::CredentialsRefused => Error::CredentialsRefused,
+            LinkedError::UntrustedHostKey(key) => Error::UntrustedHostKey(key),
+            LinkedError::Certificate(_) => Error::Certificate(Box::new(e)),
             LinkedError::Git(_) | LinkedError::Refused(_) | LinkedError::Io(_) => {
                 Error::Failed(Box::new(e))
             }
         }
     }
+}
+
+pub(crate) fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+    clone_repository(url, dir, identity).map_err(Error::from)
+}
+
+fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), LinkedError> {
+    if identity.name.is_empty() || identity.email.is_empty() {
+        return Err(refused(
+            "the name and email of the commits must not be empty",
+        ));
+    }
+    // The one string here that can hold a secret, so no message quotes it.
+    if has_password(url) {
+        return Err(refused(
+            "the address must not carry a password: credentials come from the provider",
+        ));
+    }
+    if std::fs::symlink_metadata(dir).is_ok() {
+        return Err(LinkedError::Refused(format!(
+            "{} exists already",
+            dir.display()
+        )));
+    }
+    setup();
+    let asked = RefCell::new(Asked::default());
+    let result = {
+        let mut options = FetchOptions::new();
+        options.remote_callbacks(callbacks(url, &asked));
+        RepoBuilder::new().fetch_options(options).clone(url, dir)
+    };
+    // libgit2 removes a directory it created when the clone fails.
+    let repository = result.map_err(|e| failure(e, asked.into_inner()))?;
+    if let Err(e) = write_identity(&repository, identity) {
+        drop(repository);
+        let _ = std::fs::remove_dir_all(dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn write_identity(repository: &Repository, identity: &Identity) -> Result<(), LinkedError> {
+    let mut config = repository.config()?.open_level(git2::ConfigLevel::Local)?;
+    config.set_str("user.name", &identity.name)?;
+    config.set_str("user.email", &identity.email)?;
+    Ok(())
+}
+
+/// Whether the address has the form `scheme://user:password@host/…`.
+fn has_password(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
 }
 
 fn refused(text: &str) -> LinkedError {
@@ -165,23 +240,33 @@ fn conflicted(repository: &Repository) -> Result<bool, LinkedError> {
 
 pub(crate) fn has_remote(vcs: Vcs, file: &Path) -> Result<bool, Error> {
     with_repository(vcs, file, |repository, _| {
-        let head = match repository.head() {
-            Ok(head) if head.is_branch() => head,
-            Ok(_) => return Ok(false),
-            Err(e) if e.code() == ErrorCode::UnbornBranch => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
-        let Ok(name) = head.name() else {
+        let Some(branch) = head_branch(repository)? else {
             return Ok(false);
         };
-        match repository.branch_upstream_name(name) {
-            Ok(upstream) => Ok(upstream
-                .as_str()
-                .is_ok_and(|upstream| repository.refname_to_id(upstream).is_ok())),
+        match repository.branch_upstream_name(&branch) {
+            Ok(_) => Ok(true),
             Err(e) if e.code() == ErrorCode::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
     })
+}
+
+/// The full name of the branch `HEAD` is on, whether or not the branch has a commit yet.
+fn head_branch(repository: &Repository) -> Result<Option<String>, LinkedError> {
+    let head = repository.find_reference("HEAD")?;
+    Ok(head
+        .symbolic_target()?
+        .filter(|target| target.starts_with("refs/heads/"))
+        .map(str::to_owned))
+}
+
+/// The commit a reference points at; `None` when the reference does not exist.
+fn commit_of(repository: &Repository, name: &str) -> Result<Option<Oid>, LinkedError> {
+    match repository.refname_to_id(name) {
+        Ok(id) => Ok(Some(id)),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(), Error> {
@@ -248,8 +333,14 @@ fn sync_repository(repository: &Repository) -> Result<(), LinkedError> {
     if let Some(target) = prepared.target {
         apply(repository, &prepared.branch, prepared.local, target)?;
     }
-    let tip = prepared.target.unwrap_or(prepared.local);
-    if repository.graph_ahead_behind(tip, prepared.upstream)?.0 > 0 {
+    let Some(tip) = prepared.target.or(prepared.local) else {
+        return Ok(());
+    };
+    let to_push = match prepared.upstream {
+        Some(upstream) => repository.graph_ahead_behind(tip, upstream)?.0 > 0,
+        None => true,
+    };
+    if to_push {
         let merge = repository.branch_upstream_merge(&prepared.branch)?;
         push(
             repository,
@@ -260,12 +351,91 @@ fn sync_repository(repository: &Repository) -> Result<(), LinkedError> {
     Ok(())
 }
 
-/// What a sync works out before it writes anything to the working files.
+/// The upstream commit of `branch` as the last fetch left it; `None` when the branch has no
+/// upstream or the upstream reference does not exist yet.
+fn upstream_commit(repository: &Repository, branch: &str) -> Result<Option<Oid>, LinkedError> {
+    match repository.branch_upstream_name(branch) {
+        Ok(name) => commit_of(repository, name.as_str()?),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The branch `HEAD` is on, for the operations that need one.
+fn current_branch(repository: &Repository) -> Result<String, LinkedError> {
+    head_branch(repository)?.ok_or_else(|| refused("HEAD is not on a branch"))
+}
+
+pub(crate) fn has_unpushed(vcs: Vcs, file: &Path) -> Result<bool, Error> {
+    with_repository(vcs, file, |repository, _| {
+        let branch = current_branch(repository)?;
+        let Some(local) = commit_of(repository, &branch)? else {
+            return Ok(false);
+        };
+        Ok(match upstream_commit(repository, &branch)? {
+            Some(upstream) => repository.graph_ahead_behind(local, upstream)?.0 > 0,
+            None => true,
+        })
+    })
+}
+
+pub(crate) fn discard(vcs: Vcs, file: &Path) -> Result<(), Error> {
+    with_repository(vcs, file, |repository, _| {
+        reset_to_upstream(repository, &current_branch(repository)?)
+    })
+}
+
+pub(crate) fn set_aside(vcs: Vcs, file: &Path, side: &str) -> Result<(), Error> {
+    with_repository(vcs, file, |repository, _| {
+        if !Branch::name_is_valid(side)? {
+            return Err(refused("the name of the side branch is not valid"));
+        }
+        let branch = current_branch(repository)?;
+        let Some(local) = commit_of(repository, &branch)? else {
+            return Err(refused("the branch has no commit to set aside"));
+        };
+        let Some(upstream) = upstream_commit(repository, &branch)? else {
+            return Err(refused("the remote has no commits to reset to"));
+        };
+        if in_the_way(repository, Some(local), upstream)? {
+            return Err(refused("an uncommitted change is in the way of the reset"));
+        }
+        let remote = repository.branch_upstream_remote(&branch)?;
+        let accepted = push(
+            repository,
+            remote.as_str()?,
+            &format!("{branch}:refs/heads/{side}"),
+        )?;
+        if !accepted {
+            return Err(refused(
+                "the remote did not report the side branch as accepted",
+            ));
+        }
+        reset_to_upstream(repository, &branch)
+    })
+}
+
+/// Moves `branch` and the working files to the upstream as the last fetch left it, through the
+/// sync record, so that a stop half-way is finished by the next operation.
+fn reset_to_upstream(repository: &Repository, branch: &str) -> Result<(), LinkedError> {
+    let Some(upstream) = upstream_commit(repository, branch)? else {
+        return Err(refused("the remote has no commits to reset to"));
+    };
+    let local = commit_of(repository, branch)?;
+    if local == Some(upstream) {
+        return Ok(());
+    }
+    write_record(repository, local, upstream)?;
+    finish_recorded_sync(repository)
+}
+
+/// What a sync works out before it writes anything to the working files. Either side may have no
+/// commit yet: a branch just cloned from an empty remote, or a remote that never got the branch.
 struct Prepared {
     branch: String,
     remote: String,
-    local: Oid,
-    upstream: Oid,
+    local: Option<Oid>,
+    upstream: Option<Oid>,
     /// The commit the branch moves to; `None` when the branch is not behind its upstream.
     target: Option<Oid>,
 }
@@ -275,12 +445,10 @@ fn prepare(repository: &Repository) -> Result<Prepared, LinkedError> {
     if conflicted(repository)? {
         return Err(LinkedError::Conflict);
     }
-    let head = repository.head()?;
-    let branch = match head.name() {
-        Ok(name) if head.is_branch() => name.to_owned(),
-        _ => return Err(refused("HEAD is not on a branch")),
+    let Some(branch) = head_branch(repository)? else {
+        return Err(refused("HEAD is not on a branch"));
     };
-    let local = head.peel_to_commit()?.id();
+    let local = commit_of(repository, &branch)?;
     let no_upstream = |e: git2::Error| match e.code() {
         ErrorCode::NotFound => refused("the branch has no upstream"),
         _ => e.into(),
@@ -293,13 +461,23 @@ fn prepare(repository: &Repository) -> Result<Prepared, LinkedError> {
         .branch_upstream_name(&branch)
         .map_err(no_upstream)?;
     fetch(repository, &remote)?;
-    let upstream = repository.refname_to_id(upstream_name.as_str()?)?;
+    let upstream = commit_of(repository, upstream_name.as_str()?)?;
 
-    let (ahead, behind) = repository.graph_ahead_behind(local, upstream)?;
-    let target = match (ahead, behind) {
-        (_, 0) => None,
-        (0, _) => Some(upstream),
-        _ => Some(replay(repository, local, upstream)?),
+    let target = match (local, upstream) {
+        (Some(local), Some(upstream)) => match repository.graph_ahead_behind(local, upstream)? {
+            (_, 0) => None,
+            (0, _) => Some(upstream),
+            _ => {
+                // Histories with no common commit cannot be replayed; the user decides.
+                match repository.merge_base(local, upstream) {
+                    Err(e) if e.code() == ErrorCode::NotFound => return Err(LinkedError::Conflict),
+                    other => other?,
+                };
+                Some(replay(repository, local, upstream)?)
+            }
+        },
+        (None, upstream) => upstream,
+        (Some(_), None) => None,
     };
     Ok(Prepared {
         branch,
@@ -310,13 +488,16 @@ fn prepare(repository: &Repository) -> Result<Prepared, LinkedError> {
     })
 }
 
-/// Fetches with the remote's configured refspecs. No credential or certificate callback is set:
-/// libgit2's own certificate check decides.
+/// Fetches with the remote's configured refspecs.
 fn fetch(repository: &Repository, remote: &str) -> Result<(), LinkedError> {
-    repository
-        .find_remote(remote)?
-        .fetch::<&str>(&[], None, None)?;
-    Ok(())
+    let mut remote = repository.find_remote(remote)?;
+    let asked = RefCell::new(Asked::default());
+    let result = {
+        let mut options = FetchOptions::new();
+        options.remote_callbacks(callbacks(remote.url().unwrap_or_default(), &asked));
+        remote.fetch::<&str>(&[], Some(&mut options), None)
+    };
+    result.map_err(|e| failure(e, asked.into_inner()))
 }
 
 /// Replays the local commits onto `upstream` in memory and returns the last one. A conflict in
@@ -352,7 +533,12 @@ fn replay(repository: &Repository, local: Oid, upstream: Oid) -> Result<Oid, Lin
 /// index of its tree. An uncommitted change in the way fails the sync before anything is written,
 /// the record included: a record left by a refused sync would make the next operation overwrite
 /// that change.
-fn apply(repository: &Repository, name: &str, local: Oid, target: Oid) -> Result<(), LinkedError> {
+fn apply(
+    repository: &Repository,
+    name: &str,
+    local: Option<Oid>,
+    target: Oid,
+) -> Result<(), LinkedError> {
     if in_the_way(repository, local, target)? {
         return Err(refused("an uncommitted change is in the way of the sync"));
     }
@@ -368,13 +554,13 @@ fn apply(repository: &Repository, name: &str, local: Oid, target: Oid) -> Result
     remove_record(repository)
 }
 
-/// The paths in which two trees differ.
+/// The paths in which two trees differ; with no `old` tree, every path of `new`.
 fn changed_paths(
     repository: &Repository,
-    old: &Tree<'_>,
+    old: Option<&Tree<'_>>,
     new: &Tree<'_>,
 ) -> Result<Vec<PathBuf>, LinkedError> {
-    let diff = repository.diff_tree_to_tree(Some(old), Some(new), None)?;
+    let diff = repository.diff_tree_to_tree(old, Some(new), None)?;
     let mut paths = Vec::new();
     for delta in diff.deltas() {
         for file in [delta.old_file(), delta.new_file()] {
@@ -387,10 +573,14 @@ fn changed_paths(
 /// Whether a change of the user's, staged or not, or an untracked file, touches a path that the
 /// move from `local` to `target` changes. git2's `CheckoutBuilder::dry_run` sets libgit2's `NONE`
 /// strategy, which skips the conflict check, and it cannot set `DRY_RUN`, which does it.
-fn in_the_way(repository: &Repository, local: Oid, target: Oid) -> Result<bool, LinkedError> {
-    let old = repository.find_commit(local)?.tree()?;
-    let new = repository.find_commit(target)?.tree()?;
-    for path in changed_paths(repository, &old, &new)? {
+fn in_the_way(
+    repository: &Repository,
+    local: Option<Oid>,
+    target: Oid,
+) -> Result<bool, LinkedError> {
+    let old = local.map(|id| tree_of(repository, id)).transpose()?;
+    let new = tree_of(repository, target)?;
+    for path in changed_paths(repository, old.as_ref(), &new)? {
         match repository.status_file(&path) {
             Ok(status) if !status.is_empty() => return Ok(true),
             Err(e) if e.code() != ErrorCode::NotFound => return Err(e.into()),
@@ -400,28 +590,32 @@ fn in_the_way(repository: &Repository, local: Oid, target: Oid) -> Result<bool, 
     Ok(false)
 }
 
+fn tree_of<'a>(repository: &'a Repository, commit: Oid) -> Result<Tree<'a>, LinkedError> {
+    Ok(repository.find_commit(commit)?.tree()?)
+}
+
 fn checkout_target(repository: &Repository, target: Oid) -> Result<(), LinkedError> {
-    let tree = repository.find_commit(target)?.tree()?;
+    let tree = tree_of(repository, target)?;
     let mut checkout = CheckoutBuilder::new();
     checkout.safe();
     repository.checkout_tree(tree.as_object(), Some(&mut checkout))?;
     Ok(())
 }
 
+/// Points the branch at `target`, creating it when it does not exist yet.
 fn move_branch(repository: &Repository, name: &str, target: Oid) -> Result<(), LinkedError> {
-    repository
-        .find_reference(name)?
-        .set_target(target, "rtm: sync")?;
+    repository.reference(name, target, true, "rtm: sync")?;
     Ok(())
 }
 
-/// The file in the Git directory that says a sync is half done: the branch's commit before it,
-/// and the one it moves to.
+/// The file in the Git directory that says a sync is half done: the branch's commit before it
+/// (all zeros when it had none), and the one it moves to.
 const RECORD: &str = "rtm-sync";
 
 /// Writes the record under a temporary name, syncs it to disk and renames it, so that it is there
 /// whole or not at all.
-fn write_record(repository: &Repository, old: Oid, new: Oid) -> Result<(), LinkedError> {
+fn write_record(repository: &Repository, old: Option<Oid>, new: Oid) -> Result<(), LinkedError> {
+    let old = old.unwrap_or(Oid::ZERO_SHA1);
     let temporary = repository.path().join("rtm-sync.tmp");
     let mut file = std::fs::File::create(&temporary)?;
     std::io::Write::write_all(&mut file, format!("{old}\n{new}\n").as_bytes())?;
@@ -449,19 +643,19 @@ fn finish_recorded_sync(repository: &Repository) -> Result<(), LinkedError> {
     let [Ok(old), Ok(new)] = ids.as_slice() else {
         return Err(refused("the record of an interrupted sync is damaged"));
     };
-    let (old, new) = (*old, *new);
+    let (old, new) = ((!old.is_zero()).then_some(*old), *new);
     let head = repository.find_reference("HEAD")?;
     let Some(name) = head.symbolic_target()? else {
         return Err(refused(
             "an interrupted sync cannot be finished: HEAD is not on a branch",
         ));
     };
-    let current = repository.refname_to_id(name)?;
+    let current = commit_of(repository, name)?;
     if current == old {
         // Only the paths the two commits differ in can be half written.
-        let old_tree = repository.find_commit(old)?.tree()?;
-        let new_tree = repository.find_commit(new)?.tree()?;
-        let paths = changed_paths(repository, &old_tree, &new_tree)?;
+        let old_tree = old.map(|id| tree_of(repository, id)).transpose()?;
+        let new_tree = tree_of(repository, new)?;
+        let paths = changed_paths(repository, old_tree.as_ref(), &new_tree)?;
         // Without a path the checkout would cover every file.
         if !paths.is_empty() {
             let mut checkout = CheckoutBuilder::new();
@@ -472,7 +666,7 @@ fn finish_recorded_sync(repository: &Repository) -> Result<(), LinkedError> {
             repository.checkout_tree(new_tree.as_object(), Some(&mut checkout))?;
         }
         move_branch(repository, name, new)?;
-    } else if current != new {
+    } else if current != Some(new) {
         return Err(refused(
             "an interrupted sync cannot be finished: the branch is neither at its old nor at its new commit",
         ));
@@ -506,30 +700,204 @@ fn remove_lock_files(repository: &Repository) -> Result<(), LinkedError> {
     Ok(())
 }
 
-/// Pushes `refspec` to `remote`; a reference the remote refuses is a failure.
-fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), LinkedError> {
+/// Pushes `refspec` to `remote`; a reference the remote refuses is a failure. Returns whether the
+/// remote reported a reference as accepted.
+fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<bool, LinkedError> {
     let mut rejected = None;
-    {
-        let mut callbacks = RemoteCallbacks::new();
+    let mut accepted = false;
+    let asked = RefCell::new(Asked::default());
+    let mut remote = repository.find_remote(remote)?;
+    let result = {
+        let mut callbacks = callbacks(remote.url().unwrap_or_default(), &asked);
         callbacks.push_update_reference(|reference, status| {
-            if let Some(status) = status {
-                rejected.get_or_insert_with(|| format!("{reference}: {status}"));
+            match status {
+                Some(status) => {
+                    rejected.get_or_insert_with(|| format!("{reference}: {status}"));
+                }
+                None => accepted = true,
             }
             Ok(())
         });
         let mut options = PushOptions::new();
         options.remote_callbacks(callbacks);
-        repository
-            .find_remote(remote)?
-            .push(&[refspec], Some(&mut options))?;
-    }
+        remote.push(&[refspec], Some(&mut options))
+    };
+    result.map_err(|e| failure(e, asked.into_inner()))?;
     match rejected {
         Some(rejected) => Err(LinkedError::Refused(format!(
             "the remote refused {rejected}"
         ))),
-        None => Ok(()),
+        None => Ok(accepted),
     }
 }
+
+/// What one fetch or push has asked the provider so far, and why it has to fail.
+#[derive(Default)]
+struct Asked {
+    /// The credential requests that were not for a user name alone.
+    requests: u32,
+    /// The refusal a callback reached; it outranks libgit2's own failure.
+    verdict: Option<LinkedError>,
+}
+
+/// What the credentials rule answers libgit2's request with.
+enum Answer {
+    User(String),
+    Token { user: String, token: String },
+    Key { user: String, key: String },
+}
+
+/// The user name when the address names none: the one forges accept over SSH.
+const DEFAULT_USER: &str = "git";
+
+/// Answers a request for credentials. A request for the user name alone is answered at once and
+/// not counted. Of the others only the first is passed to the provider: libgit2 asks again after
+/// every refusal, without a limit. `None` fails the operation, with the reason in `asked` unless
+/// the remote accepts nothing the provider could give.
+fn credentials_rule(
+    access: Option<&dyn Access>,
+    asked: &mut Asked,
+    address: &str,
+    user: Option<&str>,
+    accepts: CredentialType,
+) -> Option<Answer> {
+    let kind = if accepts.contains(CredentialType::SSH_MEMORY) {
+        CredentialKind::SshKey
+    } else if accepts.contains(CredentialType::USER_PASS_PLAINTEXT) {
+        CredentialKind::Token
+    } else if accepts.contains(CredentialType::USERNAME) {
+        return Some(Answer::User(user.unwrap_or(DEFAULT_USER).to_owned()));
+    } else {
+        return None;
+    };
+    asked.requests += 1;
+    if asked.requests > 1 {
+        asked.verdict = Some(LinkedError::CredentialsRefused);
+        return None;
+    }
+    let given = access.and_then(|access| access.credentials(address, kind));
+    match (kind, given) {
+        (CredentialKind::SshKey, Some(Credentials::SshKey(key))) => Some(Answer::Key {
+            user: user.unwrap_or(DEFAULT_USER).to_owned(),
+            key,
+        }),
+        (CredentialKind::Token, Some(Credentials::Token { user, token })) => {
+            Some(Answer::Token { user, token })
+        }
+        _ => {
+            asked.verdict = Some(LinkedError::CredentialsMissing);
+            None
+        }
+    }
+}
+
+/// Whether the provider trusts the host key with this SHA-256; an untrusted one is recorded.
+fn host_key_rule(
+    access: Option<&dyn Access>,
+    asked: &mut Asked,
+    host: &str,
+    sha256: &[u8; 32],
+) -> bool {
+    let key = HostKey {
+        host: host.to_owned(),
+        fingerprint: format!("SHA256:{}", base64_unpadded(sha256)),
+    };
+    let trusted = access.is_some_and(|access| access.trusts(&key));
+    if !trusted {
+        asked.verdict = Some(LinkedError::UntrustedHostKey(key));
+    }
+    trusted
+}
+
+/// Standard base64 without padding, the form OpenSSH prints a fingerprint in.
+fn base64_unpadded(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (i, byte)| {
+            group | (u32::from(*byte) << (16 - 8 * i))
+        });
+        // A chunk of n bytes makes n + 1 characters.
+        for i in 0..=chunk.len() {
+            text.push(char::from(
+                ALPHABET[((group >> (18 - 6 * i)) & 63) as usize],
+            ));
+        }
+    }
+    text
+}
+
+/// Whether the address is spoken over HTTP, where libgit2 verifies a TLS certificate itself. Only
+/// without a certificate callback does it report a bad one by its own code.
+fn is_http(address: &str) -> bool {
+    let lower = address.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn provider() -> Option<&'static dyn Access> {
+    ACCESS.get().map(|access| &**access)
+}
+
+/// The callbacks of a fetch or a push to `address`, which ask the provider.
+fn callbacks<'a>(address: &str, asked: &'a RefCell<Asked>) -> RemoteCallbacks<'a> {
+    let mut callbacks = RemoteCallbacks::new();
+    callbacks.credentials(move |address, user, accepts| {
+        let answer = credentials_rule(provider(), &mut asked.borrow_mut(), address, user, accepts);
+        match answer {
+            Some(Answer::User(user)) => Cred::username(&user),
+            Some(Answer::Token { user, token }) => Cred::userpass_plaintext(&user, &token),
+            Some(Answer::Key { user, key }) => Cred::ssh_key_from_memory(&user, None, &key, None),
+            None => Err(git2::Error::new(
+                ErrorCode::Auth,
+                ErrorClass::Callback,
+                "no credentials to give",
+            )),
+        }
+    });
+    if !is_http(address) {
+        callbacks.certificate_check(move |certificate, host| {
+            check_certificate(certificate, host, &mut asked.borrow_mut())
+        });
+    }
+    callbacks
+}
+
+/// A host key is accepted or refused, never passed through: a phone has no `known_hosts` to fall
+/// back on. Any other certificate is passed through, never accepted: libgit2's own check decides.
+fn check_certificate(
+    certificate: &git2::cert::Cert<'_>,
+    host: &str,
+    asked: &mut Asked,
+) -> Result<CertificateCheckStatus, git2::Error> {
+    let Some(key) = certificate.as_hostkey() else {
+        return Ok(CertificateCheckStatus::CertificatePassthrough);
+    };
+    let refused = |text| git2::Error::new(ErrorCode::Certificate, ErrorClass::Ssh, text);
+    let sha256 = key
+        .hash_sha256()
+        .ok_or_else(|| refused("the host key has no SHA-256 hash"))?;
+    if host_key_rule(provider(), asked, host, sha256) {
+        Ok(CertificateCheckStatus::CertificateOk)
+    } else {
+        Err(refused("the host key is not trusted"))
+    }
+}
+
+/// What a failed fetch or push is: the refusal a callback recorded, a certificate that does not
+/// verify, a refusal of the credentials given, or libgit2's failure as it is.
+fn failure(e: git2::Error, asked: Asked) -> LinkedError {
+    match (asked.verdict, e.code()) {
+        (Some(verdict), _) => verdict,
+        (None, ErrorCode::Certificate) => LinkedError::Certificate(e),
+        (None, ErrorCode::Auth) if asked.requests > 0 => LinkedError::CredentialsRefused,
+        (None, ErrorCode::Auth) => LinkedError::CredentialsMissing,
+        (None, _) => LinkedError::Git(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/linked_access_tests.rs"]
+mod access_tests;
 
 #[cfg(test)]
 #[path = "tests/linked_interrupt_tests.rs"]

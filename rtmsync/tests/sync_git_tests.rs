@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rtmsync::{Change, Checked, Error, Refusal, State, Vcs, check};
+use rtmsync::{Change, Checked, Error, Identity, Refusal, State, Vcs, check};
 use todotxt::TodoItem;
 
 fn item(text: &str) -> TodoItem {
@@ -764,4 +764,408 @@ fn an_operation_that_fails_prints_git_status_and_stderr() {
     let error = Vcs::Git.is_conflicted(&todo).unwrap_err();
     assert!(matches!(error, Error::Failed { .. }), "{error:?}");
     assert_eq!(error.to_string(), expected);
+}
+
+fn identity() -> Identity {
+    Identity {
+        name: "Phone User".into(),
+        email: "phone@example.com".into(),
+    }
+}
+
+/// What `isolate` does, without overwriting the identity that `clone` wrote.
+#[cfg(feature = "linked")]
+fn harden(clone: &Path, scratch: &Path) {
+    let hooks = scratch.join("no hooks");
+    git(clone, &["config", "commit.gpgsign", "false"]);
+    git(
+        clone,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    git(clone, &["config", "rerere.enabled", "false"]);
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_holds_the_remotes_file_and_syncs_back() {
+    let dir = remote_and_clones("clone");
+    let remote = dir.join("remote");
+    let clone = dir.join("c");
+    rtmsync::clone(remote.to_str().unwrap(), &clone, &identity()).unwrap();
+    let file = clone.join("sub/todo.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    assert_eq!(
+        git(&clone, &["config", "--local", "user.name"]),
+        "Phone User"
+    );
+    assert_eq!(
+        git(&clone, &["config", "--local", "user.email"]),
+        "phone@example.com"
+    );
+    assert!(Vcs::Git.has_remote(&file).unwrap());
+    harden(&clone, &dir);
+
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    Vcs::Git.commit(&file, &add("two")).unwrap();
+    assert_eq!(
+        git(&clone, &["log", "-1", "--format=%an <%ae>"]),
+        "Phone User <phone@example.com>"
+    );
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(git(&remote, &["show", "HEAD:sub/todo.txt"]), "one\ntwo");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_failed_clone_leaves_no_directory() {
+    let dir = scratch("failed clone");
+    let clone = dir.join("c");
+    let missing = dir.join("no such remote");
+    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, &identity());
+    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    assert!(!clone.exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_that_would_be_refused_creates_nothing() {
+    let dir = remote_and_clones("refused clone");
+    let remote = dir.join("remote");
+    let remote = remote.to_str().unwrap();
+
+    let existing = dir.join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    assert!(rtmsync::clone(remote, &existing, &identity()).is_err());
+    assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0);
+
+    let with_password = dir.join("with password");
+    let address = "https://user:hunter2-secret@example.com/repo.git";
+    let Err(e) = rtmsync::clone(address, &with_password, &identity()) else {
+        panic!("an address with a password is refused");
+    };
+    assert!(!e.to_string().contains("hunter2"), "{e}");
+    assert!(!with_password.exists());
+
+    for (name, email) in [("", "phone@example.com"), ("Phone User", "")] {
+        let nameless = dir.join("nameless");
+        let identity = Identity {
+            name: name.into(),
+            email: email.into(),
+        };
+        assert!(rtmsync::clone(remote, &nameless, &identity).is_err());
+        assert!(!nameless.exists());
+    }
+}
+
+/// A bare `remote` with no commit and a clone `c` of it made by `rtmsync::clone`.
+#[cfg(feature = "linked")]
+fn empty_remote_and_clone(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    git(&dir, &["init", "--quiet", "--bare", "remote"]);
+    isolate(&dir.join("remote"), &dir);
+    let remote = dir.join("remote");
+    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), &identity()).unwrap();
+    harden(&dir.join("c"), &dir);
+    dir
+}
+
+/// A clone `o` of the remote in `dir`, which commits `text` to `file` and pushes it to the branch
+/// the clone `c` is on.
+#[cfg(feature = "linked")]
+fn push_from_another_clone(dir: &Path, file: &str, text: &str) {
+    let hooks = format!("core.hooksPath={}", dir.join("no hooks").to_str().unwrap());
+    git(dir, &["clone", "--quiet", "-c", &hooks, "remote", "o"]);
+    let o = dir.join("o");
+    isolate(&o, dir);
+    std::fs::write(o.join(file), format!("{text}\n")).unwrap();
+    Vcs::Git.commit(&o.join(file), &add(text)).unwrap();
+    // `git` and libgit2 may name a first branch differently; the push uses the clone `c`'s name.
+    let branch = git(&dir.join("c"), &["symbolic-ref", "--short", "HEAD"]);
+    git(
+        &o,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/{branch}"),
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_of_an_empty_remote_has_a_remote_and_creates_the_branch() {
+    let dir = empty_remote_and_clone("empty remote");
+    let (remote, clone) = (dir.join("remote"), dir.join("c"));
+    let file = clone.join("todo.txt");
+    assert!(Vcs::Git.has_remote(&file).unwrap());
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(git(&remote, &["for-each-ref"]), "");
+
+    std::fs::write(&file, "first\n").unwrap();
+    Vcs::Git.commit(&file, &add("first")).unwrap();
+    Vcs::Git.sync(&file).unwrap();
+    // libgit2 names the branch, as `init.defaultBranch` and `master` decide for each machine.
+    let branch = git(&clone, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        git(&remote, &["show", &format!("{branch}:todo.txt")]),
+        "first"
+    );
+    Vcs::Git.sync(&file).unwrap();
+    assert!(!clone.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_empty_clone_syncs_to_a_remote_that_gained_commits() {
+    let dir = empty_remote_and_clone("empty clone catches up");
+    let clone = dir.join("c");
+    push_from_another_clone(&dir, "todo.txt", "theirs");
+    let file = clone.join("todo.txt");
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"]),
+        git(&dir.join("o"), &["rev-parse", "HEAD"])
+    );
+    assert!(!clone.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_empty_clone_keeps_an_untracked_file_the_remote_also_has() {
+    let dir = empty_remote_and_clone("empty clone in the way");
+    let clone = dir.join("c");
+    push_from_another_clone(&dir, "todo.txt", "theirs");
+    let file = clone.join("todo.txt");
+    std::fs::write(&file, "mine\n").unwrap();
+    let result = Vcs::Git.sync(&file);
+    assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    assert!(!clone.join(".git/rtm-sync").exists());
+    assert_eq!(git(&clone, &["branch", "--list"]), "");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn histories_with_no_common_commit_are_a_conflict() {
+    let dir = empty_remote_and_clone("unrelated histories");
+    let (remote, clone) = (dir.join("remote"), dir.join("c"));
+    let file = clone.join("todo.txt");
+    std::fs::write(&file, "mine\n").unwrap();
+    Vcs::Git.commit(&file, &add("mine")).unwrap();
+    push_from_another_clone(&dir, "other.txt", "theirs");
+    let before = (
+        git(&clone, &["rev-parse", "HEAD"]),
+        std::fs::read(clone.join(".git/index")).unwrap(),
+        std::fs::read(&file).unwrap(),
+        git(&clone, &["status", "--porcelain=v2"]),
+    );
+    let result = Vcs::Git.sync(&file);
+    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    let after = (
+        git(&clone, &["rev-parse", "HEAD"]),
+        std::fs::read(clone.join(".git/index")).unwrap(),
+        std::fs::read(&file).unwrap(),
+        git(&clone, &["status", "--porcelain=v2"]),
+    );
+    assert_eq!(before, after);
+    assert!(!clone.join(".git/rtm-sync").exists());
+    let branch = git(&clone, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        git(&remote, &["log", "-1", "--format=%s", &branch]),
+        "rtm: add theirs"
+    );
+}
+
+/// `conflicting_clones` with a second commit in `a` that adds `sub/archive.txt`, and a sync that
+/// found the conflict, so that `a` holds the remote's commit as its upstream.
+#[cfg(feature = "linked")]
+fn conflicted_clone(name: &str) -> PathBuf {
+    let dir = conflicting_clones(name);
+    let a = dir.join("a");
+    std::fs::write(a.join("sub/archive.txt"), "done\n").unwrap();
+    Vcs::Git
+        .commit(&a.join("sub/archive.txt"), &add("archive"))
+        .unwrap();
+    let result = Vcs::Git.sync(&a.join("sub/todo.txt"));
+    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    dir
+}
+
+/// What an exit must leave alone when it fails.
+#[cfg(feature = "linked")]
+fn snapshot(clone: &Path) -> (String, Vec<u8>, Vec<u8>, String) {
+    (
+        git(clone, &["rev-parse", "HEAD"]),
+        std::fs::read(clone.join(".git/index")).unwrap(),
+        std::fs::read(clone.join("sub/todo.txt")).unwrap(),
+        git(clone, &["status", "--porcelain=v2"]),
+    )
+}
+
+/// The clone `a` of `dir` equals the remote's branch: same commit, same files, nothing pending.
+#[cfg(feature = "linked")]
+fn assert_equals_the_remote(dir: &Path) {
+    let a = dir.join("a");
+    let branch = git(&a, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        git(&a, &["rev-parse", "HEAD"]),
+        git(&dir.join("remote"), &["rev-parse", &branch])
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("sub/todo.txt")).unwrap(),
+        "one\nfrom b\n"
+    );
+    assert!(!a.join("sub/archive.txt").exists());
+    assert_eq!(git(&a, &["status", "--porcelain"]), "");
+    assert!(!a.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn set_aside_pushes_the_commits_and_resets_to_the_remote() {
+    let dir = conflicted_clone("set aside");
+    let (a, remote) = (dir.join("a"), dir.join("remote"));
+    let todo = a.join("sub/todo.txt");
+    let commits = git(&a, &["rev-parse", "HEAD"]);
+    assert!(Vcs::Git.has_unpushed(&todo).unwrap());
+
+    Vcs::Git.set_aside(&todo, "rtm-side").unwrap();
+    assert_eq!(git(&remote, &["rev-parse", "rtm-side"]), commits);
+    assert_equals_the_remote(&dir);
+    assert!(!Vcs::Git.has_unpushed(&todo).unwrap());
+    Vcs::Git.sync(&todo).unwrap();
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn set_aside_resets_nothing_when_the_side_branch_push_fails() {
+    let dir = conflicted_clone("set aside refused");
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    // The remote has the side branch at a commit that is not an ancestor of the clone's.
+    git(
+        &b,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/rtm-side"],
+    );
+    let before = snapshot(&a);
+    let result = Vcs::Git.set_aside(&a.join("sub/todo.txt"), "rtm-side");
+    assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
+    assert_eq!(snapshot(&a), before);
+    assert!(a.join("sub/archive.txt").exists());
+    assert!(!a.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn set_aside_finishes_after_a_stop_between_the_push_and_the_reset() {
+    let dir = conflicted_clone("set aside repeated");
+    let a = dir.join("a");
+    // What a stopped set-aside leaves: the side branch on the remote at the clone's commit.
+    git(
+        &a,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/rtm-side"],
+    );
+    Vcs::Git
+        .set_aside(&a.join("sub/todo.txt"), "rtm-side")
+        .unwrap();
+    assert_equals_the_remote(&dir);
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn set_aside_with_an_uncommitted_change_in_the_way_pushes_nothing() {
+    let dir = conflicted_clone("set aside in the way");
+    let (a, remote) = (dir.join("a"), dir.join("remote"));
+    let todo = a.join("sub/todo.txt");
+    std::fs::write(&todo, "one\nfrom a\nby hand\n").unwrap();
+    let before = snapshot(&a);
+    let result = Vcs::Git.set_aside(&todo, "rtm-side");
+    assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
+    assert_eq!(snapshot(&a), before);
+    assert_eq!(git(&remote, &["branch", "--list", "rtm-side"]), "");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn set_aside_refuses_a_name_that_is_not_a_branch_name() {
+    let dir = conflicted_clone("set aside bad name");
+    let (a, remote) = (dir.join("a"), dir.join("remote"));
+    let before = snapshot(&a);
+    for name in ["", "a b", "x..y", "-x"] {
+        let result = Vcs::Git.set_aside(&a.join("sub/todo.txt"), name);
+        assert!(
+            matches!(result, Err(Error::Failed { .. })),
+            "{name:?}: {result:?}"
+        );
+    }
+    assert_eq!(snapshot(&a), before);
+    assert_eq!(git(&remote, &["branch", "--list"]).lines().count(), 1);
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn discard_resets_to_the_remote_and_touches_nothing_there() {
+    let dir = conflicted_clone("discard");
+    let (a, remote) = (dir.join("a"), dir.join("remote"));
+    let refs = git(&remote, &["for-each-ref"]);
+    Vcs::Git.discard(&a.join("sub/todo.txt")).unwrap();
+    assert_equals_the_remote(&dir);
+    assert_eq!(git(&remote, &["for-each-ref"]), refs);
+    Vcs::Git.sync(&a.join("sub/todo.txt")).unwrap();
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_exit_with_no_commit_on_the_remote_fails() {
+    let dir = empty_remote_and_clone("exit empty remote");
+    let file = dir.join("c/todo.txt");
+    // With no commit at all there is nothing to set aside.
+    assert!(Vcs::Git.set_aside(&file, "rtm-side").is_err());
+    std::fs::write(&file, "mine\n").unwrap();
+    Vcs::Git.commit(&file, &add("mine")).unwrap();
+    let head = git(&dir.join("c"), &["rev-parse", "HEAD"]);
+    assert!(Vcs::Git.discard(&file).is_err());
+    assert!(Vcs::Git.set_aside(&file, "rtm-side").is_err());
+    assert_eq!(git(&dir.join("c"), &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&dir.join("remote"), &["for-each-ref"]), "");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn has_unpushed_follows_the_branch_and_its_upstream() {
+    let dir = remote_and_clones("unpushed");
+    let todo = dir.join("a/sub/todo.txt");
+    assert!(!Vcs::Git.has_unpushed(&todo).unwrap());
+    std::fs::write(&todo, "one\ntwo\n").unwrap();
+    Vcs::Git.commit(&todo, &add("two")).unwrap();
+    assert!(Vcs::Git.has_unpushed(&todo).unwrap());
+    Vcs::Git.sync(&todo).unwrap();
+    assert!(!Vcs::Git.has_unpushed(&todo).unwrap());
+
+    let dir = empty_remote_and_clone("unpushed empty remote");
+    let file = dir.join("c/todo.txt");
+    assert!(!Vcs::Git.has_unpushed(&file).unwrap());
+    std::fs::write(&file, "first\n").unwrap();
+    Vcs::Git.commit(&file, &add("first")).unwrap();
+    assert!(Vcs::Git.has_unpushed(&file).unwrap());
+}
+
+#[test]
+#[cfg(not(feature = "linked"))]
+fn the_executable_backend_does_not_clone_or_exit() {
+    let dir = scratch("no clone");
+    let result = rtmsync::clone("/nowhere", &dir.join("c"), &identity());
+    assert!(matches!(result, Err(Error::Unavailable(_))), "{result:?}");
+    assert!(!dir.join("c").exists());
+    let file = dir.join("todo.txt");
+    let results = [
+        Vcs::Git.set_aside(&file, "side").err(),
+        Vcs::Git.discard(&file).err(),
+        Vcs::Git.has_unpushed(&file).err(),
+    ];
+    for result in results {
+        assert!(matches!(result, Some(Error::Unavailable(_))), "{result:?}");
+    }
 }

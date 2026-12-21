@@ -7,7 +7,11 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - Desktop builds drive VCSs through their executables (`git`, `pijul`) and link no Git or Pijul library; Android and iOS builds use git2 in `linked.rs`, Git only, chosen by the target inside `rtmsync`.
 - The `linked` feature puts the git2 backend into a desktop build for tests, without HTTPS and SSH; no crate enables it.
 - A linked operation first removes leftover lock files and finishes a sync recorded in `rtm-sync`, so it may rewrite files: only rtm works in such a clone, one operation at a time under the write lock, and a frontend reads the file after `check`.
-- Linked sync writes nothing on a conflict or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
+- Linked sync writes nothing on a conflict (histories with no common commit are one) or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
+- The `Access` provider answers for credentials and SSH host keys; `rtmsync` stores and logs neither, and `Credentials` never derives `Debug`.
+- A linked operation refuses the second credential request, answers a host key with accept or an error (never passthrough) and any other certificate with passthrough (never accept); the host-key callback is set for non-`http(s)://` remotes only, so that libgit2 reports a bad TLS certificate by its own code.
+- `clone`, `set_aside`, `discard` and `has_unpushed` work on the linked backend only, and the executable backend returns `Unavailable`; `clone` takes no lock, and refuses an address that carries a password and an existing directory.
+- The exits `set_aside` and `discard` never fetch: they reset to the upstream as the last sync fetched it, through the sync record, and `set_aside` resets only after the remote reported its side branch as accepted.
 - git2, libgit2-sys, libssh2-sys, openssl-sys and openssl-src have exact versions in `Cargo.toml`: bump them together, after reading their advisories.
 - `Error` says what went wrong, never how: program names, exit statuses and stderr stay in `executable.rs`.
 - `detect` looks only at the markers `.git` and `.pijul` and runs nothing; `.git` is checked with `exists`, as it is a file in worktrees and submodules.

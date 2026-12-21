@@ -202,3 +202,75 @@ fn a_record_between_equal_trees_leaves_other_files_alone() {
         git(&b, &["rev-parse", "HEAD"])
     );
 }
+
+#[test]
+fn a_sync_into_an_unborn_branch_is_finished_after_a_stop() {
+    let dir = std::env::temp_dir().join(format!("rtmsync interrupt {} unborn", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("no hooks")).unwrap();
+    git(&dir, &["init", "--quiet", "--bare", "remote"]);
+    isolate(&dir.join("remote"), &dir);
+    let (remote, c) = (dir.join("remote"), dir.join("c"));
+    let identity = crate::Identity {
+        name: "rtm test".into(),
+        email: "rtm@example.com".into(),
+    };
+    clone(remote.to_str().unwrap(), &c, &identity).unwrap();
+    isolate(&c, &dir);
+
+    // Another clone gives the remote its first commit.
+    let hooks = format!("core.hooksPath={}", dir.join("no hooks").to_str().unwrap());
+    git(&dir, &["clone", "--quiet", "-c", &hooks, "remote", "o"]);
+    let o = dir.join("o");
+    isolate(&o, &dir);
+    std::fs::create_dir(o.join("sub")).unwrap();
+    std::fs::write(o.join("sub/todo.txt"), "one\ntwo\n").unwrap();
+    git(&o, &["add", "sub/todo.txt"]);
+    git(&o, &["commit", "--quiet", "-m", "first"]);
+    // `git` and libgit2 may name a first branch differently; the push uses the clone `c`'s name.
+    let branch = git(&c, &["symbolic-ref", "--short", "HEAD"]);
+    git(
+        &o,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/{branch}"),
+        ],
+    );
+
+    let repository = Repository::open(&c).unwrap();
+    let prepared = prepare(&repository).unwrap();
+    assert_eq!(prepared.local, None);
+    let target = prepared.target.unwrap();
+    write_record(&repository, prepared.local, target).unwrap();
+    drop(repository);
+    let todo = c.join("sub/todo.txt");
+    std::fs::create_dir(c.join("sub")).unwrap();
+    std::fs::write(&todo, "one").unwrap();
+
+    Vcs::Git.state(&todo).unwrap();
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\ntwo\n");
+    assert_eq!(git(&c, &["rev-parse", "HEAD"]), target.to_string());
+    assert_eq!(git(&c, &["status", "--porcelain"]), "");
+    assert!(!c.join(".git/rtm-sync").exists());
+}
+
+#[test]
+fn a_reset_stopped_after_its_record_is_finished() {
+    // `a` has a commit of its own that the remote's does not contain; the reset drops it.
+    let dir = diverged("reset");
+    let a = dir.join("a");
+    let todo = a.join("sub/todo.txt");
+    let repository = Repository::open(&a).unwrap();
+    let prepared = prepare(&repository).unwrap();
+    let upstream = prepared.upstream.unwrap();
+    write_record(&repository, prepared.local, upstream).unwrap();
+    drop(repository);
+
+    Vcs::Git.state(&todo).unwrap();
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\ntwo\n");
+    assert_eq!(git(&a, &["rev-parse", "HEAD"]), upstream.to_string());
+    assert_eq!(git(&a, &["status", "--porcelain"]), "");
+    assert!(!a.join(".git/rtm-sync").exists());
+}
