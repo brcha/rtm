@@ -1,14 +1,16 @@
 //! Drives Git through git2 (libgit2), linked into the program. Pijul is not supported.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use git2::build::CheckoutBuilder;
 use git2::{
-    ErrorCode, Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository,
-    RepositoryState, Status, Tree,
+    CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions, Index, Oid,
+    PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status, Tree,
 };
 
-use crate::{Error, State, Vcs, resolve, root};
+use crate::access::ACCESS;
+use crate::{Access, CredentialKind, Credentials, Error, HostKey, State, Vcs, resolve, root};
 
 /// How long libgit2 waits to connect, and then for each silence of the server. It bounds a
 /// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
@@ -50,6 +52,15 @@ enum LinkedError {
     Conflict,
     #[error("Pijul is not supported on this platform")]
     Pijul,
+    #[error("the remote needs credentials and none are available")]
+    CredentialsMissing,
+    #[error("the remote refused the credentials")]
+    CredentialsRefused,
+    #[error("the host key of {} is not trusted: {}", .0.host, .0.fingerprint)]
+    UntrustedHostKey(HostKey),
+    /// Printed as libgit2's message alone, like `Git`.
+    #[error("{}", .0.message())]
+    Certificate(#[source] git2::Error),
 }
 
 impl From<LinkedError> for Error {
@@ -57,6 +68,10 @@ impl From<LinkedError> for Error {
         match e {
             LinkedError::Conflict => Error::Conflict,
             LinkedError::Pijul => Error::Unavailable(Box::new(e)),
+            LinkedError::CredentialsMissing => Error::CredentialsMissing,
+            LinkedError::CredentialsRefused => Error::CredentialsRefused,
+            LinkedError::UntrustedHostKey(key) => Error::UntrustedHostKey(key),
+            LinkedError::Certificate(_) => Error::Certificate(Box::new(e)),
             LinkedError::Git(_) | LinkedError::Refused(_) | LinkedError::Io(_) => {
                 Error::Failed(Box::new(e))
             }
@@ -310,13 +325,16 @@ fn prepare(repository: &Repository) -> Result<Prepared, LinkedError> {
     })
 }
 
-/// Fetches with the remote's configured refspecs. No credential or certificate callback is set:
-/// libgit2's own certificate check decides.
+/// Fetches with the remote's configured refspecs.
 fn fetch(repository: &Repository, remote: &str) -> Result<(), LinkedError> {
-    repository
-        .find_remote(remote)?
-        .fetch::<&str>(&[], None, None)?;
-    Ok(())
+    let mut remote = repository.find_remote(remote)?;
+    let asked = RefCell::new(Asked::default());
+    let result = {
+        let mut options = FetchOptions::new();
+        options.remote_callbacks(callbacks(remote.url().unwrap_or_default(), &asked));
+        remote.fetch::<&str>(&[], Some(&mut options), None)
+    };
+    result.map_err(|e| failure(e, asked.into_inner()))
 }
 
 /// Replays the local commits onto `upstream` in memory and returns the last one. A conflict in
@@ -509,8 +527,10 @@ fn remove_lock_files(repository: &Repository) -> Result<(), LinkedError> {
 /// Pushes `refspec` to `remote`; a reference the remote refuses is a failure.
 fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), LinkedError> {
     let mut rejected = None;
-    {
-        let mut callbacks = RemoteCallbacks::new();
+    let asked = RefCell::new(Asked::default());
+    let mut remote = repository.find_remote(remote)?;
+    let result = {
+        let mut callbacks = callbacks(remote.url().unwrap_or_default(), &asked);
         callbacks.push_update_reference(|reference, status| {
             if let Some(status) = status {
                 rejected.get_or_insert_with(|| format!("{reference}: {status}"));
@@ -519,10 +539,9 @@ fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), Link
         });
         let mut options = PushOptions::new();
         options.remote_callbacks(callbacks);
-        repository
-            .find_remote(remote)?
-            .push(&[refspec], Some(&mut options))?;
-    }
+        remote.push(&[refspec], Some(&mut options))
+    };
+    result.map_err(|e| failure(e, asked.into_inner()))?;
     match rejected {
         Some(rejected) => Err(LinkedError::Refused(format!(
             "the remote refused {rejected}"
@@ -530,6 +549,174 @@ fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), Link
         None => Ok(()),
     }
 }
+
+/// What one fetch or push has asked the provider so far, and why it has to fail.
+#[derive(Default)]
+struct Asked {
+    /// The credential requests that were not for a user name alone.
+    requests: u32,
+    /// The refusal a callback reached; it outranks libgit2's own failure.
+    verdict: Option<LinkedError>,
+}
+
+/// What the credentials rule answers libgit2's request with.
+enum Answer {
+    User(String),
+    Token { user: String, token: String },
+    Key { user: String, key: String },
+}
+
+/// The user name when the address names none: the one forges accept over SSH.
+const DEFAULT_USER: &str = "git";
+
+/// Answers a request for credentials. A request for the user name alone is answered at once and
+/// not counted. Of the others only the first is passed to the provider: libgit2 asks again after
+/// every refusal, without a limit. `None` fails the operation, with the reason in `asked` unless
+/// the remote accepts nothing the provider could give.
+fn credentials_rule(
+    access: Option<&dyn Access>,
+    asked: &mut Asked,
+    address: &str,
+    user: Option<&str>,
+    accepts: CredentialType,
+) -> Option<Answer> {
+    let kind = if accepts.contains(CredentialType::SSH_MEMORY) {
+        CredentialKind::SshKey
+    } else if accepts.contains(CredentialType::USER_PASS_PLAINTEXT) {
+        CredentialKind::Token
+    } else if accepts.contains(CredentialType::USERNAME) {
+        return Some(Answer::User(user.unwrap_or(DEFAULT_USER).to_owned()));
+    } else {
+        return None;
+    };
+    asked.requests += 1;
+    if asked.requests > 1 {
+        asked.verdict = Some(LinkedError::CredentialsRefused);
+        return None;
+    }
+    let given = access.and_then(|access| access.credentials(address, kind));
+    match (kind, given) {
+        (CredentialKind::SshKey, Some(Credentials::SshKey(key))) => Some(Answer::Key {
+            user: user.unwrap_or(DEFAULT_USER).to_owned(),
+            key,
+        }),
+        (CredentialKind::Token, Some(Credentials::Token { user, token })) => {
+            Some(Answer::Token { user, token })
+        }
+        _ => {
+            asked.verdict = Some(LinkedError::CredentialsMissing);
+            None
+        }
+    }
+}
+
+/// Whether the provider trusts the host key with this SHA-256; an untrusted one is recorded.
+fn host_key_rule(
+    access: Option<&dyn Access>,
+    asked: &mut Asked,
+    host: &str,
+    sha256: &[u8; 32],
+) -> bool {
+    let key = HostKey {
+        host: host.to_owned(),
+        fingerprint: format!("SHA256:{}", base64_unpadded(sha256)),
+    };
+    let trusted = access.is_some_and(|access| access.trusts(&key));
+    if !trusted {
+        asked.verdict = Some(LinkedError::UntrustedHostKey(key));
+    }
+    trusted
+}
+
+/// Standard base64 without padding, the form OpenSSH prints a fingerprint in.
+fn base64_unpadded(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (i, byte)| {
+            group | (u32::from(*byte) << (16 - 8 * i))
+        });
+        // A chunk of n bytes makes n + 1 characters.
+        for i in 0..=chunk.len() {
+            text.push(char::from(
+                ALPHABET[((group >> (18 - 6 * i)) & 63) as usize],
+            ));
+        }
+    }
+    text
+}
+
+/// Whether the address is spoken over HTTP, where libgit2 verifies a TLS certificate itself. Only
+/// without a certificate callback does it report a bad one by its own code.
+fn is_http(address: &str) -> bool {
+    let lower = address.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn provider() -> Option<&'static dyn Access> {
+    ACCESS.get().map(|access| &**access)
+}
+
+/// The callbacks of a fetch or a push to `address`, which ask the provider.
+fn callbacks<'a>(address: &str, asked: &'a RefCell<Asked>) -> RemoteCallbacks<'a> {
+    let mut callbacks = RemoteCallbacks::new();
+    callbacks.credentials(move |address, user, accepts| {
+        let answer = credentials_rule(provider(), &mut asked.borrow_mut(), address, user, accepts);
+        match answer {
+            Some(Answer::User(user)) => Cred::username(&user),
+            Some(Answer::Token { user, token }) => Cred::userpass_plaintext(&user, &token),
+            Some(Answer::Key { user, key }) => Cred::ssh_key_from_memory(&user, None, &key, None),
+            None => Err(git2::Error::new(
+                ErrorCode::Auth,
+                ErrorClass::Callback,
+                "no credentials to give",
+            )),
+        }
+    });
+    if !is_http(address) {
+        callbacks.certificate_check(move |certificate, host| {
+            check_certificate(certificate, host, &mut asked.borrow_mut())
+        });
+    }
+    callbacks
+}
+
+/// A host key is accepted or refused, never passed through: a phone has no `known_hosts` to fall
+/// back on. Any other certificate is passed through, never accepted: libgit2's own check decides.
+fn check_certificate(
+    certificate: &git2::cert::Cert<'_>,
+    host: &str,
+    asked: &mut Asked,
+) -> Result<CertificateCheckStatus, git2::Error> {
+    let Some(key) = certificate.as_hostkey() else {
+        return Ok(CertificateCheckStatus::CertificatePassthrough);
+    };
+    let refused = |text| git2::Error::new(ErrorCode::Certificate, ErrorClass::Ssh, text);
+    let sha256 = key
+        .hash_sha256()
+        .ok_or_else(|| refused("the host key has no SHA-256 hash"))?;
+    if host_key_rule(provider(), asked, host, sha256) {
+        Ok(CertificateCheckStatus::CertificateOk)
+    } else {
+        Err(refused("the host key is not trusted"))
+    }
+}
+
+/// What a failed fetch or push is: the refusal a callback recorded, a certificate that does not
+/// verify, a refusal of the credentials given, or libgit2's failure as it is.
+fn failure(e: git2::Error, asked: Asked) -> LinkedError {
+    match (asked.verdict, e.code()) {
+        (Some(verdict), _) => verdict,
+        (None, ErrorCode::Certificate) => LinkedError::Certificate(e),
+        (None, ErrorCode::Auth) if asked.requests > 0 => LinkedError::CredentialsRefused,
+        (None, ErrorCode::Auth) => LinkedError::CredentialsMissing,
+        (None, _) => LinkedError::Git(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/linked_access_tests.rs"]
+mod access_tests;
 
 #[cfg(test)]
 #[path = "tests/linked_interrupt_tests.rs"]
