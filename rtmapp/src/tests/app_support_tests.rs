@@ -58,6 +58,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         ctx: egui::Context::default(),
         locks: LockDir::Shared,
         mobile: false,
+        insets: Arc::default(),
     }
 }
 

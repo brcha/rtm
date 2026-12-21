@@ -8,6 +8,7 @@ mod config;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod edit;
+mod insets;
 mod list;
 #[cfg(not(target_os = "android"))]
 mod mcp;

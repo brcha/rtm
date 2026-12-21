@@ -2,6 +2,7 @@ use std::collections::HashSet;
 #[cfg(not(target_os = "android"))]
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,6 +17,7 @@ use crate::about;
 use crate::archive::{self, ArchiveForm};
 use crate::config::{self, AppConfig};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
+use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
 use crate::settings::{self, SettingsForm};
 use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
@@ -117,6 +119,8 @@ pub struct App {
     locks: LockDir,
     /// The platform has no file dialogs, no keyboard shortcuts and no Quit.
     mobile: bool,
+    /// How much of the window lies under system bars; zero until the platform reports.
+    insets: Arc<Insets>,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -324,9 +328,17 @@ impl App {
             ctx: cc.egui_ctx.clone(),
             locks,
             mobile: cfg!(target_os = "android"),
+            insets: Arc::default(),
         };
         app.connect_all();
         app
+    }
+
+    /// The app on `insets`, which the platform's thread keeps up to date.
+    #[cfg(target_os = "android")]
+    pub fn with_insets(mut self, insets: Arc<Insets>) -> Self {
+        self.insets = insets;
+        self
     }
 
     fn file(&self) -> Option<&OpenFile> {
@@ -3177,7 +3189,50 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
+    /// The page, inside the part of the window the system bars leave. The rest is painted in the
+    /// colours of the header above and the page below.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let content = ctx.content_rect();
+        if content == ctx.viewport_rect() {
+            return self.show(ui, frame);
+        }
+        let p = theme::palette(ui);
+        let window = ctx.viewport_rect();
+        let painter = ui.painter();
+        painter.rect_filled(window, 0.0, p.bg);
+        painter.rect_filled(window.with_max_y(content.top()), 0.0, p.header);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+            self.show(ui, frame)
+        });
+    }
+
+    /// Hands the platform's insets to egui as the safe area, in points. Before the first report
+    /// the input is left alone; after it every frame carries them, zeros included, because egui
+    /// keeps the last safe area it was given.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some([left, top, right, bottom]) = self.insets.get() else {
+            return;
+        };
+        // The window's own scale: `ctx.pixels_per_point()` is the last frame's, which is 1 in the
+        // first one.
+        let scale = raw_input.viewport().native_pixels_per_point.map_or_else(
+            || ctx.pixels_per_point(),
+            |native| native * ctx.zoom_factor(),
+        );
+        let points = |pixels: i32| pixels as f32 / scale;
+        raw_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: points(left),
+            right: points(right),
+            top: points(top),
+            bottom: points(bottom),
+        }));
+    }
+}
+
+impl App {
+    /// The header, the sidebar and the page, in the area `ui` covers.
+    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
         let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
@@ -4395,3 +4450,7 @@ mod parent_tests;
 #[cfg(test)]
 #[path = "tests/app_mobile_tests.rs"]
 mod mobile_tests;
+
+#[cfg(test)]
+#[path = "tests/app_insets_tests.rs"]
+mod insets_tests;
