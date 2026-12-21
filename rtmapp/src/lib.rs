@@ -1,11 +1,15 @@
 mod about;
+#[cfg(target_os = "android")]
+mod android;
 mod app;
 mod archive;
 mod calendar;
 mod config;
+#[cfg(not(target_os = "android"))]
 mod desktop;
 mod edit;
 mod list;
+#[cfg(not(target_os = "android"))]
 mod mcp;
 mod settings;
 mod sync;
@@ -14,4 +18,5 @@ mod system_theme;
 mod theme;
 mod update;
 
+#[cfg(not(target_os = "android"))]
 pub use desktop::run;

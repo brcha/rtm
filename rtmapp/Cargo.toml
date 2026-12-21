@@ -9,16 +9,9 @@ repository = "https://github.com/brcha/rtm"
 [dependencies]
 todotxt = { path = "../todotxt" }
 rtmsync = { path = "../rtmsync" }
-rtmmcp = { path = "../rtmmcp" }
-eframe = "0.37"
 chrono = "0.4.31"
 serde = { version = "1", features = ["derive"] }
-dirs = "7"
 toml = "1"
-rfd = "0.18"
-# Waits for rfd's async file dialog on its own thread (the one exception to "no async").
-pollster = "1"
-env_logger = { version = "0.11.11", default-features = false }
 log = "0.4"
 rtmupdate = { path = "../rtmupdate", optional = true }
 # The calendar's first day of the week: the OS locale, and CLDR's week data for it.
@@ -31,6 +24,25 @@ default = ["update-check"]
 # The update check and its notice. The Nix package builds without it: Nix users update through the
 # flake.
 update-check = ["dep:rtmupdate"]
+
+# What Android does not build: the file dialogs, the MCP server, the stderr logger and the config
+# directory lookup.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rtmmcp = { path = "../rtmmcp" }
+eframe = "0.37"
+dirs = "7"
+rfd = "0.18"
+# Waits for rfd's async file dialog on its own thread (the one exception to "no async").
+pollster = "1"
+env_logger = { version = "0.11.11", default-features = false }
+
+# NativeActivity on winit, with the renderer and fonts the app needs. eframe refuses `accesskit` with
+# NativeActivity, so it is left out.
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "links", "wgpu", "android-native-activity"] }
+# The entry point's `AndroidApp`; the version eframe's winit uses.
+android-activity = "0.6"
+android_logger = "0.15"
 
 # The taskbar ID (AppUserModelID); 0.52 is the version winit already pulls in.
 [target.'cfg(windows)'.dependencies]

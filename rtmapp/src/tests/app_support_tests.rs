@@ -57,6 +57,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         sidebar_open: false,
         ctx: egui::Context::default(),
         locks: LockDir::Shared,
+        mobile: false,
     }
 }
 
