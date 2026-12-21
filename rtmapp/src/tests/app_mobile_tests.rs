@@ -16,12 +16,12 @@ fn mobile_harness(dir: &Path, config: impl FnOnce(&mut AppConfig)) -> Harness<'s
 }
 
 #[test]
-fn the_menu_lists_archive_settings_and_about_only() {
+fn the_menu_lists_files_archive_settings_and_about_only() {
     let dir = temp_dir("ui-mobile-menu");
     let mut harness = mobile_harness(&dir, |_| {});
 
     open_menu(&mut harness);
-    for name in ["Archive Done Items", "Settings…", "About"] {
+    for name in ["Files…", "Archive Done Items", "Settings…", "About"] {
         harness.get_by_role_and_label(Role::Button, name);
     }
     for name in ["New File", "Load File", "Quit"] {
@@ -31,18 +31,19 @@ fn the_menu_lists_archive_settings_and_about_only() {
 }
 
 #[test]
-fn with_no_file_the_page_has_no_buttons_and_the_tab_strip_no_plus() {
+fn with_no_file_the_page_has_a_files_button_and_the_tab_strip_a_plus() {
     let dir = temp_dir("ui-mobile-start");
     let mut harness = mobile_harness(&dir, |config| config.file_name = None);
 
     harness.get_by_label("No file loaded.");
+    harness.get_by_role_and_label(Role::Button, "Files");
     for name in ["New File", "Load File"] {
         assert!(harness.query_by_label(name).is_none(), "{name}");
     }
     harness.state_mut().open_file(&dir.join("todo.txt"));
     harness.run();
     harness.get_by_label("Total items: 1");
-    assert!(harness.query_by_label("Open a file").is_none());
+    harness.get_by_role_and_label(Role::Button, "Open a file");
     let _ = std::fs::remove_dir_all(dir);
 }
 

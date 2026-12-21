@@ -24,6 +24,8 @@ default = ["update-check"]
 # The update check and its notice. The Nix package builds without it: Nix users update through the
 # flake.
 update-check = ["dep:rtmupdate"]
+# Runs the desktop build with `App::mobile` on, to try the phone's interface without a phone.
+force-mobile = []
 
 # What Android does not build: the file dialogs, the MCP server, the stderr logger and the config
 # directory lookup.

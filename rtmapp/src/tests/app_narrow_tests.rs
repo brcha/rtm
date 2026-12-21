@@ -363,3 +363,25 @@ fn the_cross_of_the_pick_line_lies_inside_the_window_for_a_long_description() {
     assert!(inside(&harness, "Stop picking a parent"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_files_dialog_fits_a_narrow_window() {
+    let dir = temp_dir("ui-narrow-files");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    harness.state_mut().mobile = true;
+    let long = format!("{}.txt", "a long file name ".repeat(6));
+    std::fs::create_dir(dir.join("files")).unwrap();
+    std::fs::write(dir.join("files").join(&long), "").unwrap();
+    open_menu(&mut harness);
+    entry(&harness, "Files…").click();
+    harness.run();
+
+    harness.get_by_role_and_label(Role::TextInput, "File name");
+    controls_across(&harness);
+    floating_inside(&harness);
+    for button in ["Create", "Done"] {
+        assert!(inside(&harness, button), "{button}");
+    }
+    assert!(inside(&harness, &long));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -17,6 +17,7 @@ use crate::about;
 use crate::archive::{self, ArchiveForm};
 use crate::config::{self, AppConfig};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
+use crate::files::{self, FilesForm};
 use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
 use crate::settings::{self, SettingsForm};
@@ -82,6 +83,8 @@ pub struct App {
     settings: Option<SettingsForm>,
     /// A file's archive settings, opened from its tab's context menu.
     archive_settings: Option<ArchiveForm>,
+    /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
+    file_list: Option<FilesForm>,
     /// The About dialog is open.
     about: bool,
     /// The file whose tab's close button was clicked, while the app asks before closing it.
@@ -310,6 +313,7 @@ impl App {
             editing: None,
             settings: None,
             archive_settings: None,
+            file_list: None,
             about: false,
             confirm_close: None,
             renaming: None,
@@ -327,7 +331,7 @@ impl App {
             sidebar_open: false,
             ctx: cc.egui_ctx.clone(),
             locks,
-            mobile: cfg!(target_os = "android"),
+            mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
         };
         app.connect_all();
@@ -1404,7 +1408,6 @@ impl App {
 
     /// Shows `path`: the tab of the file when it is open (loading it again when it is not loaded,
     /// as the file lines ask), otherwise a new tab, kept in the config. Its sync starts.
-    #[cfg(not(target_os = "android"))]
     fn open_file(&mut self, path: &Path) {
         let library = match load_library(path) {
             Ok(library) => library,
@@ -1440,6 +1443,73 @@ impl App {
         }
         self.config.set_active(&name);
         self.save_config();
+    }
+
+    /// Where the Files dialog's files live: `files` beside the config, which on a phone is the
+    /// app's directory. Created by the first Create, never at start.
+    fn files_dir(&self) -> PathBuf {
+        self.config_path.with_file_name("files")
+    }
+
+    /// Lists the Files dialog's directory again.
+    fn read_files(&mut self) {
+        let rows = files::list(&self.files_dir());
+        if let Some(form) = &mut self.file_list {
+            form.rows = rows;
+        }
+    }
+
+    fn files_outcome(&mut self, outcome: files::Outcome) {
+        match outcome {
+            files::Outcome::Cancel => self.file_list = None,
+            files::Outcome::Open(name) => {
+                let path = self.files_dir().join(name);
+                self.open_listed(&path);
+            }
+            files::Outcome::Create => {
+                let Some(form) = &mut self.file_list else {
+                    return;
+                };
+                let name = match files::new_name(&form.name) {
+                    Ok(name) => name,
+                    Err(e) => {
+                        form.error = Some(e);
+                        return;
+                    }
+                };
+                let path = self.files_dir().join(name);
+                match files::create(&path) {
+                    Ok(()) => self.open_listed(&path),
+                    Err(e) => {
+                        if let Some(form) = &mut self.file_list {
+                            form.error = Some(e);
+                        }
+                        self.read_files();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens `path` for the Files dialog, which closes. A failure stays in the dialog's line: the
+    /// app line is under its backdrop.
+    fn open_listed(&mut self, path: &Path) {
+        self.open_file(path);
+        // `open_file` writes the app line also on success (the config save), so its result is
+        // read from the shown tab.
+        let opened = resolve(path).is_ok_and(|path| {
+            self.file()
+                .is_some_and(|file| file.library.is_some() && file.is(&path))
+        });
+        if opened {
+            self.file_list = None;
+            return;
+        }
+        let error = self.error.take();
+        if let Some(form) = &mut self.file_list {
+            form.error = error;
+        }
+        self.read_files();
     }
 
     /// Closes the tab of the open file at `path`: its pending changes are written and committed
@@ -1537,14 +1607,17 @@ impl App {
             return;
         };
         let closable = self.can_close(file);
+        let reopen = if self.mobile { "Files" } else { "Load File" };
         let mut answer = None;
         let cancel = theme::question(
             ctx,
             p,
             "close-question",
             &format!("Close {}?", file.name),
-            "The tab closes and the app no longer opens the file at start. The file itself stays \
-             where it is; Load File opens it again.",
+            &format!(
+                "The tab closes and the app no longer opens the file at start. The file itself \
+                 stays where it is; {reopen} opens it again."
+            ),
             |ui| {
                 if ui
                     .add_enabled_ui(closable, |ui| theme::primary_button(ui, "Close tab"))
@@ -1791,6 +1864,7 @@ impl App {
         self.editing.is_some()
             || self.settings.is_some()
             || self.archive_settings.is_some()
+            || self.file_list.is_some()
             || self.about
             || self.confirm_close.is_some()
             || self.file().is_some_and(|file| {
@@ -1810,6 +1884,10 @@ impl App {
             // The menu offers neither on Android.
             #[cfg(target_os = "android")]
             MenuAction::NewFile | MenuAction::LoadFile => _ = frame,
+            MenuAction::Files => {
+                self.file_list = Some(FilesForm::default());
+                self.read_files();
+            }
             MenuAction::Archive => {
                 if let Some(path) = self.active.clone() {
                     self.archive(&path, Instant::now());
@@ -2533,9 +2611,14 @@ impl App {
                         }
                     }
                     ui.add_space(6.0);
-                    // The `+` popup holds only the two file entries.
-                    if !self.mobile {
-                        let button = theme::add_button(ui, p);
+                    // The `+` popup holds only the two file entries; where `mobile` is on, the
+                    // button opens the Files dialog.
+                    if self.mobile {
+                        if theme::add_button(ui, p, "Files").clicked() {
+                            clicked = Some(TabAction::Menu(MenuAction::Files));
+                        }
+                    } else {
+                        let button = theme::add_button(ui, p, "New File or Load File");
                         egui::Popup::menu(&button).show(|ui| {
                             let mut chosen = None;
                             file_entries(ui, files_enabled, &mut chosen);
@@ -2626,12 +2709,14 @@ impl App {
                 };
                 // A tab whose file failed to load: its file line says why.
                 let Some(library) = file.library.as_ref() else {
-                    empty_state(
-                        ui,
-                        p,
+                    let text = if self.mobile {
+                        "No file loaded. Open Files in the menu at the left of the title bar to \
+                         create or open a file."
+                    } else {
                         "No file loaded. Use New File or Load File in the menu at the left of the \
-                         title bar to create or select a todo.txt file.",
-                    );
+                         title bar to create or select a todo.txt file."
+                    };
+                    empty_state(ui, p, text);
                     return None;
                 };
                 let today = chrono::Local::now().date_naive();
@@ -2833,7 +2918,6 @@ impl OpenFile {
 
     /// Whether this is the open file at `canonical`, also when its entry names it another way
     /// (a file missing at startup is not resolved yet).
-    #[cfg(not(target_os = "android"))]
     fn resolves_to(&self, canonical: &Path) -> bool {
         self.is(canonical)
             || (self.library.is_none() && resolve(&self.path).is_ok_and(|path| path == canonical))
@@ -3442,6 +3526,11 @@ impl App {
                 None => {}
             }
         }
+        if let Some(form) = &mut self.file_list
+            && let Some(outcome) = files::show(ui.ctx(), p, form)
+        {
+            self.files_outcome(outcome);
+        }
     }
 }
 
@@ -3926,6 +4015,7 @@ enum HeaderAction {
 /// The entries of the title bar's menu, also reached by their shortcuts.
 #[derive(Clone, Copy)]
 enum MenuAction {
+    Files,
     NewFile,
     LoadFile,
     Archive,
@@ -4064,7 +4154,8 @@ fn exit_overlay(ctx: &egui::Context) {
 }
 
 /// The menu button and its popup: New File, Load File, Archive Done Items, Settings, About and
-/// Quit, with their shortcuts. On a `mobile` platform: Archive Done Items, Settings and About.
+/// Quit, with their shortcuts. On a `mobile` platform: Files, Archive Done Items, Settings and
+/// About.
 fn menu(
     ui: &mut Ui,
     (files_enabled, archive_enabled): (bool, bool),
@@ -4073,10 +4164,12 @@ fn menu(
     let button = theme::menu_button(ui);
     let mut chosen = None;
     egui::Popup::menu(&button).show(|ui| {
-        if !mobile {
+        if mobile {
+            menu_entry(ui, true, MenuAction::Files, &mut chosen, false);
+        } else {
             file_entries(ui, files_enabled, &mut chosen);
-            ui.separator();
         }
+        ui.separator();
         menu_entry(
             ui,
             archive_enabled,
@@ -4110,6 +4203,7 @@ fn menu_entry(
     shortcuts: bool,
 ) {
     let (text, shortcut) = match action {
+        MenuAction::Files => ("Files…", None),
         MenuAction::NewFile => ("New File…", Some(&NEW_FILE)),
         MenuAction::LoadFile => ("Load File…", Some(&LOAD_FILE)),
         MenuAction::Archive => ("Archive Done Items", None),
@@ -4334,11 +4428,15 @@ fn empty_state(ui: &mut Ui, p: &Palette, text: &str) {
 /// The page while no file is open (first start, or every tab closed): a line, then New File and
 /// Load File side by side, so there is an obvious way to start. They run the menu's actions and are
 /// disabled while a file dialog is open. Returns the one clicked. On a `mobile` platform the line
-/// stands alone.
+/// is followed by one button, Files.
 fn start_page(ui: &mut Ui, p: &Palette, files_enabled: bool, mobile: bool) -> Option<MenuAction> {
     if mobile {
         empty_state(ui, p, "No file loaded.");
-        return None;
+        ui.add_space(12.0);
+        return ui
+            .vertical_centered(|ui| theme::primary_button(ui, "Files").clicked())
+            .inner
+            .then_some(MenuAction::Files);
     }
     empty_state(
         ui,
@@ -4450,6 +4548,10 @@ mod parent_tests;
 #[cfg(test)]
 #[path = "tests/app_mobile_tests.rs"]
 mod mobile_tests;
+
+#[cfg(test)]
+#[path = "tests/app_file_list_tests.rs"]
+mod file_list_tests;
 
 #[cfg(test)]
 #[path = "tests/app_insets_tests.rs"]
