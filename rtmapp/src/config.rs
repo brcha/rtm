@@ -84,6 +84,7 @@ impl Default for AppConfig {
 }
 
 /// `<config dir>/rtm/config.toml`. Nothing is created here; `AppConfig::save` creates the directory.
+#[cfg(not(target_os = "android"))]
 pub fn config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -200,6 +201,7 @@ impl AppConfig {
     }
 
     /// Adds `file` to the saved session, unless it is listed already.
+    #[cfg(not(target_os = "android"))]
     pub fn add_file(&mut self, file: &str) {
         if self.entry(Path::new(file)).is_none() {
             self.files.push(FileEntry {

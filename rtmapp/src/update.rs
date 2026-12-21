@@ -82,13 +82,19 @@ impl UpdateCheck {
     }
 
     /// Takes the finished check's answer: a newer release becomes the notice, none removes it, a
-    /// failure (offline, an HTTP error, an unknown file) is logged and changes nothing.
+    /// failure (offline, an HTTP error, an unknown file) changes nothing. Every result is logged.
     pub fn results(&mut self) {
         let Some(running) = &self.running else {
             return;
         };
         match running.try_recv() {
-            Ok(Ok(notice)) => self.notice = notice,
+            Ok(Ok(notice)) => {
+                match &notice {
+                    Some(notice) => log::info!("update check: version {} is out", notice.version),
+                    None => log::info!("update check: no newer release"),
+                }
+                self.notice = notice;
+            }
             Ok(Err(e)) => log::warn!("update check failed: {e}"),
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => log::warn!("update check failed: no answer"),

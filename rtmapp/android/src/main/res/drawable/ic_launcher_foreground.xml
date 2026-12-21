@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shapes of assets/icons/rtmapp.svg, written by hand: change them with it. The group maps the
+     master's 512 square onto the 72 dp of the 108 dp canvas that a launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="18"
+        android:translateY="18"
+        android:scaleX="0.140625"
+        android:scaleY="0.140625">
+        <path
+            android:fillColor="#ffffff"
+            android:pathData="M140 72H316L388 144V412Q388 440 360 440H140Q112 440 112 412V100Q112 72 140 72Z" />
+        <path
+            android:fillColor="#d0d7de"
+            android:pathData="M316 72V124Q316 144 336 144H388Z" />
+        <path
+            android:fillColor="#28a745"
+            android:pathData="M164 166H204A16 16 0 0 1 220 182V222A16 16 0 0 1 204 238H164A16 16 0 0 1 148 222V182A16 16 0 0 1 164 166Z" />
+        <path
+            android:pathData="M164 204L179 220L205 185"
+            android:strokeColor="#ffffff"
+            android:strokeWidth="15"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#8b949e"
+            android:pathData="M254 188H338A14 14 0 0 1 338 216H254A14 14 0 0 1 254 188Z" />
+        <path
+            android:fillColor="#d0d7de"
+            android:pathData="M162 276H338A14 14 0 0 1 338 304H162A14 14 0 0 1 162 276Z" />
+        <path
+            android:fillColor="#d0d7de"
+            android:pathData="M162 336H294A14 14 0 0 1 294 364H162A14 14 0 0 1 162 336Z" />
+    </group>
+</vector>

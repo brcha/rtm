@@ -3,8 +3,14 @@
 The egui/eframe desktop app; its look, icons, run-time libraries and file dialog are in [doc/rtmapp.md](../doc/rtmapp.md).
 
 - `rtmapp` is the binary, the Wayland app id and X11 `WM_CLASS`, the desktop entry's file name, `StartupWMClass`, `Exec`, `Icon` and `CFBundleExecutable`; keep them all equal.
+- rtmapp is a library with one public entry per platform (`run` on the desktop) and a binary that only calls it; its modules stay private, so the dead-code lint covers every item, and no `allow(dead_code)` is added.
+- `#[cfg(target_os = "android")]` goes only on items that name a crate or a system service the other platform lacks, and on items only those use (the Android clippy run names them as dead code); every UI difference goes through `App::mobile`, which tests switch on (`app_mobile_tests.rs`).
+- The Android library is built with `cargo ndk … rustc -p rtmapp --lib --crate-type cdylib`, never through a `[lib] crate-type`, which every desktop build would follow.
+- The Kotlin package `com.brcha.rtm` is part of the native function names (`Java_com_brcha_rtm_…`), and the application id never changes after a release.
+- `MainActivity.onDestroy` ends the process: winit never ends its event loop and cannot build a second one, so a process that outlives the activity fails the next start.
+- The Android launcher icon's foreground (`drawable/ic_launcher_foreground.xml`) is written by hand from the SVG master and follows it.
 - The AppUserModelID `com.brcha.rtm` is set at startup and on the MSI shortcuts; the MSI's UpgradeCode never changes.
-- The config, `rtm/config.toml` under `dirs::config_dir()`, keeps the 0.1.x schema: never rename keys or change defaults; a new key gets its default in the manual `impl Default`.
+- The config, `rtm/config.toml` under `dirs::config_dir()` (on Android `config.toml` in the app's directory), keeps the 0.1.x schema: never rename keys or change defaults; a new key gets its default in the manual `impl Default`.
 - The config is written only after a user action or a successful load, never at startup, and never while it failed to load.
 - Tests never touch the real config: build `App` with a temp `config_path` (`app_with`, `bare_app`) or through `App::with_config`, never `App::new` or `config::config_path()`.
 - UI tests (`egui_kittest`, headless): every visible input needs an accessible name; temp directories need unique names (`ui-` prefix), as tests share a process.
@@ -13,7 +19,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.
-- `system_theme::watch` starts in `main` only, never in `App::with_config`, so tests never read the desktop's colour scheme.
+- `system_theme::watch` starts in `desktop::run` only, never in `App::with_config`, so tests never read the desktop's colour scheme.
 - The UI thread never blocks (the one exception: at start, before the first frame, `system_theme::watch` waits at most 200 ms for the portal's first answer): git and pijul run on one worker per repository, file dialogs on their own thread (the future is created on the UI thread, for macOS), and the write lock is only tried briefly.
 - `flush` takes the write lock, then checks for outside changes, then saves, never in another order.
 - The flush of a synced file writes one pending change per pass (the file on disk plus that change), so each is its own commit, and an archive goes last.
@@ -30,7 +36,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The window's width alone picks the layout (`NARROW_WIDTH`), never the platform; everything must work at 360 px, and a new dialog or row gets a check in `app_narrow_tests.rs`.
 - Dialogs are built with `theme::dialog`, which fits them to the window and scrolls them; only the exit overlay and the open sidebar use `Modal` directly.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
-- `main` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
+- `desktop::run` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
 - Release builds use the Windows subsystem, so no console and no log; use a debug build to see `rfd`'s errors.
 - Inter's licence (`assets/fonts/Inter-LICENSE.txt`) ships in every package.
 - Edit only the SVG masters in `assets/icons/`; the other files there are generated and keep their names.

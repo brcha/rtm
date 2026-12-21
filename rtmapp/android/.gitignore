@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+# The library `cargo ndk` copies in.
+src/main/jniLibs/
+# The root .gitignore ignores every debug/ directory.
+!src/debug/

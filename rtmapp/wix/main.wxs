@@ -17,7 +17,7 @@
     than as a child of msiexec (see LaunchApplication); the 0.1.x Uninstall shortcut is not kept
     (Settings > Apps uninstalls).
   - Both shortcuts carry the AppUserModelID com.brcha.rtm, which the 0.1.x Start Menu shortcut had and
-    the app sets at startup (main.rs): the taskbar groups the window with the shortcut, and pins made
+    the app sets at startup (desktop.rs): the taskbar groups the window with the shortcut, and pins made
     with a 0.1.x install keep working.
 
   cargo-wix sets Version (from rtmapp/Cargo.toml) and CargoTargetBinDir. Paths to repository files are

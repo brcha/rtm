@@ -1,7 +1,7 @@
 # The desktop app (rtmapp)
 
-Reference for `rtmapp`'s look, fonts, icon, run-time libraries and file dialog. Its conventions are
-in [`rtmapp/AGENTS.md`](../rtmapp/AGENTS.md).
+Reference for `rtmapp`'s look, fonts, icon, run-time libraries, file dialog and Android build. Its
+conventions are in [`rtmapp/AGENTS.md`](../rtmapp/AGENTS.md).
 
 ## Look
 
@@ -119,12 +119,16 @@ and the master as `scalable/apps/rtmapp.svg`; the 16 and 24 px PNGs keep panels 
 master down.
 
 The window icon (title bar and taskbar on Windows and X11) is `128x128@2x.png`, embedded in
-`main.rs`; a test checks that it decodes. Wayland compositors take the icon from the desktop entry
+`desktop.rs`; a test checks that it decodes. Wayland compositors take the icon from the desktop entry
 instead, and macOS (Finder, Dock) from the bundle, which carries `icon.icns` as
 `Contents/Resources/rtmapp.icns`. Explorer and the taskbar take `rtmapp.exe`'s icon from its
 resources: `build.rs` embeds `icon.ico` there (an installer can only set its shortcuts' icon). The
 deb and the AppImage install the same icons and desktop entry as the Nix package; the MSI uses
 `icon.ico` for its shortcuts and the Add/Remove Programs entry.
+
+The Android launcher icon is an adaptive icon: the master's orange as the background colour and
+`rtmapp/android/src/main/res/drawable/ic_launcher_foreground.xml` as the foreground, a vector
+drawable written by hand from the master's shapes. It changes with the master.
 
 ## Run-time libraries (Linux)
 
@@ -171,3 +175,50 @@ run time.
 a terminal to see why "Load File" did nothing. A cancel logs nothing. `RUST_LOG=warn` (or `debug`)
 shows more. Windows release builds have no console, so there the log is not visible; use a debug
 build.
+
+## Android
+
+The app is a debug APK for 64-bit ARM, on NativeActivity and winit. Rust builds the library, and
+a Gradle project in `rtmapp/android/` wraps it in the APK. Both commands run from the repository
+root in the Android shell (`nix develop .#android`):
+
+```sh
+cargo ndk -t arm64-v8a --platform 30 -o rtmapp/android/src/main/jniLibs rustc -p rtmapp --lib --crate-type cdylib
+gradle -p rtmapp/android assembleDebug
+```
+
+The APK is `rtmapp/android/build/outputs/apk/debug/rtm-debug.apk`. Gradle needs network access
+and a writable `~/.gradle` on its first run (the plugin and Kotlin), and the debug keystore in
+`~/.android`. The Android shell's SDK is read-only, so `build.gradle.kts` names exactly the
+platform, build tools and NDK the shell holds. Debug builds install as `com.brcha.rtm.debug`,
+named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
+
+- **App directory:** the one Android reports at start, `/data/user/0/<application id>/files`. It
+  holds `config.toml` and `locks/`; the file list will add `files/`, and the repositories and
+  credentials `repos/` and `creds/`. Nothing is created at start: the first start shows "No file
+  loaded." without its two buttons, and a file and config are put in place with the recipe below.
+- **Left out of the Android build:** the file dialogs, the MCP server, the stderr logger,
+  keyboard shortcuts, Quit and Pijul. The UI differences go through `App::mobile`.
+- **Typing** is ASCII only on NativeActivity; pasting comes later.
+- **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
+  build a second one: when the process outlives the activity, the next start fails with "EventLoop
+  can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends
+  the process, so every start is a new one. A write that is still running is cut; a save is
+  atomic, so the file is the old or the new one. Once the Android build syncs, a running sync
+  must finish first.
+- **Window insets:** the activity reports the system bars and the display cutout through the
+  native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them and paints the bars.
+- **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
+- **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
+  result a few seconds later.
+
+To put a todo file on a phone with a debug build (`run-as` needs a debuggable app), stop the app
+and copy the file and a config that names it into the app's directory:
+
+```sh
+adb shell am force-stop com.brcha.rtm.debug
+adb shell run-as com.brcha.rtm.debug mkdir -p files/files
+adb shell "run-as com.brcha.rtm.debug sh -c 'cat > files/files/todo.txt'" < todo.txt
+echo 'file_name = "/data/user/0/com.brcha.rtm.debug/files/files/todo.txt"' |
+  adb shell "run-as com.brcha.rtm.debug sh -c 'cat > files/config.toml'"
+```

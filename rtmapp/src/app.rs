@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+#[cfg(not(target_os = "android"))]
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,11 +17,14 @@ use crate::about;
 use crate::archive::{self, ArchiveForm};
 use crate::config::{self, AppConfig};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
+use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
 use crate::settings::{self, SettingsForm};
 use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
-use crate::update::{self, Notice, UpdateCheck};
+#[cfg(not(target_os = "android"))]
+use crate::update;
+use crate::update::{Notice, UpdateCheck};
 use rtmsync::State;
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
@@ -112,6 +117,10 @@ pub struct App {
     ctx: egui::Context,
     /// Where every write lock the app takes lives, handed to each repository's worker as well.
     locks: LockDir,
+    /// The platform has no file dialogs, no keyboard shortcuts and no Quit.
+    mobile: bool,
+    /// How much of the window lies under system bars; zero until the platform reports.
+    insets: Arc<Insets>,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -260,6 +269,7 @@ struct OpenFile {
 }
 
 impl App {
+    #[cfg(not(target_os = "android"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         App::with_config(cc, config::config_path(), update::url(), LockDir::Shared)
     }
@@ -267,7 +277,7 @@ impl App {
     /// `new` with the config at `config_path` and the release list at `update_url`: the UI tests
     /// start the app on a temp config, so they never read or write the user's, and on a local
     /// server or a closed port, so they never reach the network.
-    fn with_config(
+    pub fn with_config(
         cc: &eframe::CreationContext<'_>,
         config_path: PathBuf,
         update_url: String,
@@ -317,9 +327,18 @@ impl App {
             sidebar_open: false,
             ctx: cc.egui_ctx.clone(),
             locks,
+            mobile: cfg!(target_os = "android"),
+            insets: Arc::default(),
         };
         app.connect_all();
         app
+    }
+
+    /// The app on `insets`, which the platform's thread keeps up to date.
+    #[cfg(target_os = "android")]
+    pub fn with_insets(mut self, insets: Arc<Insets>) -> Self {
+        self.insets = insets;
+        self
     }
 
     fn file(&self) -> Option<&OpenFile> {
@@ -1289,6 +1308,7 @@ impl App {
     }
 
     /// Asks for a file and loads it once the dialog returns (see `dialog_result`).
+    #[cfg(not(target_os = "android"))]
     fn pick_file(&mut self, frame: &eframe::Frame) {
         // Matches the disabled menu entries.
         if self.dialog.is_some() {
@@ -1303,6 +1323,7 @@ impl App {
 
     /// Asks where to create a todo.txt, then creates it empty and opens it. The dialog has asked
     /// before returning an existing file, so that file is replaced.
+    #[cfg(not(target_os = "android"))]
     fn new_file(&mut self, frame: &eframe::Frame) {
         if self.dialog.is_some() {
             return;
@@ -1317,6 +1338,7 @@ impl App {
 
     /// Waits for `dialog` on its own thread, so the window keeps repainting while it is open. The
     /// future is created on the UI thread, where macOS has to run the panel.
+    #[cfg(not(target_os = "android"))]
     fn show_dialog(
         &mut self,
         dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
@@ -1355,6 +1377,7 @@ impl App {
 
     /// Creates `path` empty and opens it. A file open in a tab is not replaced: its tab would keep
     /// the old items and write them back.
+    #[cfg(not(target_os = "android"))]
     fn create_file(&mut self, path: &Path) {
         // `File::create` would write through the link, dangling or not.
         if let Err(e) = todotxt::refuse_symlink(path) {
@@ -1381,6 +1404,7 @@ impl App {
 
     /// Shows `path`: the tab of the file when it is open (loading it again when it is not loaded,
     /// as the file lines ask), otherwise a new tab, kept in the config. Its sync starts.
+    #[cfg(not(target_os = "android"))]
     fn open_file(&mut self, path: &Path) {
         let library = match load_library(path) {
             Ok(library) => library,
@@ -1779,8 +1803,13 @@ impl App {
 
     fn menu_action(&mut self, action: MenuAction, ctx: &egui::Context, frame: &eframe::Frame) {
         match action {
+            #[cfg(not(target_os = "android"))]
             MenuAction::NewFile => self.new_file(frame),
+            #[cfg(not(target_os = "android"))]
             MenuAction::LoadFile => self.pick_file(frame),
+            // The menu offers neither on Android.
+            #[cfg(target_os = "android")]
+            MenuAction::NewFile | MenuAction::LoadFile => _ = frame,
             MenuAction::Archive => {
                 if let Some(path) = self.active.clone() {
                     self.archive(&path, Instant::now());
@@ -1796,6 +1825,9 @@ impl App {
     /// The menu entry whose shortcut was pressed, unless a modal is open. While the window shows
     /// the wait for the exit, only Quit, which is a second close request.
     fn shortcut(&self, ctx: &egui::Context) -> Option<MenuAction> {
+        if self.mobile {
+            return None;
+        }
         let held = self.exit_held();
         if self.modal_open() && !held {
             return None;
@@ -2501,14 +2533,17 @@ impl App {
                         }
                     }
                     ui.add_space(6.0);
-                    let button = theme::add_button(ui, p);
-                    egui::Popup::menu(&button).show(|ui| {
-                        let mut chosen = None;
-                        file_entries(ui, files_enabled, &mut chosen);
-                        if let Some(action) = chosen {
-                            clicked = Some(TabAction::Menu(action));
-                        }
-                    });
+                    // The `+` popup holds only the two file entries.
+                    if !self.mobile {
+                        let button = theme::add_button(ui, p);
+                        egui::Popup::menu(&button).show(|ui| {
+                            let mut chosen = None;
+                            file_entries(ui, files_enabled, &mut chosen);
+                            if let Some(action) = chosen {
+                                clicked = Some(TabAction::Menu(action));
+                            }
+                        });
+                    }
                 });
             });
         // A tab scrolled out of sight is not joined.
@@ -2587,7 +2622,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 let Some(file) = self.file() else {
-                    return start_page(ui, p, files_enabled).map(Clicked::Menu);
+                    return start_page(ui, p, files_enabled, self.mobile).map(Clicked::Menu);
                 };
                 // A tab whose file failed to load: its file line says why.
                 let Some(library) = file.library.as_ref() else {
@@ -2798,6 +2833,7 @@ impl OpenFile {
 
     /// Whether this is the open file at `canonical`, also when its entry names it another way
     /// (a file missing at startup is not resolved yet).
+    #[cfg(not(target_os = "android"))]
     fn resolves_to(&self, canonical: &Path) -> bool {
         self.is(canonical)
             || (self.library.is_none() && resolve(&self.path).is_ok_and(|path| path == canonical))
@@ -3153,7 +3189,50 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
+    /// The page, inside the part of the window the system bars leave. The rest is painted in the
+    /// colours of the header above and the page below.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let content = ctx.content_rect();
+        if content == ctx.viewport_rect() {
+            return self.show(ui, frame);
+        }
+        let p = theme::palette(ui);
+        let window = ctx.viewport_rect();
+        let painter = ui.painter();
+        painter.rect_filled(window, 0.0, p.bg);
+        painter.rect_filled(window.with_max_y(content.top()), 0.0, p.header);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+            self.show(ui, frame)
+        });
+    }
+
+    /// Hands the platform's insets to egui as the safe area, in points. Before the first report
+    /// the input is left alone; after it every frame carries them, zeros included, because egui
+    /// keeps the last safe area it was given.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some([left, top, right, bottom]) = self.insets.get() else {
+            return;
+        };
+        // The window's own scale: `ctx.pixels_per_point()` is the last frame's, which is 1 in the
+        // first one.
+        let scale = raw_input.viewport().native_pixels_per_point.map_or_else(
+            || ctx.pixels_per_point(),
+            |native| native * ctx.zoom_factor(),
+        );
+        let points = |pixels: i32| pixels as f32 / scale;
+        raw_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: points(left),
+            right: points(right),
+            top: points(top),
+            bottom: points(bottom),
+        }));
+    }
+}
+
+impl App {
+    /// The header, the sidebar and the page, in the area `ui` covers.
+    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
         let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
@@ -3206,7 +3285,15 @@ impl eframe::App for App {
                 } else {
                     !self.config.sidebar_hidden
                 };
-                header(ui, p, status.as_ref(), sync_button, enabled, sidebar)
+                header(
+                    ui,
+                    p,
+                    status.as_ref(),
+                    sync_button,
+                    enabled,
+                    sidebar,
+                    self.mobile,
+                )
             })
             .inner;
         let ctx = ui.ctx().clone();
@@ -3859,7 +3946,8 @@ enum SyncStatus {
 
 /// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
 /// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
-/// Done Items. `sidebar` is whether the sidebar is shown, which names its button.
+/// Done Items. `sidebar` is whether the sidebar is shown, which names its button. `mobile` leaves
+/// the menu without file entries and Quit.
 fn header(
     ui: &mut Ui,
     p: &Palette,
@@ -3867,6 +3955,7 @@ fn header(
     sync_button: Option<bool>,
     enabled: (bool, bool),
     sidebar: bool,
+    mobile: bool,
 ) -> Option<HeaderAction> {
     let mut clicked = None;
     Frame::new()
@@ -3876,7 +3965,7 @@ fn header(
             ui.set_width(ui.available_width());
             ui.set_min_height(26.25);
             ui.horizontal(|ui| {
-                if let Some(action) = menu(ui, enabled) {
+                if let Some(action) = menu(ui, enabled, mobile) {
                     clicked = Some(HeaderAction::Menu(action));
                 }
                 if theme::sidebar_button(ui, sidebar).clicked() {
@@ -3975,30 +4064,51 @@ fn exit_overlay(ctx: &egui::Context) {
 }
 
 /// The menu button and its popup: New File, Load File, Archive Done Items, Settings, About and
-/// Quit, with their shortcuts.
-fn menu(ui: &mut Ui, (files_enabled, archive_enabled): (bool, bool)) -> Option<MenuAction> {
+/// Quit, with their shortcuts. On a `mobile` platform: Archive Done Items, Settings and About.
+fn menu(
+    ui: &mut Ui,
+    (files_enabled, archive_enabled): (bool, bool),
+    mobile: bool,
+) -> Option<MenuAction> {
     let button = theme::menu_button(ui);
     let mut chosen = None;
     egui::Popup::menu(&button).show(|ui| {
-        file_entries(ui, files_enabled, &mut chosen);
+        if !mobile {
+            file_entries(ui, files_enabled, &mut chosen);
+            ui.separator();
+        }
+        menu_entry(
+            ui,
+            archive_enabled,
+            MenuAction::Archive,
+            &mut chosen,
+            !mobile,
+        );
         ui.separator();
-        menu_entry(ui, archive_enabled, MenuAction::Archive, &mut chosen);
-        ui.separator();
-        menu_entry(ui, true, MenuAction::Settings, &mut chosen);
-        menu_entry(ui, true, MenuAction::About, &mut chosen);
-        ui.separator();
-        menu_entry(ui, true, MenuAction::Quit, &mut chosen);
+        menu_entry(ui, true, MenuAction::Settings, &mut chosen, !mobile);
+        menu_entry(ui, true, MenuAction::About, &mut chosen, !mobile);
+        if !mobile {
+            ui.separator();
+            menu_entry(ui, true, MenuAction::Quit, &mut chosen, true);
+        }
     });
     chosen
 }
 
 /// New File and Load File, in the menu and in the tab strip's `+` popup.
 fn file_entries(ui: &mut Ui, enabled: bool, chosen: &mut Option<MenuAction>) {
-    menu_entry(ui, enabled, MenuAction::NewFile, chosen);
-    menu_entry(ui, enabled, MenuAction::LoadFile, chosen);
+    menu_entry(ui, enabled, MenuAction::NewFile, chosen, true);
+    menu_entry(ui, enabled, MenuAction::LoadFile, chosen, true);
 }
 
-fn menu_entry(ui: &mut Ui, enabled: bool, action: MenuAction, chosen: &mut Option<MenuAction>) {
+/// One entry of the menu; `shortcuts` shows its shortcut beside it.
+fn menu_entry(
+    ui: &mut Ui,
+    enabled: bool,
+    action: MenuAction,
+    chosen: &mut Option<MenuAction>,
+    shortcuts: bool,
+) {
     let (text, shortcut) = match action {
         MenuAction::NewFile => ("New File…", Some(&NEW_FILE)),
         MenuAction::LoadFile => ("Load File…", Some(&LOAD_FILE)),
@@ -4008,7 +4118,7 @@ fn menu_entry(ui: &mut Ui, enabled: bool, action: MenuAction, chosen: &mut Optio
         MenuAction::Quit => ("Quit", Some(&QUIT)),
     };
     let mut button = egui::Button::new(text);
-    if let Some(shortcut) = shortcut {
+    if let Some(shortcut) = shortcut.filter(|_| shortcuts) {
         button = button.shortcut_text(shortcut_text(ui.ctx(), shortcut));
     }
     if ui.add_enabled(enabled, button).clicked() {
@@ -4223,8 +4333,13 @@ fn empty_state(ui: &mut Ui, p: &Palette, text: &str) {
 
 /// The page while no file is open (first start, or every tab closed): a line, then New File and
 /// Load File side by side, so there is an obvious way to start. They run the menu's actions and are
-/// disabled while a file dialog is open. Returns the one clicked.
-fn start_page(ui: &mut Ui, p: &Palette, files_enabled: bool) -> Option<MenuAction> {
+/// disabled while a file dialog is open. Returns the one clicked. On a `mobile` platform the line
+/// stands alone.
+fn start_page(ui: &mut Ui, p: &Palette, files_enabled: bool, mobile: bool) -> Option<MenuAction> {
+    if mobile {
+        empty_state(ui, p, "No file loaded.");
+        return None;
+    }
     empty_state(
         ui,
         p,
@@ -4331,3 +4446,11 @@ mod narrow_tests;
 #[cfg(test)]
 #[path = "tests/app_parent_tests.rs"]
 mod parent_tests;
+
+#[cfg(test)]
+#[path = "tests/app_mobile_tests.rs"]
+mod mobile_tests;
+
+#[cfg(test)]
+#[path = "tests/app_insets_tests.rs"]
+mod insets_tests;
