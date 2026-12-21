@@ -773,6 +773,18 @@ fn identity() -> Identity {
     }
 }
 
+/// What `isolate` does, without overwriting the identity that `clone` wrote.
+#[cfg(feature = "linked")]
+fn harden(clone: &Path, scratch: &Path) {
+    let hooks = scratch.join("no hooks");
+    git(clone, &["config", "commit.gpgsign", "false"]);
+    git(
+        clone,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    git(clone, &["config", "rerere.enabled", "false"]);
+}
+
 #[test]
 #[cfg(feature = "linked")]
 fn a_clone_holds_the_remotes_file_and_syncs_back() {
@@ -791,14 +803,7 @@ fn a_clone_holds_the_remotes_file_and_syncs_back() {
         "phone@example.com"
     );
     assert!(Vcs::Git.has_remote(&file).unwrap());
-    // `isolate` would overwrite the identity `clone` wrote, which is asserted above.
-    let hooks = dir.join("no hooks");
-    git(&clone, &["config", "commit.gpgsign", "false"]);
-    git(
-        &clone,
-        &["config", "core.hooksPath", hooks.to_str().unwrap()],
-    );
-    git(&clone, &["config", "rerere.enabled", "false"]);
+    harden(&clone, &dir);
 
     std::fs::write(&file, "one\ntwo\n").unwrap();
     Vcs::Git.commit(&file, &add("two")).unwrap();
@@ -850,6 +855,128 @@ fn a_clone_that_would_be_refused_creates_nothing() {
         assert!(rtmsync::clone(remote, &nameless, &identity).is_err());
         assert!(!nameless.exists());
     }
+}
+
+/// A bare `remote` with no commit and a clone `c` of it made by `rtmsync::clone`.
+#[cfg(feature = "linked")]
+fn empty_remote_and_clone(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    git(&dir, &["init", "--quiet", "--bare", "remote"]);
+    isolate(&dir.join("remote"), &dir);
+    let remote = dir.join("remote");
+    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), &identity()).unwrap();
+    harden(&dir.join("c"), &dir);
+    dir
+}
+
+/// A clone `o` of the remote in `dir`, which commits `text` to `file` and pushes it to the branch
+/// the clone `c` is on.
+#[cfg(feature = "linked")]
+fn push_from_another_clone(dir: &Path, file: &str, text: &str) {
+    let hooks = format!("core.hooksPath={}", dir.join("no hooks").to_str().unwrap());
+    git(dir, &["clone", "--quiet", "-c", &hooks, "remote", "o"]);
+    let o = dir.join("o");
+    isolate(&o, dir);
+    std::fs::write(o.join(file), format!("{text}\n")).unwrap();
+    Vcs::Git.commit(&o.join(file), &add(text)).unwrap();
+    // `git` and libgit2 may name a first branch differently; the push uses the clone `c`'s name.
+    let branch = git(&dir.join("c"), &["symbolic-ref", "--short", "HEAD"]);
+    git(
+        &o,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/{branch}"),
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_clone_of_an_empty_remote_has_a_remote_and_creates_the_branch() {
+    let dir = empty_remote_and_clone("empty remote");
+    let (remote, clone) = (dir.join("remote"), dir.join("c"));
+    let file = clone.join("todo.txt");
+    assert!(Vcs::Git.has_remote(&file).unwrap());
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(git(&remote, &["for-each-ref"]), "");
+
+    std::fs::write(&file, "first\n").unwrap();
+    Vcs::Git.commit(&file, &add("first")).unwrap();
+    Vcs::Git.sync(&file).unwrap();
+    // libgit2 names the branch, as `init.defaultBranch` and `master` decide for each machine.
+    let branch = git(&clone, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        git(&remote, &["show", &format!("{branch}:todo.txt")]),
+        "first"
+    );
+    Vcs::Git.sync(&file).unwrap();
+    assert!(!clone.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_empty_clone_syncs_to_a_remote_that_gained_commits() {
+    let dir = empty_remote_and_clone("empty clone catches up");
+    let clone = dir.join("c");
+    push_from_another_clone(&dir, "todo.txt", "theirs");
+    let file = clone.join("todo.txt");
+    Vcs::Git.sync(&file).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"]),
+        git(&dir.join("o"), &["rev-parse", "HEAD"])
+    );
+    assert!(!clone.join(".git/rtm-sync").exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_empty_clone_keeps_an_untracked_file_the_remote_also_has() {
+    let dir = empty_remote_and_clone("empty clone in the way");
+    let clone = dir.join("c");
+    push_from_another_clone(&dir, "todo.txt", "theirs");
+    let file = clone.join("todo.txt");
+    std::fs::write(&file, "mine\n").unwrap();
+    let result = Vcs::Git.sync(&file);
+    assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    assert!(!clone.join(".git/rtm-sync").exists());
+    assert_eq!(git(&clone, &["branch", "--list"]), "");
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn histories_with_no_common_commit_are_a_conflict() {
+    let dir = empty_remote_and_clone("unrelated histories");
+    let (remote, clone) = (dir.join("remote"), dir.join("c"));
+    let file = clone.join("todo.txt");
+    std::fs::write(&file, "mine\n").unwrap();
+    Vcs::Git.commit(&file, &add("mine")).unwrap();
+    push_from_another_clone(&dir, "other.txt", "theirs");
+    let before = (
+        git(&clone, &["rev-parse", "HEAD"]),
+        std::fs::read(clone.join(".git/index")).unwrap(),
+        std::fs::read(&file).unwrap(),
+        git(&clone, &["status", "--porcelain=v2"]),
+    );
+    let result = Vcs::Git.sync(&file);
+    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    let after = (
+        git(&clone, &["rev-parse", "HEAD"]),
+        std::fs::read(clone.join(".git/index")).unwrap(),
+        std::fs::read(&file).unwrap(),
+        git(&clone, &["status", "--porcelain=v2"]),
+    );
+    assert_eq!(before, after);
+    assert!(!clone.join(".git/rtm-sync").exists());
+    let branch = git(&clone, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        git(&remote, &["log", "-1", "--format=%s", &branch]),
+        "rtm: add theirs"
+    );
 }
 
 #[test]
