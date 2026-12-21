@@ -119,7 +119,7 @@ and the master as `scalable/apps/rtmapp.svg`; the 16 and 24 px PNGs keep panels 
 master down.
 
 The window icon (title bar and taskbar on Windows and X11) is `128x128@2x.png`, embedded in
-`main.rs`; a test checks that it decodes. Wayland compositors take the icon from the desktop entry
+`desktop.rs`; a test checks that it decodes. Wayland compositors take the icon from the desktop entry
 instead, and macOS (Finder, Dock) from the bundle, which carries `icon.icns` as
 `Contents/Resources/rtmapp.icns`. Explorer and the taskbar take `rtmapp.exe`'s icon from its
 resources: `build.rs` embeds `icon.ico` there (an installer can only set its shortcuts' icon). The
