@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use git2::build::{CheckoutBuilder, RepoBuilder};
 use git2::{
-    CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions, Index, Oid,
-    PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status, Tree,
+    Branch, CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions,
+    Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status,
+    Tree,
 };
 
 use crate::access::ACCESS;
@@ -350,6 +351,84 @@ fn sync_repository(repository: &Repository) -> Result<(), LinkedError> {
     Ok(())
 }
 
+/// The upstream commit of `branch` as the last fetch left it; `None` when the branch has no
+/// upstream or the upstream reference does not exist yet.
+fn upstream_commit(repository: &Repository, branch: &str) -> Result<Option<Oid>, LinkedError> {
+    match repository.branch_upstream_name(branch) {
+        Ok(name) => commit_of(repository, name.as_str()?),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The branch `HEAD` is on, for the operations that need one.
+fn current_branch(repository: &Repository) -> Result<String, LinkedError> {
+    head_branch(repository)?.ok_or_else(|| refused("HEAD is not on a branch"))
+}
+
+pub(crate) fn has_unpushed(vcs: Vcs, file: &Path) -> Result<bool, Error> {
+    with_repository(vcs, file, |repository, _| {
+        let branch = current_branch(repository)?;
+        let Some(local) = commit_of(repository, &branch)? else {
+            return Ok(false);
+        };
+        Ok(match upstream_commit(repository, &branch)? {
+            Some(upstream) => repository.graph_ahead_behind(local, upstream)?.0 > 0,
+            None => true,
+        })
+    })
+}
+
+pub(crate) fn discard(vcs: Vcs, file: &Path) -> Result<(), Error> {
+    with_repository(vcs, file, |repository, _| {
+        reset_to_upstream(repository, &current_branch(repository)?)
+    })
+}
+
+pub(crate) fn set_aside(vcs: Vcs, file: &Path, side: &str) -> Result<(), Error> {
+    with_repository(vcs, file, |repository, _| {
+        if !Branch::name_is_valid(side)? {
+            return Err(refused("the name of the side branch is not valid"));
+        }
+        let branch = current_branch(repository)?;
+        let Some(local) = commit_of(repository, &branch)? else {
+            return Err(refused("the branch has no commit to set aside"));
+        };
+        let Some(upstream) = upstream_commit(repository, &branch)? else {
+            return Err(refused("the remote has no commits to reset to"));
+        };
+        if in_the_way(repository, Some(local), upstream)? {
+            return Err(refused("an uncommitted change is in the way of the reset"));
+        }
+        let remote = repository.branch_upstream_remote(&branch)?;
+        let accepted = push(
+            repository,
+            remote.as_str()?,
+            &format!("{branch}:refs/heads/{side}"),
+        )?;
+        if !accepted {
+            return Err(refused(
+                "the remote did not report the side branch as accepted",
+            ));
+        }
+        reset_to_upstream(repository, &branch)
+    })
+}
+
+/// Moves `branch` and the working files to the upstream as the last fetch left it, through the
+/// sync record, so that a stop half-way is finished by the next operation.
+fn reset_to_upstream(repository: &Repository, branch: &str) -> Result<(), LinkedError> {
+    let Some(upstream) = upstream_commit(repository, branch)? else {
+        return Err(refused("the remote has no commits to reset to"));
+    };
+    let local = commit_of(repository, branch)?;
+    if local == Some(upstream) {
+        return Ok(());
+    }
+    write_record(repository, local, upstream)?;
+    finish_recorded_sync(repository)
+}
+
 /// What a sync works out before it writes anything to the working files. Either side may have no
 /// commit yet: a branch just cloned from an empty remote, or a remote that never got the branch.
 struct Prepared {
@@ -621,16 +700,21 @@ fn remove_lock_files(repository: &Repository) -> Result<(), LinkedError> {
     Ok(())
 }
 
-/// Pushes `refspec` to `remote`; a reference the remote refuses is a failure.
-fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), LinkedError> {
+/// Pushes `refspec` to `remote`; a reference the remote refuses is a failure. Returns whether the
+/// remote reported a reference as accepted.
+fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<bool, LinkedError> {
     let mut rejected = None;
+    let mut accepted = false;
     let asked = RefCell::new(Asked::default());
     let mut remote = repository.find_remote(remote)?;
     let result = {
         let mut callbacks = callbacks(remote.url().unwrap_or_default(), &asked);
         callbacks.push_update_reference(|reference, status| {
-            if let Some(status) = status {
-                rejected.get_or_insert_with(|| format!("{reference}: {status}"));
+            match status {
+                Some(status) => {
+                    rejected.get_or_insert_with(|| format!("{reference}: {status}"));
+                }
+                None => accepted = true,
             }
             Ok(())
         });
@@ -643,7 +727,7 @@ fn push(repository: &Repository, remote: &str, refspec: &str) -> Result<(), Link
         Some(rejected) => Err(LinkedError::Refused(format!(
             "the remote refused {rejected}"
         ))),
-        None => Ok(()),
+        None => Ok(accepted),
     }
 }
 

@@ -255,3 +255,22 @@ fn a_sync_into_an_unborn_branch_is_finished_after_a_stop() {
     assert_eq!(git(&c, &["status", "--porcelain"]), "");
     assert!(!c.join(".git/rtm-sync").exists());
 }
+
+#[test]
+fn a_reset_stopped_after_its_record_is_finished() {
+    // `a` has a commit of its own that the remote's does not contain; the reset drops it.
+    let dir = diverged("reset");
+    let a = dir.join("a");
+    let todo = a.join("sub/todo.txt");
+    let repository = Repository::open(&a).unwrap();
+    let prepared = prepare(&repository).unwrap();
+    let upstream = prepared.upstream.unwrap();
+    write_record(&repository, prepared.local, upstream).unwrap();
+    drop(repository);
+
+    Vcs::Git.state(&todo).unwrap();
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\ntwo\n");
+    assert_eq!(git(&a, &["rev-parse", "HEAD"]), upstream.to_string());
+    assert_eq!(git(&a, &["status", "--porcelain"]), "");
+    assert!(!a.join(".git/rtm-sync").exists());
+}
