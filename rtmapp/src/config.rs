@@ -201,7 +201,6 @@ impl AppConfig {
     }
 
     /// Adds `file` to the saved session, unless it is listed already.
-    #[cfg(not(target_os = "android"))]
     pub fn add_file(&mut self, file: &str) {
         if self.entry(Path::new(file)).is_none() {
             self.files.push(FileEntry {

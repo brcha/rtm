@@ -40,6 +40,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         editing: None,
         settings: None,
         archive_settings: None,
+        file_list: None,
         about: false,
         confirm_close: None,
         renaming: None,

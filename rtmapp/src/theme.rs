@@ -275,15 +275,16 @@ pub fn spinner(ui: &mut Ui, size: f32, name: &str) -> egui::Response {
     response
 }
 
-/// The tab strip's `+` button, painted like `close_button`, named "Open a file".
-pub fn add_button(ui: &mut Ui, p: &Palette) -> egui::Response {
+/// The tab strip's `+` button, painted like `close_button`, named "Open a file", with `hover` as
+/// its hover text.
+pub fn add_button(ui: &mut Ui, p: &Palette, hover: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Open a file")
     });
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("New File or Load File");
+        .on_hover_text(hover);
     let painter = ui.painter();
     if response.hovered() || response.has_focus() {
         painter.rect_filled(rect, 4.0, p.info_bg);

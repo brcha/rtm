@@ -33,6 +33,9 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - A move takes the `sub:` off the moved item only in the copy the target gets (`Change::MoveIn`), when the change is made; `Change::MoveOut` keeps it in `original`, `edited` and `removing`, so its redo still finds the item and a failed move puts it back under its parent.
 - Rows report the item's index in the file, never its place in the filtered list.
 - A file with repeated uuids, a link cycle or a missing parent takes no change but the fix of the problem `OpenFile::broken_links` names, in that order: `apply`, `refuse_stale`, `move_item`, `archive` and `queue_archive` enforce it through that method, and a new way for a change to enter a file must too.
+- Where `mobile` is on, the config's directory is the app's directory and local todo files live in its `files/` (`App::files_dir`), created by the first Create, never at start; the Files dialog (`files.rs`) stands in for New File and Load File.
+- In `files/`, `done.txt` and `*.done.txt` are archives, never listed and never created as todo files (`files::reserved`, tested against `TodoLibrary::archive_path`); the dialog creates with `create_new` and never replaces a file, and removes only a file without a tab, its archive first, under the write lock.
+- The Files dialog shows every failure of its own actions in its own line: the app line and the file lines are under its backdrop.
 - The window's width alone picks the layout (`NARROW_WIDTH`), never the platform; everything must work at 360 px, and a new dialog or row gets a check in `app_narrow_tests.rs`.
 - Dialogs are built with `theme::dialog`, which fits them to the window and scrolls them; only the exit overlay and the open sidebar use `Modal` directly.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.

@@ -194,11 +194,19 @@ platform, build tools and NDK the shell holds. Debug builds install as `com.brch
 named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 
 - **App directory:** the one Android reports at start, `/data/user/0/<application id>/files`. It
-  holds `config.toml` and `locks/`; the file list will add `files/`, and the repositories and
-  credentials `repos/` and `creds/`. Nothing is created at start: the first start shows "No file
-  loaded." without its two buttons, and a file and config are put in place with the recipe below.
-- **Left out of the Android build:** the file dialogs, the MCP server, the stderr logger,
-  keyboard shortcuts, Quit and Pijul. The UI differences go through `App::mobile`.
+  holds `config.toml` and `locks/`, and `files/` for the local todo files and their archives; the
+  repositories and credentials will add `repos/` and `creds/`. Nothing is created at start, and
+  `files/` appears with the first file: the first start shows "No file loaded." and a Files button.
+- **Files:** the menu's "Files…", the tab strip's `+` and the start page's Files button open one
+  dialog. It lists the `.txt` files of `files/`, opens one in a tab, and creates one by name:
+  `.txt` is added when missing, a name with a path separator or a leading dot is refused, and
+  nothing is ever replaced. `done.txt` and every `<name>.done.txt` are archives: never listed and
+  never created as todo files. A file that is open has a Close button, which only closes its tab; a
+  file with no tab has a Remove button, which asks first and then deletes the file and its archive
+  for good.
+- **Left out of the Android build:** the file dialogs (the Files dialog stands in for them), the
+  MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul. The UI differences go through
+  `App::mobile`.
 - **Typing** is ASCII only on NativeActivity; pasting comes later.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
@@ -212,13 +220,12 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.
 
-To put a todo file on a phone with a debug build (`run-as` needs a debuggable app), stop the app
-and copy the file and a config that names it into the app's directory:
+To put an existing todo file on a phone with a debug build (`run-as` needs a debuggable app), stop
+the app and copy the file into `files/` of the app's directory, then start the app and open the
+file under Files:
 
 ```sh
 adb shell am force-stop com.brcha.rtm.debug
 adb shell run-as com.brcha.rtm.debug mkdir -p files/files
 adb shell "run-as com.brcha.rtm.debug sh -c 'cat > files/files/todo.txt'" < todo.txt
-echo 'file_name = "/data/user/0/com.brcha.rtm.debug/files/files/todo.txt"' |
-  adb shell "run-as com.brcha.rtm.debug sh -c 'cat > files/config.toml'"
 ```
