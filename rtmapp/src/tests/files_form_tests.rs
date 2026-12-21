@@ -60,6 +60,9 @@ fn an_accepted_name_is_listed_and_its_archive_is_reserved() {
         // Not a todo file of its own: its archive is never listed.
         std::fs::write(dir.join(&archive), "").unwrap();
         assert!(!list(&dir).contains(&archive), "{archive}");
+        // A case-insensitive file system would otherwise reuse the first spelling of `Work.TXT`.
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        std::fs::remove_file(dir.join(&archive)).unwrap();
     }
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -164,7 +164,7 @@ fn a_click_on_a_name_opens_the_file_and_closes_the_dialog() {
     assert!(harness.state().file_list.is_none());
     harness.get_by_label("Total items: 1");
     harness.get_by_role_and_label(Role::Label, "Report");
-    let path = dir.join("files").join("work.txt").canonicalize().unwrap();
+    let path = resolve(&dir.join("files").join("work.txt")).unwrap();
     let config = AppConfig::load(&dir.join("config.toml")).unwrap();
     assert!(
         config
@@ -200,7 +200,7 @@ fn a_name_with_create_or_enter_makes_an_empty_file_in_a_new_directory_and_opens_
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     assert!(harness.state().file_list.is_none());
     support_tests::tab(&harness, "work.txt");
-    assert_eq!(harness.state().active, Some(path.canonicalize().unwrap()));
+    assert_eq!(harness.state().active, Some(resolve(&path).unwrap()));
 
     open_dialog(&mut harness);
     type_name(&mut harness, "home");

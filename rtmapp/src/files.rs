@@ -115,7 +115,8 @@ pub fn create(path: &Path) -> Result<(), String> {
     todotxt::refuse_symlink(path).map_err(|e| e.to_string())?;
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(_) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(format!(
+        // Windows answers "access denied", not "exists", when the name is a directory.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists || path.exists() => Err(format!(
             "{} already exists.",
             path.file_name().unwrap_or_default().to_string_lossy()
         )),
