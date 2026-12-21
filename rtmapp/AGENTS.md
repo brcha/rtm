@@ -5,6 +5,10 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `rtmapp` is the binary, the Wayland app id and X11 `WM_CLASS`, the desktop entry's file name, `StartupWMClass`, `Exec`, `Icon` and `CFBundleExecutable`; keep them all equal.
 - rtmapp is a library with one public entry per platform (`run` on the desktop) and a binary that only calls it; its modules stay private, so the dead-code lint covers every item, and no `allow(dead_code)` is added.
 - `#[cfg(target_os = "android")]` goes only on items that name a crate or a system service the other platform lacks, and on items only those use (the Android clippy run names them as dead code); every UI difference goes through `App::mobile`, which tests switch on (`app_mobile_tests.rs`).
+- The Android library is built with `cargo ndk … rustc -p rtmapp --lib --crate-type cdylib`, never through a `[lib] crate-type`, which every desktop build would follow.
+- The Kotlin package `com.brcha.rtm` is part of the native function names (`Java_com_brcha_rtm_…`), and the application id never changes after a release.
+- `MainActivity.onDestroy` ends the process: winit never ends its event loop and cannot build a second one, so a process that outlives the activity fails the next start.
+- The Android launcher icon's foreground (`drawable/ic_launcher_foreground.xml`) is written by hand from the SVG master and follows it.
 - The AppUserModelID `com.brcha.rtm` is set at startup and on the MSI shortcuts; the MSI's UpgradeCode never changes.
 - The config, `rtm/config.toml` under `dirs::config_dir()` (on Android `config.toml` in the app's directory), keeps the 0.1.x schema: never rename keys or change defaults; a new key gets its default in the manual `impl Default`.
 - The config is written only after a user action or a successful load, never at startup, and never while it failed to load.

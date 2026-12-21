@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11. Only the config and the todo files: never the repositories, the credentials or the
+     locks. -->
+<full-backup-content>
+    <include domain="file" path="config.toml" />
+    <include domain="file" path="files/" />
+</full-backup-content>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and later: the same files for the cloud backup and for a device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="config.toml" />
+        <include domain="file" path="files/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="config.toml" />
+        <include domain="file" path="files/" />
+    </device-transfer>
+</data-extraction-rules>
