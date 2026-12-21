@@ -336,6 +336,7 @@ fn a_conflict_leaves_the_clone_as_it_was() {
     assert_eq!(before, after);
     assert!(!a.join(".git/rebase-merge").exists());
     assert!(!a.join(".git/rebase-apply").exists());
+    assert!(!a.join(".git/rtm-sync").exists());
     assert_eq!(
         git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
         "rtm: add b"
@@ -359,6 +360,7 @@ fn an_uncommitted_change_in_the_way_fails_the_sync() {
     let result = Vcs::Git.sync(&todo);
     assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
     assert_eq!(git(&a, &["rev-parse", "HEAD"]), head);
+    assert!(!a.join(".git/rtm-sync").exists());
     assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\nby hand\n");
     assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Modified);
 }
@@ -396,6 +398,28 @@ fn a_missing_tracked_file_is_found_through_a_symlinked_directory() {
         ),
         "{result:?}"
     );
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn leftover_lock_files_are_removed() {
+    let dir = repo("leftover locks");
+    let todo = dir.join("sub/todo.txt");
+    Vcs::Git.commit(&todo, &add("first")).unwrap();
+    std::fs::write(&todo, "Buy milk\n").unwrap();
+    let branch = git(&dir, &["branch", "--show-current"]);
+    let locks = [
+        dir.join(".git/index.lock"),
+        dir.join(format!(".git/refs/heads/{branch}.lock")),
+    ];
+    for lock in &locks {
+        std::fs::write(lock, "").unwrap();
+    }
+    Vcs::Git.commit(&todo, &add("second")).unwrap();
+    assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "rtm: add second");
+    for lock in &locks {
+        assert!(!lock.exists(), "{lock:?}");
+    }
 }
 
 #[test]

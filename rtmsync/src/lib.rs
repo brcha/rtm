@@ -49,6 +49,10 @@ pub enum State {
 }
 
 /// A version control system, recognised by the marker its repositories carry.
+///
+/// On the linked backend every method first removes leftover lock files and finishes an
+/// interrupted sync, which may rewrite the repository's files: a caller reads a file after the
+/// call, not before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Vcs {
     Git,
@@ -171,7 +175,8 @@ pub enum Refusal {
 /// (the check on open). `choice` picks the VCS in a directory used by
 /// several. With `commit_changes` the caller commits outside changes, and adds an untracked file,
 /// before anything else; without it outside changes are refused and an untracked file is not
-/// synced. Commits nothing itself.
+/// synced. Commits nothing itself. On the linked backend it may rewrite the file (see `Vcs`), so
+/// the caller reads the file after `check`, not before.
 pub fn check(file: &Path, choice: Option<Vcs>, commit_changes: bool) -> Result<Checked, Refusal> {
     let found = detect(file);
     let vcs = match (found.as_slice(), choice) {
