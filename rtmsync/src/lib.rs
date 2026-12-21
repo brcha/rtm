@@ -3,7 +3,15 @@
 use std::path::{Path, PathBuf};
 
 mod change;
-mod executable;
+
+// Android and iOS drive Git through git2; so does a desktop build with the `linked` feature, for
+// tests. Every other target runs the `git` and `pijul` executables.
+#[cfg(any(target_os = "android", target_os = "ios", feature = "linked"))]
+#[path = "linked.rs"]
+mod backend;
+#[cfg(not(any(target_os = "android", target_os = "ios", feature = "linked")))]
+#[path = "executable.rs"]
+mod backend;
 
 pub use change::Change;
 
@@ -21,7 +29,8 @@ pub enum Error {
     /// The pull left the repository conflicted; the user resolves it by hand before syncing again.
     #[error("the repository has conflicts to resolve by hand")]
     Conflict,
-    /// A network call ran too long and was given up.
+    /// A network call ran too long and was given up. Only the executable backend reports it; the
+    /// linked backend reports every network failure as `Failed`.
     #[error(transparent)]
     Timeout(Cause),
 }
@@ -57,13 +66,13 @@ impl Vcs {
     }
 
     pub fn is_tracked(self, file: &Path) -> Result<bool, Error> {
-        executable::is_tracked(self, file)
+        backend::is_tracked(self, file)
     }
 
     /// The state of `file` in its repository. A missing file is not classified reliably: Git
     /// reports a deleted tracked file as `Modified`, Pijul a missing untracked one as `Ignored`.
     pub fn state(self, file: &Path) -> Result<State, Error> {
-        executable::state(self, file)
+        backend::state(self, file)
     }
 
     /// Whether the repository holding `file` is in a state rtm must leave to the user: unmerged
@@ -71,13 +80,13 @@ impl Vcs {
     /// which writes them into the file on a conflicting pull). A conflicted todo.txt would be read
     /// with its markers as items.
     pub fn is_conflicted(self, file: &Path) -> Result<bool, Error> {
-        executable::is_conflicted(self, file)
+        backend::is_conflicted(self, file)
     }
 
     /// Whether the repository holding `file` has a remote to sync with: an upstream branch for
     /// Git, any remote for Pijul.
     pub fn has_remote(self, file: &Path) -> Result<bool, Error> {
-        executable::has_remote(self, file)
+        backend::has_remote(self, file)
     }
 
     /// Commits the current content of `file`, and nothing else in its repository, worded by
@@ -92,15 +101,16 @@ impl Vcs {
     /// file must exist and be in the first one's repository: a missing untracked file fails at
     /// `add` with Git and is taken for ignored by Pijul.
     pub fn commit_files(self, files: &[&Path], change: &Change) -> Result<(), Error> {
-        executable::commit_files(self, files, &change.to_string())
+        backend::commit_files(self, files, &change.to_string())
     }
 
     /// Syncs the repository holding `file` with its remote: pulls, then pushes if the pull applied
     /// cleanly. Git rebases local commits onto the remote. A pull that leaves conflicts is
     /// `Conflict`, and so is a rebase or merge already stopped, even with every path resolved; rtm
-    /// leaves them for the user.
+    /// leaves them for the user. On the linked backend (Android and iOS), a conflict leaves the
+    /// repository as it was, and a sync that would overwrite an uncommitted change fails.
     pub fn sync(self, file: &Path) -> Result<(), Error> {
-        executable::sync(self, file)
+        backend::sync(self, file)
     }
 }
 

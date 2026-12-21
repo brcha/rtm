@@ -295,6 +295,74 @@ fn an_uncommitted_change_to_another_file_survives_a_sync() {
     assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Modified);
 }
 
+/// The clones of `remote_and_clones` after `b` pushed a change to `sub/todo.txt` and `a` committed
+/// a different one to it, so that `a` has a conflict to find.
+#[cfg(feature = "linked")]
+fn conflicting_clones(name: &str) -> PathBuf {
+    let dir = remote_and_clones(name);
+    git(&dir.join("b"), &["pull", "--quiet"]);
+    std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
+    Vcs::Git
+        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
+        .unwrap();
+    git(&dir.join("b"), &["push", "--quiet"]);
+    std::fs::write(dir.join("a/sub/todo.txt"), "one\nfrom a\n").unwrap();
+    Vcs::Git
+        .commit(&dir.join("a/sub/todo.txt"), &add("a"))
+        .unwrap();
+    dir
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_conflict_leaves_the_clone_as_it_was() {
+    let dir = conflicting_clones("linked conflict");
+    let a = dir.join("a");
+    let todo = a.join("sub/todo.txt");
+    let before = (
+        git(&a, &["rev-parse", "HEAD"]),
+        std::fs::read(a.join(".git/index")).unwrap(),
+        std::fs::read(&todo).unwrap(),
+        git(&a, &["status", "--porcelain=v2"]),
+    );
+    let result = Vcs::Git.sync(&todo);
+    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    let after = (
+        git(&a, &["rev-parse", "HEAD"]),
+        std::fs::read(a.join(".git/index")).unwrap(),
+        std::fs::read(&todo).unwrap(),
+        git(&a, &["status", "--porcelain=v2"]),
+    );
+    assert_eq!(before, after);
+    assert!(!a.join(".git/rebase-merge").exists());
+    assert!(!a.join(".git/rebase-apply").exists());
+    assert_eq!(
+        git(&dir.join("remote"), &["log", "-1", "--format=%s"]),
+        "rtm: add b"
+    );
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn an_uncommitted_change_in_the_way_fails_the_sync() {
+    let dir = remote_and_clones("linked in the way");
+    git(&dir.join("b"), &["pull", "--quiet"]);
+    std::fs::write(dir.join("b/sub/todo.txt"), "one\nfrom b\n").unwrap();
+    Vcs::Git
+        .commit(&dir.join("b/sub/todo.txt"), &add("b"))
+        .unwrap();
+    git(&dir.join("b"), &["push", "--quiet"]);
+    let a = dir.join("a");
+    let todo = a.join("sub/todo.txt");
+    std::fs::write(&todo, "one\nby hand\n").unwrap();
+    let head = git(&a, &["rev-parse", "HEAD"]);
+    let result = Vcs::Git.sync(&todo);
+    assert!(matches!(result, Err(Error::Failed { .. })), "{result:?}");
+    assert_eq!(git(&a, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "one\nby hand\n");
+    assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Modified);
+}
+
 #[test]
 fn a_file_is_tracked_once_committed() {
     let dir = repo("tracked");
@@ -304,6 +372,30 @@ fn a_file_is_tracked_once_committed() {
         .commit(&dir.join("sub/todo.txt"), &add("first"))
         .unwrap();
     assert!(Vcs::Git.is_tracked(&dir.join("sub/todo.txt")).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_tracked_file_is_found_through_a_symlinked_directory() {
+    let dir = repo("symlinked");
+    let todo = dir.join("sub/todo.txt");
+    Vcs::Git.commit(&todo, &add("one")).unwrap();
+    std::fs::remove_file(&todo).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let through = link.join("sub/todo.txt");
+    assert!(Vcs::Git.is_tracked(&through).unwrap());
+    let result = check(&through, None, true);
+    assert!(
+        matches!(
+            result,
+            Ok(Checked::Sync {
+                state: State::Clean,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]
