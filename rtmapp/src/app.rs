@@ -1790,6 +1790,19 @@ impl App {
         }
     }
 
+    /// Applies how the edit of a name ended, or keeps `renaming` while it goes on.
+    fn finish_rename(&mut self, renaming: Option<(PathBuf, String)>, end: Option<RenameEnd>) {
+        match end {
+            None => self.renaming = renaming,
+            Some(RenameEnd::Keep) => {
+                if let Some((path, text)) = renaming {
+                    self.rename_tab(&path, &text);
+                }
+            }
+            Some(RenameEnd::Cancel) => {}
+        }
+    }
+
     /// Labels the tab of `path` with `text`, trimmed, and keeps it as its entry's `name`; an
     /// empty name gives the file name back and clears `name`. An unchanged label writes nothing,
     /// so keeping the file name does not save it as a name. The file itself is not touched.
@@ -1952,6 +1965,17 @@ impl App {
                     || file.archive_asking
                     || file.completion.is_some()
             })
+    }
+
+    /// Does what a click on a tab, its close button or its menu asked for.
+    fn tab_action(&mut self, action: TabAction, ctx: &egui::Context, frame: &eframe::Frame) {
+        match action {
+            TabAction::Switch(path) => self.switch(&path),
+            TabAction::Close(path) => self.confirm_close = Some(path),
+            TabAction::Rename(path) => self.start_rename(&path),
+            TabAction::ArchiveSettings(path) => self.open_archive_settings(&path),
+            TabAction::Menu(action) => self.menu_action(action, ctx, frame),
+        }
     }
 
     fn menu_action(&mut self, action: MenuAction, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -2722,15 +2746,7 @@ impl App {
         let mut renaming = self.renaming.take();
         let strip = self.tab_strip(ui, p, files_enabled, renaming.as_mut());
         // Applied before the click: a click elsewhere ends the edit in the frame it happens.
-        match strip.rename {
-            None => self.renaming = renaming,
-            Some(RenameEnd::Keep) => {
-                if let Some((path, text)) = renaming {
-                    self.rename_tab(&path, &text);
-                }
-            }
-            Some(RenameEnd::Cancel) => {}
-        }
+        self.finish_rename(renaming, strip.rename);
         // The tabs stand on the page's top border.
         ui.add_space(-ui.spacing().item_spacing.y - 1.0);
         let row = Frame::new()
@@ -3514,15 +3530,8 @@ impl App {
             .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled))
             .inner;
         match clicked {
-            Some(Clicked::Tab(TabAction::Switch(path))) => self.switch(&path),
-            Some(Clicked::Tab(TabAction::Close(path))) => self.confirm_close = Some(path),
-            Some(Clicked::Tab(TabAction::Rename(path))) => self.start_rename(&path),
-            Some(Clicked::Tab(TabAction::ArchiveSettings(path))) => {
-                self.open_archive_settings(&path)
-            }
-            Some(Clicked::Tab(TabAction::Menu(action)) | Clicked::Menu(action)) => {
-                self.menu_action(action, &ctx, frame)
-            }
+            Some(Clicked::Tab(action)) => self.tab_action(action, &ctx, frame),
+            Some(Clicked::Menu(action)) => self.menu_action(action, &ctx, frame),
             Some(Clicked::Row(RowAction::Toggle(index))) => self.toggle(index),
             Some(Clicked::Row(RowAction::Collapse(index))) => self.toggle_collapsed(index),
             Some(Clicked::Row(RowAction::Edit(index))) => self.open_editor(index),
@@ -4394,14 +4403,7 @@ fn tab(
     // egui reports `selected` as toggled; a tab is selected.
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_selected(active));
-    // The load errors start with the path already.
-    let path = file.path.display().to_string();
-    let hover = match &file.error {
-        Some(error) if error.contains(&path) => error.clone(),
-        Some(error) => format!("{path}\n{error}"),
-        None => path,
-    };
-    let response = response.on_hover_text(hover);
+    let response = response.on_hover_text(tab_hover(file));
     let pointer = response.contains_pointer();
     let corners = egui::CornerRadius {
         nw: 6,
@@ -4429,28 +4431,7 @@ fn tab(
             egui::pos2(rect.left() + 8.0, rect.center().y - 11.0),
             egui::vec2(width + 8.0, 22.0),
         );
-        let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(field));
-        // The hint, also the field's accessible name, is the label an empty name gives.
-        let mut output = egui::TextEdit::singleline(text)
-            .hint_text(file_name_of(&file.path))
-            .font(font)
-            .margin(egui::Margin::symmetric(4, 2))
-            .desired_width(width)
-            .show(&mut field_ui);
-        if output.response.lost_focus() {
-            // Escape also ends the focus, so it is checked first.
-            rename = Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                RenameEnd::Cancel
-            } else {
-                RenameEnd::Keep
-            });
-        } else if !output.response.has_focus() {
-            // The first frame: focus the field with the whole name selected.
-            output.response.request_focus();
-            let all = egui::text::CCursorRange::select_all_str(text);
-            output.state.cursor.set_char_range(Some(all));
-            output.state.store(ui.ctx(), output.response.id);
-        }
+        rename = rename_field(ui, field, text, &file.path, font);
     } else {
         let text_at = egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_at, galley, color);
@@ -4482,6 +4463,53 @@ fn tab(
         menu
     };
     egui::InnerResponse::new((clicked, rename), response)
+}
+
+/// The hover text of a tab: the file's path, then its error.
+fn tab_hover(file: &OpenFile) -> String {
+    // The load errors start with the path already.
+    let path = file.path.display().to_string();
+    match &file.error {
+        Some(error) if error.contains(&path) => error.clone(),
+        Some(error) => format!("{path}\n{error}"),
+        None => path,
+    }
+}
+
+/// The text field that edits the name of the file at `path`, in `rect`, focused with the whole name
+/// selected in its first frame. Returns how the edit ended.
+fn rename_field(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    text: &mut String,
+    path: &Path,
+    font: egui::FontId,
+) -> Option<RenameEnd> {
+    let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    // The hint, also the field's accessible name, is the label an empty name gives.
+    let mut output = egui::TextEdit::singleline(text)
+        .hint_text(file_name_of(path))
+        .font(font)
+        .margin(egui::Margin::symmetric(4, 2))
+        // Less the margin on both sides.
+        .desired_width(rect.width() - 8.0)
+        .show(&mut field_ui);
+    if output.response.lost_focus() {
+        // Escape also ends the focus, so it is checked first.
+        return Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            RenameEnd::Cancel
+        } else {
+            RenameEnd::Keep
+        });
+    }
+    if !output.response.has_focus() {
+        // The first frame: focus the field with the whole name selected.
+        output.response.request_focus();
+        let all = egui::text::CCursorRange::select_all_str(text);
+        output.state.cursor.set_char_range(Some(all));
+        output.state.store(ui.ctx(), output.response.id);
+    }
+    None
 }
 
 /// Scrolls the tab strip to the shown tab when it becomes the shown one (at startup, on a click, on
