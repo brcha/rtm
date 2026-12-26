@@ -227,12 +227,17 @@ your flake inputs.
 
 ## Several files in the desktop app
 
-The desktop app keeps several todo.txt files open, one tab each above the list. **New File** and
-**Load File** (in the menu at the left of the title bar, or under the **+** after the tabs) add a
-tab, or show the file's tab when it is already open; with no file open, as at the first start, the
-page itself offers both. The × that appears on a tab under the pointer
-closes it, after asking. The app reopens the same tabs at the next start and shows the one you
-last clicked. They are saved in `rtm/config.toml` as `[[files]]` tables, one per tab, each with
+The desktop app keeps several todo.txt files open, one tab each above the list. In a window
+narrower than 600 px there are no tabs: a button at the right of the title bar shows how many
+files are open and lists them, and the title names the shown file. In that list, click a name to
+show its file or its × to close it, after asking; its ⋮ button holds **Rename tab** and **Archive
+Settings…**, and **New File…** and **Load File…** stand below the files.
+
+**New File** and **Load File** (in the menu at the left of the title bar, or under the **+** after
+the tabs) add a tab, or show the file's tab when it is already open; with no file open, as at the
+first start, the page itself offers both. The × that appears on a tab under the pointer closes it,
+after asking. The app reopens the same tabs at the next start and shows the one you last clicked.
+They are saved in `rtm/config.toml` as `[[files]]` tables, one per tab, each with
 the file's `path`. To label a tab, right-click it and choose **Rename tab**; the label is saved as
 the entry's `name`, and an empty one shows the file name again. The file itself keeps its name.
 `file_name` names the shown file, so an older version of the app still opens that one. Each file syncs through its own repository. To move an item, with its sub-items, to
@@ -295,7 +300,8 @@ item's text (`http://`, `https://` or `mailto:`) is underlined; click it to open
 browser or mail program.
 
 The button next to the menu in the title bar hides the sidebar, so the list gets its width, and
-shows it again; the app remembers whether it was hidden. In a window narrower than 600 px the
+shows it again; the app remembers whether it was hidden. In a window narrower than 600 px, where a
+[button that lists the open files](#several-files-in-the-desktop-app) replaces the tabs, the
 sidebar starts hidden and opens over the list instead of beside it; choosing a filter, pressing
 Escape or clicking outside it closes it again, and the saved choice does not change.
 
@@ -408,7 +414,8 @@ In the desktop app, choose **Archive Done Items** in the menu at the left of its
 archive the file you are looking at, or turn on "Archive done items automatically" in **Settings**
 to archive every open file when the app opens it and once a day after that. Its age is 30 days
 unless you change it in **Settings** (0 moves everything completed before today). To give one file
-its own settings, right-click its tab and choose **Archive Settings…**.
+its own settings, right-click its tab and choose **Archive Settings…** (in a window narrower than
+600 px, open the list of files from the title bar and use the file's ⋮ button).
 
 An AI assistant connected through rtm's [MCP server](#using-rtm-with-ai-assistants-mcp) archives
 with its `archive_items` tool, when you ask it to, with an age in days or a date.

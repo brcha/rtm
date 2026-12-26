@@ -37,10 +37,17 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   setting, a tag or Clear filter closes it, and so do Escape and a click outside it, the shaded
   button included; opening a dialog closes it too. The width alone decides, never the platform, and
   a narrow window never changes the saved `sidebar_hidden`. 360 px is the narrowest width the
-  window supports. The title bar's menu, sidebar and Sync now buttons are never left out: the
-  title "Rusty Todo.txt Manager" contracts to "RTM" when it does not fit beside them and the sync
-  status, which is cut to the room that is left (its full text on hover), and the update notice's
-  text wraps.
+  window supports. The title bar's menu, sidebar, Sync now and count buttons are never left out,
+  and the update notice's text wraps.
+- **Narrow title and open files:** below the same width there is no tab strip. A button at the right
+  end of the title bar shows the number of open files, 0 included, and opens a dialog with one row
+  per file: its name (selected for the shown one, red while it has an error), a ⋮ button with Rename
+  tab and Archive Settings…, and a ×, which asks as a tab's does and then returns to the dialog.
+  Below the rows are New File… and Load File…, or Files… where `mobile` is on, and Done; Escape, a
+  click outside and widening the window close it too. The title is the shown file's name, red while
+  the file has an error. It gives way to the sync status, which counts with at most 120 px, but
+  keeps 80 px, so beside a long status the status is cut shorter (its full text on hover). With no
+  file open the title is "Rusty Todo.txt Manager", or "RTM" when that does not fit.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
   without connector lines, up to half the row's width. Every row leaves a 24 px column before its
   checkbox, also in a file without sub-items, so the list starts further right than in 0.1.x. The
@@ -197,8 +204,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   holds `config.toml` and `locks/`, and `files/` for the local todo files and their archives; the
   repositories and credentials will add `repos/` and `creds/`. Nothing is created at start, and
   `files/` appears with the first file: the first start shows "No file loaded." and a Files button.
-- **Files:** the menu's "Files…", the tab strip's `+` and the start page's Files button open one
-  dialog. It lists the `.txt` files of `files/`, opens one in a tab, and creates one by name:
+- **Files:** the menu's "Files…", the tab strip's `+` (in a narrow window, the Files… button of the
+  list of open files) and the start page's Files button open one dialog. It lists the `.txt` files
+  of `files/`, opens one in a tab, and creates one by name:
   `.txt` is added when missing, a name with a path separator or a leading dot is refused, and
   nothing is ever replaced. `done.txt` and every `<name>.done.txt` are archives: never listed and
   never created as todo files. A file that is open has a Close button, which only closes its tab; a

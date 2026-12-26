@@ -29,33 +29,47 @@ fn with_error(dir: &Path, size: egui::Vec2) -> Harness<'static, App> {
     harness
 }
 
+/// The title that names the shown file, a label.
+fn title(harness: &Harness<'_, App>, name: &str) -> egui::Rect {
+    harness.get_by_role_and_label(Role::Label, name).rect()
+}
+
 #[test]
-fn the_title_bar_keeps_its_buttons_and_the_title_gives_way_to_rtm() {
+fn the_title_bar_keeps_its_buttons_beside_the_file_name() {
     let dir = remote_and_clones("ui-narrow-title", "Alpha\n");
     let mut harness = synced_harness_in(&dir, NARROW);
     settle(&mut harness);
 
-    for button in ["Menu", "Show sidebar", "Sync now"] {
+    for button in ["Menu", "Show sidebar", "Sync now", "Open files: 1"] {
         assert!(inside(&harness, button), "{button}");
     }
-    harness.get_by_label("Sync now");
-    harness.get_by_label("RTM");
+    let sync = harness.get_by_label("Sync now").rect();
+    let count = harness.get_by_label("Open files: 1").rect();
+    assert!(count.min.x >= sync.max.x, "{count:?} {sync:?}");
+    assert!(title(&harness, "todo.txt").max.x <= sync.min.x);
     assert!(harness.query_by_label("Rusty Todo.txt Manager").is_none());
+    assert!(harness.query_by_label("RTM").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_long_sync_error_covers_neither_the_title_nor_a_button() {
     let dir = remote_and_clones("ui-narrow-error", "Alpha\n");
-    let harness = with_error(&dir, NARROW);
+    let mut harness = with_error(&dir, NARROW);
+    let long = "a long tab name ".repeat(6);
+    harness.state_mut().files[0].name = long.clone();
+    harness.run();
 
-    harness.get_by_label("RTM");
-    let title = harness.get_by_label("RTM").rect();
+    // The name keeps its room, and the status is cut to the rest.
+    let title = title(&harness, &long);
+    assert!(title.width() > 60.0 && title.width() <= 80.5, "{title:?}");
     let sync = harness.get_by_label("Sync now").rect();
     let status = harness.get_by_label_contains("Could not push").rect();
+    assert!(status.width() > 24.0, "{status:?}");
     assert!(status.min.x >= title.max.x, "{status:?} {title:?}");
     assert!(status.max.x <= sync.min.x, "{status:?} {sync:?}");
     assert!(inside(&harness, "Sync now"));
+    assert!(inside(&harness, "Open files: 1"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -74,13 +88,30 @@ fn a_wide_window_keeps_the_full_title_with_the_same_error() {
 }
 
 #[test]
-fn without_sync_the_full_title_fits_beside_the_buttons() {
+fn without_sync_the_file_name_is_the_title() {
     let dir = temp_dir("ui-narrow-title-alone");
     let harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
 
-    assert!(inside(&harness, "Rusty Todo.txt Manager"));
-    assert!(inside(&harness, "Menu"));
-    assert!(inside(&harness, "Show sidebar"));
+    title(&harness, "todo.txt");
+    for button in ["Menu", "Show sidebar", "Open files: 1"] {
+        assert!(inside(&harness, button), "{button}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn without_a_file_the_apps_title_stands_beside_the_count() {
+    let dir = temp_dir("ui-narrow-title-none");
+    let harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
+        config.file_name = None;
+    });
+
+    let title = ["Rusty Todo.txt Manager", "RTM"]
+        .into_iter()
+        .find(|title| harness.query_by_label(title).is_some())
+        .unwrap();
+    assert!(inside(&harness, title));
+    assert!(inside(&harness, "Open files: 0"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -301,7 +332,7 @@ fn the_calendar_and_the_priority_list_fit_a_narrow_window() {
 
 #[test]
 fn settings_and_the_archive_settings_fit_a_narrow_window() {
-    let dir = temp_dir("ui-narrow-settings");
+    let dir = temp_dir("ui-narrow-settings-fit");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
 
     open_settings(&mut harness);
@@ -310,7 +341,8 @@ fn settings_and_the_archive_settings_fit_a_narrow_window() {
     harness.key_press(Key::Escape);
     harness.run();
 
-    open_archive_settings(&mut harness, "todo.txt");
+    open_chooser(&mut harness);
+    pick_from_row_menu(&mut harness, "todo.txt", "Archive Settings…");
     controls_across(&harness);
     floating_inside(&harness);
     let _ = std::fs::remove_dir_all(dir);
@@ -415,5 +447,40 @@ fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
     for button in ["Remove", "Cancel"] {
         assert!(inside(&harness, button), "{button}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_long_file_name_fits_the_title_the_chooser_its_menu_and_the_close_question() {
+    let dir = temp_dir("ui-narrow-chooser");
+    let long = "a long tab name ".repeat(6);
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
+        let todo = config.file_name.clone().unwrap();
+        config.add_file(&todo);
+        config.files[0].name = Some(long.clone());
+    });
+    let count = harness.get_by_label("Open files: 1").rect();
+    assert!(title(&harness, &long).max.x <= count.min.x);
+
+    open_chooser(&mut harness);
+    controls_across(&harness);
+    floating_inside(&harness);
+    for button in ["New File…", "Load File…", "Done"] {
+        assert!(inside(&harness, button), "{button}");
+    }
+    harness
+        .get_by_role_and_label(Role::Button, &format!("Tab menu of {long}"))
+        .click();
+    harness.run();
+    assert_eq!(floating_inside(&harness), 2);
+    controls_across(&harness);
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    close_row(&mut harness, &long);
+    harness.get_by_label(&format!("Close {long}?"));
+    controls_across(&harness);
+    floating_inside(&harness);
+    assert!(inside(&harness, "Close tab"));
     let _ = std::fs::remove_dir_all(dir);
 }
