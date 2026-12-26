@@ -231,6 +231,66 @@ pub fn sidebar_button(ui: &mut Ui, shown: bool) -> egui::Response {
     response
 }
 
+/// The width of `count_button` for `count`: at least 26 px, wider when the number needs it.
+pub fn count_width(ui: &Ui, count: usize) -> f32 {
+    let number = ui
+        .painter()
+        .layout_no_wrap(count.to_string(), bold(12.6), Color32::WHITE);
+    (number.size().x + 14.0).max(26.0)
+}
+
+/// The header's button of a narrow window: the number of open files in a painted outline, named
+/// "Open files: <count>".
+pub fn count_button(ui: &mut Ui, count: usize) -> egui::Response {
+    let size = egui::vec2(count_width(ui, count), 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            format!("Open files: {count}"),
+        )
+    });
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open files");
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 4.0, Color32::from_white_alpha(38));
+    }
+    painter.rect_stroke(
+        rect.shrink2(egui::vec2(3.0, 4.0)),
+        4.0,
+        Stroke::new(1.5, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        count,
+        bold(12.6),
+        Color32::WHITE,
+    );
+    response
+}
+
+/// A row's menu button: three painted dots (Inter may lack ⋮), named `name`.
+pub fn more_button(ui: &mut Ui, p: &Palette, name: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(name);
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 4.0, p.info_bg);
+    }
+    for y in [-5.0, 0.0, 5.0] {
+        painter.circle_filled(rect.center() + egui::vec2(0.0, y), 1.5, p.muted);
+    }
+    response
+}
+
 /// A tab's close button: a painted cross, named `name`, drawn only while `shown` (the pointer
 /// is over its tab) or while it is focused, so it stays out of the way; red under the pointer.
 pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::Response {

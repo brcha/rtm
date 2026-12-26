@@ -41,6 +41,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         settings: None,
         archive_settings: None,
         file_list: None,
+        chooser: false,
         about: false,
         confirm_close: None,
         renaming: None,
@@ -383,6 +384,30 @@ pub(super) fn open_archive_settings(harness: &mut Harness<'_, App>, name: &str) 
     harness
         .get_by_role_and_label(Role::Button, "Archive Settings…")
         .click();
+    harness.run();
+}
+
+/// Opens the chooser of a narrow window from the title bar.
+pub(super) fn open_chooser(harness: &mut Harness<'_, App>) {
+    harness.get_by_label_contains("Open files:").click();
+    harness.run();
+}
+
+/// Presses the cross of the row `name` in the chooser.
+pub(super) fn close_row(harness: &mut Harness<'_, App>, name: &str) {
+    harness
+        .get_by_role_and_label(Role::Button, &format!("Close {name}"))
+        .click();
+    harness.run();
+}
+
+/// Picks `entry` from the menu of the row `name` in the chooser.
+pub(super) fn pick_from_row_menu(harness: &mut Harness<'_, App>, name: &str, entry: &str) {
+    harness
+        .get_by_role_and_label(Role::Button, &format!("Tab menu of {name}"))
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, entry).click();
     harness.run();
 }
 

@@ -85,6 +85,8 @@ pub struct App {
     archive_settings: Option<ArchiveForm>,
     /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
     file_list: Option<FilesForm>,
+    /// Whether the list of open files that stands in for the tab strip of a narrow window is open.
+    chooser: bool,
     /// The About dialog is open.
     about: bool,
     /// The file whose tab's close button was clicked, while the app asks before closing it.
@@ -314,6 +316,7 @@ impl App {
             settings: None,
             archive_settings: None,
             file_list: None,
+            chooser: false,
             about: false,
             confirm_close: None,
             renaming: None,
@@ -1957,6 +1960,7 @@ impl App {
             || self.settings.is_some()
             || self.archive_settings.is_some()
             || self.file_list.is_some()
+            || self.chooser
             || self.about
             || self.confirm_close.is_some()
             || self.file().is_some_and(|file| {
@@ -2741,22 +2745,40 @@ impl App {
         }
     }
 
-    /// The tab strip above the page of the shown file: its lines, the add row and the list.
-    fn tabs_and_page(&mut self, ui: &mut Ui, p: &Palette, files_enabled: bool) -> Option<Clicked> {
-        let mut renaming = self.renaming.take();
-        let strip = self.tab_strip(ui, p, files_enabled, renaming.as_mut());
-        // Applied before the click: a click elsewhere ends the edit in the frame it happens.
-        self.finish_rename(renaming, strip.rename);
-        // The tabs stand on the page's top border.
-        ui.add_space(-ui.spacing().item_spacing.y - 1.0);
-        let row = Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(6.0)
-            .inner_margin(16.0)
-            .show(ui, |ui| self.content(ui, p, files_enabled))
+    /// The page of the shown file (its lines, the add row and the list), under the tab strip
+    /// unless the window is `narrow`.
+    fn tabs_and_page(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        files_enabled: bool,
+        narrow: bool,
+    ) -> Option<Clicked> {
+        let strip = (!narrow).then(|| {
+            let mut renaming = self.renaming.take();
+            let strip = self.tab_strip(ui, p, files_enabled, renaming.as_mut());
+            // Applied before the click: a click elsewhere ends the edit in the frame it happens.
+            self.finish_rename(renaming, strip.rename);
+            // The tabs stand on the page's top border.
+            ui.add_space(-ui.spacing().item_spacing.y - 1.0);
+            (strip.clicked, strip.shown)
+        });
+        let (tab_clicked, shown_tab) = strip.unwrap_or((None, None));
+        // An id of its own, so the add row's focus and the list's scroll position survive a
+        // change between the two layouts.
+        let page = egui::UiBuilder::new().scope_id(egui::Id::unique("page"));
+        let row = ui
+            .scope_builder(page, |ui| {
+                Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(6.0)
+                    .inner_margin(16.0)
+                    .show(ui, |ui| self.content(ui, p, files_enabled))
+                    .inner
+            })
             .inner;
-        if let Some(shown) = strip.shown {
+        if let Some(shown) = shown_tab {
             // The shown tab opens into the page: its part of the border is covered.
             let gap = egui::Rect::from_min_max(
                 egui::pos2(shown.left() + 1.0, shown.bottom() - 1.0),
@@ -2764,7 +2786,111 @@ impl App {
             );
             ui.painter().rect_filled(gap, 0.0, p.panel);
         }
-        strip.clicked.map(Clicked::Tab).or(row)
+        tab_clicked.map(Clicked::Tab).or(row)
+    }
+
+    /// The list of open files that stands in for the tab strip of a narrow window. Returns what
+    /// the strip reports, a click and how a rename ended, and whether the list asked to close.
+    fn chooser_dialog(
+        &self,
+        ctx: &egui::Context,
+        p: &Palette,
+        files_enabled: bool,
+        mut renaming: Option<&mut (PathBuf, String)>,
+    ) -> (Option<TabAction>, Option<RenameEnd>, bool) {
+        let edit_open = renaming.is_some();
+        let mut clicked = None;
+        let mut rename = None;
+        let mut done = false;
+        let shown = theme::dialog(ctx, p, "open-files", 360.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(
+                RichText::new("Open files")
+                    .font(theme::bold(17.5))
+                    .color(p.text),
+            );
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for file in &self.files {
+                    let size = egui::vec2(ui.available_width(), 32.0);
+                    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                        // Always drawn: a touch screen has no pointer to show it under.
+                        let close = ui.add_enabled_ui(self.can_close(file), |ui| {
+                            theme::close_button(ui, p, &format!("Close {}", file.name), true)
+                        });
+                        if close.inner.clicked() {
+                            clicked = Some(TabAction::Close(file.path.clone()));
+                        }
+                        let more = theme::more_button(ui, p, &format!("Tab menu of {}", file.name));
+                        let menu = egui::Popup::menu(&more).show(|ui| {
+                            if ui.button("Rename tab").clicked() {
+                                clicked = Some(TabAction::Rename(file.path.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Archive Settings…").clicked() {
+                                clicked = Some(TabAction::ArchiveSettings(file.path.clone()));
+                                ui.close();
+                            }
+                        });
+                        // As a sublayer the menu stays above the dialog.
+                        if let Some(menu) = &menu {
+                            ui.ctx().set_sublayer(ui.layer_id(), menu.response.layer_id);
+                        }
+                        let room = egui::vec2(ui.available_width(), 32.0);
+                        if let Some((_, text)) = renaming
+                            .as_deref_mut()
+                            .filter(|renaming| file.is(&renaming.0))
+                        {
+                            let (rect, _) = ui.allocate_exact_size(room, egui::Sense::hover());
+                            let field = egui::Rect::from_center_size(
+                                rect.center(),
+                                egui::vec2(rect.width(), 22.0),
+                            );
+                            let font = egui::FontId::proportional(12.6);
+                            let end = rename_field(ui, field, text, &file.path, font);
+                            rename = rename.take().or(end);
+                        } else {
+                            let mut name = RichText::new(&file.name);
+                            if file.error.is_some() {
+                                name = name.color(p.due);
+                            }
+                            let name = egui::Button::new(name)
+                                .selected(self.file().is_some_and(|open| open.is(&file.path)))
+                                .truncate()
+                                .min_size(room);
+                            if ui.add(name).on_hover_text(tab_hover(file)).clicked() {
+                                clicked = Some(TabAction::Switch(file.path.clone()));
+                            }
+                        }
+                    });
+                }
+            });
+            ui.horizontal(|ui| {
+                if self.mobile {
+                    if theme::secondary_button(ui, "Files…").clicked() {
+                        clicked = Some(TabAction::Menu(MenuAction::Files));
+                    }
+                } else {
+                    for (text, action) in [
+                        ("New File…", MenuAction::NewFile),
+                        ("Load File…", MenuAction::LoadFile),
+                    ] {
+                        let button = ui
+                            .add_enabled_ui(files_enabled, |ui| theme::secondary_button(ui, text));
+                        if button.inner.clicked() {
+                            clicked = Some(TabAction::Menu(action));
+                        }
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    done = theme::secondary_button(ui, "Done").clicked();
+                });
+            });
+        });
+        // Escape while a name is being edited only cancels the edit, which the modal cannot tell.
+        let dismissed =
+            done || shown.backdrop_response.clicked() || (shown.should_close() && !edit_open);
+        (clicked, rename, dismissed)
     }
 
     /// The app and file lines, the add row and the list, or New File and Load File when no file is
@@ -3415,6 +3541,9 @@ impl App {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
         let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
+        // The chooser stays out of a frame that began with the close question, so the input that
+        // answers it never reaches the chooser.
+        let closing = self.confirm_close.is_some();
         // While the exit waits, nothing under the overlay takes input.
         let held = self.exit_held();
         if held {
@@ -3467,8 +3596,8 @@ impl App {
                 header(
                     ui,
                     p,
-                    status.as_ref(),
-                    sync_button,
+                    (status.as_ref(), sync_button),
+                    narrow.then(|| (self.files.len(), self.file())),
                     enabled,
                     sidebar,
                     self.mobile,
@@ -3485,6 +3614,7 @@ impl App {
                 self.save_config();
             }
             Some(HeaderAction::Menu(action)) => self.menu_action(action, &ctx, frame),
+            Some(HeaderAction::Chooser) => self.chooser = true,
             None => {}
         }
         if let Some(notice) = self.updates.shown().cloned() {
@@ -3502,6 +3632,12 @@ impl App {
         // that is waiting must not wait for the sidebar.
         if !narrow || held || self.modal_open() {
             self.sidebar_open = false;
+        }
+        // A wide window has the tabs instead; a narrow one shows a name field in the chooser only.
+        if !narrow {
+            self.chooser = false;
+        } else if !self.chooser {
+            self.renaming = None;
         }
         // Hidden, not left out, in a narrow window, so the ids of the widgets after it stay.
         let mut sidebar_shown = !narrow && !self.config.sidebar_hidden;
@@ -3527,7 +3663,7 @@ impl App {
         }
         let clicked = egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(16.0))
-            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled))
+            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled, narrow))
             .inner;
         match clicked {
             Some(Clicked::Tab(action)) => self.tab_action(action, &ctx, frame),
@@ -3624,6 +3760,24 @@ impl App {
             && let Some(outcome) = files::show(ui.ctx(), p, form, &closable)
         {
             self.files_outcome(outcome);
+        }
+        // Last, so a dialog it opens is first drawn once it is closed.
+        if self.chooser && !closing {
+            let mut renaming = self.renaming.take();
+            let (action, end, dismissed) =
+                self.chooser_dialog(&ctx, p, files_enabled, renaming.as_mut());
+            self.finish_rename(renaming, end);
+            if dismissed
+                || !matches!(
+                    action,
+                    None | Some(TabAction::Close(_) | TabAction::Rename(_))
+                )
+            {
+                self.chooser = false;
+            }
+            if let Some(action) = action {
+                self.tab_action(action, &ctx, frame);
+            }
         }
     }
 }
@@ -4103,6 +4257,7 @@ fn toggle_tag<T: Clone>(selection: &mut Vec<T>, tag: &T, name: fn(&T) -> &str) {
 enum HeaderAction {
     Sync,
     Sidebar,
+    Chooser,
     Menu(MenuAction),
 }
 
@@ -4128,15 +4283,17 @@ enum SyncStatus {
     Text(String),
 }
 
-/// The title bar: the menu, the title, the sync status and, when `sync_button` is set, a Sync now
-/// button enabled as it says. `enabled` enables the menu's New File and Load File, and its Archive
-/// Done Items. `sidebar` is whether the sidebar is shown, which names its button. `mobile` leaves
-/// the menu without file entries and Quit.
+/// The title bar: the menu, the title, the sync status and, when `sync`'s second part is set, a
+/// Sync now button enabled as it says. `narrow`, given in a narrow window, is the number of open
+/// files, for the button that lists them, and the shown file, which the title then names.
+/// `enabled` enables the menu's New File and Load File, and its Archive Done Items. `sidebar` is
+/// whether the sidebar is shown, which names its button. `mobile` leaves the menu without file
+/// entries and Quit.
 fn header(
     ui: &mut Ui,
     p: &Palette,
-    status: Option<&SyncStatus>,
-    sync_button: Option<bool>,
+    (status, sync_button): (Option<&SyncStatus>, Option<bool>),
+    narrow: Option<(usize, Option<&OpenFile>)>,
     enabled: (bool, bool),
     sidebar: bool,
     mobile: bool,
@@ -4176,18 +4333,43 @@ fn header(
                         spacing + width(ui, first, small.clone()).min(120.0)
                     }
                 };
-                let full = width(ui, TITLE, theme::bold(17.5));
-                let title = if full + sync_width + status_width <= ui.available_width() {
-                    TITLE
-                } else {
-                    "RTM"
+                let count_width =
+                    narrow.map_or(0.0, |(count, _)| spacing + theme::count_width(ui, count));
+                let room = ui.available_width() - sync_width - status_width - count_width;
+                let title = |text: &str, color: Color32| {
+                    RichText::new(text).font(theme::bold(17.5)).color(color)
                 };
-                ui.label(
-                    RichText::new(title)
-                        .font(theme::bold(17.5))
-                        .color(Color32::WHITE),
-                );
+                if let Some(file) = narrow.and_then(|(_, file)| file) {
+                    // The name keeps 80 px, so beside a long status it is the status that is cut.
+                    let room = room.max((room + status_width).min(80.0));
+                    // Under 24 px only a lone ellipsis would show.
+                    if room >= 24.0 {
+                        let color = if file.error.is_some() {
+                            p.due
+                        } else {
+                            Color32::WHITE
+                        };
+                        ui.allocate_ui(egui::vec2(room, 26.0), |ui| {
+                            ui.add(
+                                egui::Label::new(title(&file.name, color))
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(tab_hover(file));
+                        });
+                    }
+                } else if width(ui, TITLE, theme::bold(17.5)) <= room {
+                    ui.label(title(TITLE, Color32::WHITE));
+                } else {
+                    ui.label(title("RTM", Color32::WHITE));
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // First, so it stands at the right edge.
+                    if let Some((count, _)) = narrow
+                        && theme::count_button(ui, count).clicked()
+                    {
+                        clicked = Some(HeaderAction::Chooser);
+                    }
                     if let Some(enabled) = sync_button {
                         let button = egui::Button::new(
                             RichText::new("Sync now").size(12.6).color(Color32::WHITE),
@@ -4645,6 +4827,10 @@ mod sub_items_tests;
 #[cfg(test)]
 #[path = "tests/app_collapse_tests.rs"]
 mod collapse_tests;
+
+#[cfg(test)]
+#[path = "tests/app_chooser_tests.rs"]
+mod chooser_tests;
 
 #[cfg(test)]
 #[path = "tests/app_sidebar_tests.rs"]
