@@ -37,6 +37,8 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - In `files/`, `done.txt` and `*.done.txt` are archives, never listed and never created as todo files (`files::reserved`, tested against `TodoLibrary::archive_path`); the dialog creates with `create_new` and never replaces a file, and removes only a file without a tab, its archive first, under the write lock.
 - The Files dialog shows every failure of its own actions in its own line: the app line and the file lines are under its backdrop.
 - The window's width alone picks the layout (`NARROW_WIDTH`), never the platform; everything must work at 360 px, and a new dialog or row gets a check in `app_narrow_tests.rs`.
+- The narrow layout draws no tab strip: whatever a tab offers must also be reachable from the chooser (`App::chooser_dialog`), and UI tests under 600 px reach files through it.
+- `--features force-mobile` runs the desktop build with the phone interface, for trying it without a device; never enable it in tests or packages.
 - Dialogs are built with `theme::dialog`, which fits them to the window and scrolls them; only the exit overlay and the open sidebar use `Modal` directly.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
 - `desktop::run` checks for `rtmapp mcp` before the logger and eframe: nothing else may write to stdout.
