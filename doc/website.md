@@ -49,23 +49,21 @@ in `vercel.json`:
   and `scripts/site/check.sh`, which must pass on the new Zola: a minor release can change the
   template language.
 
-## Pages copied from the README
+## Pages copied from the repository
 
-`content/install.md` is README.md's "Installing" section, its `###` headings raised to `##`. To
-compare, from the repository root (no output means equal):
+`content/install.md` is `INSTALL.md` without its title. To compare, from the repository root (no
+output means equal):
 
 ```sh
-diff <(awk '/^## /{p=/^## Installing$/} p' README.md | sed '1,4d;$d' | sed 's/^###/##/') \
-     <(sed '1,/^<!--/d' site/content/install.md | sed '1d')
+diff <(sed '1,/^<!--/d' INSTALL.md) <(sed '1,/^<!--/d' site/content/install.md)
 ```
 
-The awk takes the section up to the next `##` heading, whatever it is. The line pointing to the AI
-assistants page comes before the copy marker, outside the comparison.
+The line pointing to the AI assistants page comes before the copy marker, outside the comparison.
 
-`content/mcp.md` is README.md's "Using rtm with AI assistants (MCP)" section, its `###` headings
-raised to `##` and its links adapted to the site (`@/install.md`, the README's Syncing section on
-GitHub). `content/report.md` is written for the site; README's "Reporting problems and requests"
-links to it, and it lists what the issue forms in `.github/ISSUE_TEMPLATE/` ask for.
+`content/mcp.md` is `MCP.md` without its title, its links adapted to the site (`@/install.md`, the
+README's Syncing section on GitHub). `content/report.md` is written for the site; README's
+"Reporting problems and requests" links to it, and it lists what the issue forms in
+`.github/ISSUE_TEMPLATE/` ask for.
 
 ## Releases on the site
 

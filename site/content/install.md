@@ -10,7 +10,7 @@ downloads = true
 Once installed, rtm can also serve your todo.txt to an AI assistant: see
 [Use rtm with AI assistants](@/mcp.md).
 
-<!-- A copy of the "Installing" section of README.md (headings one level up). Change both together. -->
+<!-- A copy of INSTALL.md without its title. Change both together. -->
 
 Download the files from the latest [GitHub Release](https://github.com/brcha/rtm/releases).
 `<version>` below stands for the release version, for example `26.1.0`.
