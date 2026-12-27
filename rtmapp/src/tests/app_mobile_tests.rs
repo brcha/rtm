@@ -61,3 +61,28 @@ fn the_settings_shortcut_opens_nothing_and_no_entry_shows_a_shortcut() {
     harness.get_by_role_and_label(Role::Button, "Settings…");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_date_field_asks_for_no_keyboard_on_a_phone_only() {
+    for mobile in [true, false] {
+        let dir = temp_dir(&format!("ui-mobile-date-{mobile}"));
+        let mut harness = harness(&dir, "Alpha\n", |_| {});
+        harness.state_mut().mobile = mobile;
+        open_editor(harness.state_mut(), 0);
+        harness.run();
+
+        for (field, typed) in [
+            ("Line", true),
+            ("Due Date", !mobile),
+            ("Threshold", !mobile),
+        ] {
+            harness
+                .get_by_role_and_label(Role::TextInput, field)
+                .focus();
+            harness.run();
+            let asked = harness.output().platform_output.ime.is_some();
+            assert_eq!(asked, typed, "{field}, mobile {mobile}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -6,7 +6,7 @@ use super::*;
 use egui::accesskit::Role;
 use egui::epaint::MarginF32;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 
 fn safe_area(top: f32, bottom: f32) -> egui::SafeAreaInsets {
     egui::SafeAreaInsets(MarginF32 {
@@ -363,6 +363,103 @@ fn the_sidebar_over_the_list_fills_the_room_below_the_title_bar() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The insets of an open keyboard that leaves `room` points below the top inset.
+fn keyboard(harness: &mut Harness<'_, App>, room: f32) {
+    let bottom = harness.ctx.viewport_rect().height() - 30.0 - room;
+    harness.input_mut().safe_area_insets = Some(safe_area(30.0, bottom));
+    harness.run();
+}
+
+/// What a phone leaves above the keyboard in portrait, and in landscape.
+const ROOMS: [f32; 2] = [300.0, 114.0];
+
+/// Opens the keyboard under the focused field `field` finds, and checks that it stays in sight.
+fn stays_above_the_keyboard(
+    harness: &mut Harness<'_, App>,
+    field: fn(&Harness<'_, App>) -> egui::Rect,
+) {
+    for room in ROOMS {
+        keyboard(harness, room);
+        let rect = field(harness);
+        let content = harness.ctx.content_rect();
+        assert!(content.contains_rect(rect), "{rect:?} in {content:?}");
+    }
+}
+
+#[test]
+fn a_focused_field_of_the_edit_dialog_stays_above_the_keyboard() {
+    let dir = temp_dir("ui-insets-keyboard-edit");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
+    edit_first(&mut harness);
+    let last = |harness: &Harness<'_, App>| {
+        harness
+            .get_by_role_and_label(Role::TextInput, "Contexts (comma separated)")
+            .rect()
+    };
+    harness
+        .get_by_role_and_label(Role::TextInput, "Contexts (comma separated)")
+        .focus();
+    harness.run();
+
+    stays_above_the_keyboard(&mut harness, last);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_focused_date_field_stays_in_sight_as_the_keyboard_takes_more_room() {
+    let dir = temp_dir("ui-insets-keyboard-date");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
+    edit_first(&mut harness);
+    keyboard(&mut harness, 600.0);
+    harness
+        .get_by_role_and_label(Role::TextInput, "Due Date")
+        .focus();
+    harness.run();
+
+    stays_above_the_keyboard(&mut harness, |harness| {
+        harness
+            .get_by_role_and_label(Role::TextInput, "Due Date")
+            .rect()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_focused_name_field_of_the_files_dialog_stays_above_the_keyboard() {
+    let dir = temp_dir("ui-insets-keyboard-files");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
+    harness.state_mut().mobile = true;
+    open_menu(&mut harness);
+    entry(&harness, "Files…").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::TextInput, "File name")
+        .focus();
+    harness.run();
+
+    stays_above_the_keyboard(&mut harness, |harness| {
+        harness
+            .get_by_role_and_label(Role::TextInput, "File name")
+            .rect()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_focused_rename_field_of_the_open_files_stays_above_the_keyboard() {
+    let dir = temp_dir("ui-insets-keyboard-rename");
+    let mut harness = two_tabs_in(&dir, PORTRAIT, false);
+    open_chooser(&mut harness);
+    pick_from_row_menu(&mut harness, "Work", "Rename tab");
+
+    stays_above_the_keyboard(&mut harness, |harness| {
+        let field = harness.get(by().role(Role::TextInput).value("Work"));
+        assert!(field.is_focused());
+        field.rect()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The center of the painted `text`: the calendar's entries have no accessible name.
 fn painted(harness: &Harness<'_, App>, text: &str) -> Option<egui::Pos2> {
     let mut shapes = harness.output().shapes.iter();
@@ -442,5 +539,42 @@ fn the_strips_beside_the_content_take_the_colors_of_the_bars() {
     harness.get_by_label("Hide sidebar").click();
     harness.run();
     assert_eq!(strips(&harness), [p.header, p.header, p.bg, p.bg]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// egui asks for a keyboard only while the focused field is in view, and a phone's keyboard takes
+/// that view. In landscape the request would lapse, and the keyboard close and open without end.
+#[test]
+fn a_field_the_keyboard_hides_keeps_the_keyboard() {
+    let dir = temp_dir("ui-insets-keyboard-hidden");
+    let mut harness = harness_in(
+        &dir,
+        "Alpha\n",
+        closed_url(),
+        egui::vec2(792.0, 363.0),
+        |_| {},
+    );
+    // No insets before the keyboard, as in a floating window.
+    edit_first(&mut harness);
+    harness
+        .get_by_role_and_label(Role::TextInput, "Contexts (comma separated)")
+        .focus();
+    harness.run();
+
+    harness.input_mut().safe_area_insets = Some(safe_area(30.0, 363.0 - 30.0 - 114.0));
+    for frame in 0..10 {
+        harness.step();
+        assert!(
+            harness.output().platform_output.ime.is_some(),
+            "frame {frame}"
+        );
+    }
+    let field = harness.get_by_role_and_label(Role::TextInput, "Contexts (comma separated)");
+    assert!(harness.ctx.content_rect().contains_rect(field.rect()));
+
+    // A dialog that goes takes the request with it. Not Escape, which drops the focus itself.
+    harness.state_mut().editing = None;
+    harness.run();
+    assert!(harness.output().platform_output.ime.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }

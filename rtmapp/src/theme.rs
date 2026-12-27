@@ -408,24 +408,38 @@ pub fn dialog<R>(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let inner = contents(ui);
+                    // Last, so the focused widget's rect is this frame's.
                     scroll_to_focus(ui);
-                    contents(ui)
+                    inner
                 })
                 .inner
         })
 }
 
-/// Scrolls the dialog to the widget that has just got the keyboard focus, so Tab never leaves it
-/// out of sight; egui does not. Only widgets of the dialog's own layer count: the entries of a
-/// popup stand in the popup's.
+/// Scrolls the dialog to the widget with the keyboard focus when it has just got it, so Tab never
+/// leaves it out of sight, and when the dialog's visible part becomes lower, as when a phone's
+/// keyboard opens; egui does neither. Only widgets of the dialog's own layer count: the entries of
+/// a popup stand in the popup's.
 fn scroll_to_focus(ui: &Ui) {
     let key = ui.layer_id().id.with("focused");
-    let focused = ui.memory(|m| m.focused());
-    if focused == ui.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten() {
+    // The visible part, not the window: the scroll area follows the window a frame or two later.
+    let now = (ui.memory(|m| m.focused()), ui.clip_rect().height());
+    // What the last frame saw, and what the last scroll was for.
+    let [last, done] = ui
+        .data(|d| d.get_temp::<[(Option<egui::Id>, f32); 2]>(key))
+        .unwrap_or_default();
+    // A scroll asked for while the dialog still moves adds to the next one and overshoots.
+    let settled = last == now;
+    ui.data_mut(|d| d.insert_temp(key, [now, if settled { now } else { done }]));
+    if !settled {
+        ui.ctx().request_repaint();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(key, focused));
-    let widget = focused.and_then(|id| ui.ctx().read_response(id));
+    if done.0 == now.0 && now.1 >= done.1 {
+        return;
+    }
+    let widget = now.0.and_then(|id| ui.ctx().read_response(id));
     if let Some(widget) = widget.filter(|w| w.layer_id == ui.layer_id()) {
         ui.scroll_to_rect(widget.rect, None);
     }

@@ -10,14 +10,15 @@ object Insets {
 }
 
 /**
- * Reports the thickness of the system bars and the display cutout to the library, which keeps its
- * content out from under them and paints them. The window is drawn edge to edge and NativeActivity
- * draws on the window's own surface, so only the library can do this.
+ * Reports the thickness of the system bars, the display cutout and the open keyboard to the library,
+ * which keeps its content out from under them and paints them. The window is drawn edge to edge and
+ * NativeActivity draws on the window's own surface, so only the library can do this.
  */
 fun Activity.reportInsets() {
     window.decorView.setOnApplyWindowInsetsListener { _, insets ->
         val bars = insets.getInsets(
-            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
+                WindowInsets.Type.ime()
         )
         Insets.set(bars.left, bars.top, bars.right, bars.bottom)
         insets

@@ -19,10 +19,11 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
 - **Dialogs** are built by `theme::dialog` in `theme::dialog_frame` (the edit dialog's frame): as
   wide as they are said to be, or as the window leaves room for (8 px free on each side), and as
   tall as their contents, or as the window leaves room for (8 px free above and below), where
-  they scroll; Tab scrolls to the field it reaches. The questions (Git or Pijul, outside changes,
-  untracked, closing a tab) go through `theme::question`: a bold title, a muted explanation, and
-  the buttons on the right with the main answer rightmost. Where the edit dialog is narrower than
-  452 px, its trash button and Move to stand in a row above Save and Cancel.
+  they scroll. A dialog scrolls to the field Tab reaches, and again to the focused field when it
+  gets less room, as when a phone's keyboard opens. The questions (Git or Pijul, outside
+  changes, untracked, closing a tab) go through `theme::question`: a bold title, a muted
+  explanation, and the buttons on the right with the main answer rightmost. Where the edit dialog
+  is narrower than 452 px, its trash button and Move to stand in a row above Save and Cancel.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
@@ -80,7 +81,8 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first
   day, month arrows, the mouse wheel stepping the year and English names; its grid has no keyboard
-  navigation. In a window too low for it, it scrolls.
+  navigation. In a window too low for it, it scrolls. In the phone interface a date field opens no
+  keyboard, so a date is picked; one can still be typed in the Line field, as `due:` or `t:`.
 - **egui's limits:**
   - egui has no font weights: Inter Regular is the text face and SemiBold is the `bold` family
     (title, headings, priorities); labels are regular.
@@ -226,8 +228,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   the process, so every start is a new one. A write that is still running is cut; a save is
   atomic, so the file is the old or the new one. Once the Android build syncs, a running sync
   must finish first.
-- **Window insets:** the activity reports the system bars and the display cutout through the
-  native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them and paints the bars.
+- **Window insets:** the activity reports the system bars, the display cutout and the open
+  keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
+  and paints the bars.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.

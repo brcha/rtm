@@ -1,5 +1,6 @@
-//! How much of the window lies under the system bars or a display cutout: left, top, right and
-//! bottom, in physical pixels. The platform's thread writes it and the UI thread reads it.
+//! How much of the window lies under the system bars, a display cutout or the on-screen keyboard:
+//! left, top, right and bottom, in physical pixels. The platform's thread writes it and the UI
+//! thread reads it.
 
 use std::sync::Mutex;
 

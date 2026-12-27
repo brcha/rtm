@@ -124,7 +124,7 @@ pub struct App {
     locks: LockDir,
     /// The platform has no file dialogs, no keyboard shortcuts and no Quit.
     mobile: bool,
-    /// How much of the window lies under system bars; zero until the platform reports.
+    /// How much of the window lies under system bars or the keyboard; zero until reported.
     insets: Arc<Insets>,
 }
 
@@ -3460,6 +3460,33 @@ impl OpenFile {
     }
 }
 
+/// egui asks for a keyboard only while the focused field is in view, and a phone's keyboard takes
+/// that view: without this it closes, gives the room back and opens again, without end.
+fn keep_keyboard(ctx: &egui::Context) {
+    type Asked = (Option<egui::Id>, egui::output::IMEOutput, bool);
+    let key = egui::Id::unique("keyboard");
+    let focused = ctx.memory(|m| m.focused());
+    if let Some(ime) = ctx.output(|o| o.ime) {
+        ctx.data_mut(|d| d.insert_temp(key, (focused, ime, false)));
+        return;
+    }
+    let Some((field, ime, kept)) = ctx.data(|d| d.get_temp::<Asked>(key)) else {
+        return;
+    };
+    if focused.is_some() && focused == field {
+        let ime = egui::output::IMEOutput {
+            should_interrupt_composition: false,
+            ..ime
+        };
+        ctx.output_mut(|o| o.ime = Some(ime));
+        // egui drops the focus of a field that is gone only after its frame: look once more.
+        if !kept {
+            ctx.data_mut(|d| d.insert_temp(key, (field, ime, true)));
+            ctx.request_repaint();
+        }
+    }
+}
+
 impl eframe::App for App {
     /// Writes and commits the pending changes and syncs once more, within a few seconds.
     fn on_exit(&mut self) {
@@ -3494,13 +3521,14 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
-    /// The page, inside the part of the window the system bars leave. The strips around it take
-    /// the colors of the bars they continue, and the page's color elsewhere.
+    /// The page, inside the part of the window the system bars and the keyboard leave. The strips
+    /// around it take the colors of the bars they continue, and the page's color elsewhere.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let content = ctx.content_rect();
         if content == ctx.viewport_rect() {
             self.show(ui, frame);
+            keep_keyboard(&ctx);
             return;
         }
         let p = theme::palette(ui);
@@ -3524,6 +3552,7 @@ impl eframe::App for App {
             );
             painter.set(sidebar, egui::Shape::rect_filled(strip, 0.0, p.panel));
         }
+        keep_keyboard(&ctx);
     }
 
     /// Hands the platform's insets to egui as the safe area, in points. Before the first report
@@ -3734,7 +3763,7 @@ impl App {
         self.close_question(&ui.ctx().clone(), p);
         self.complete_question(&ui.ctx().clone(), p);
         if let Some(form) = &mut self.editing {
-            match edit::show(ui.ctx(), p, form) {
+            match edit::show(ui.ctx(), p, form, self.mobile) {
                 Some(Outcome::Save) => self.save_edit(),
                 Some(Outcome::Cancel) => self.cancel_edit(),
                 Some(Outcome::AskDelete) => self.ask_delete(),
