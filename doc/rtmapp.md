@@ -216,6 +216,10 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul. The UI differences go through
   `App::mobile`.
 - **Typing** is ASCII only on NativeActivity; pasting comes later.
+- **Keyboard:** NativeActivity has no view that edits text, and a keyboard then shows the rows it
+  keeps for unknown input, such as a number row. `KeyboardTarget` holds the focus and declares a
+  text field. It hands what the keyboard composes or commits on as key events, one character at a
+  time, and `MainActivity` keeps the keyboard closed at start.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends

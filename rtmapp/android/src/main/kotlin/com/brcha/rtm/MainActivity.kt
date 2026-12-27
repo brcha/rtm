@@ -3,6 +3,8 @@ package com.brcha.rtm
 import android.app.NativeActivity
 import android.os.Bundle
 import android.os.Process
+import android.view.ViewGroup
+import android.view.WindowManager.LayoutParams
 
 class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -12,6 +14,15 @@ class MainActivity : NativeActivity() {
         @Suppress("DEPRECATION")
         window.setDecorFitsSystemWindows(false)
         reportInsets()
+        val keyboard = KeyboardTarget(this)
+        addContentView(keyboard, ViewGroup.LayoutParams(1, 1))
+        keyboard.requestFocus()
+        // The focused view edits text, so the keyboard would open at start. Set here because
+        // NativeActivity overrides the manifest's `windowSoftInputMode`.
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(
+            LayoutParams.SOFT_INPUT_STATE_HIDDEN or LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
     }
 
     // winit never ends its event loop and cannot build a second one, so a process that outlives the
