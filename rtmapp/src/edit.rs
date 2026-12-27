@@ -518,6 +518,8 @@ fn move_to(ui: &mut Ui, targets: &[MoveTarget]) -> Option<MoveTarget> {
     let button = theme::secondary_button(ui, "Move to…");
     let mut picked = None;
     let shown = egui::Popup::menu(&button).show(|ui| {
+        // A short name is still wide enough for a finger.
+        ui.set_min_width(theme::hit_size(ui, egui::Vec2::ZERO).x);
         for target in targets {
             if ui.button(&target.name).clicked() {
                 picked = Some(target.clone());

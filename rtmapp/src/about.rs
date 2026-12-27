@@ -20,6 +20,23 @@ pub fn show(ctx: &egui::Context, p: &Palette) -> bool {
     close || modal.should_close()
 }
 
+/// A link in a row `TOUCH` high for a finger, its hit area as high as the row.
+fn link(ui: &mut Ui, p: &Palette, text: &str, url: &str) {
+    let text = RichText::new(text).size(13.3).color(p.link);
+    if !theme::touch(ui) {
+        ui.hyperlink_to(text, url);
+        return;
+    }
+    let row = egui::vec2(ui.available_width(), theme::TOUCH);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        let link = ui.hyperlink_to(text, url);
+        let size = theme::hit_size(ui, link.rect.size());
+        // The same widget, so the link's own click handling covers the whole area.
+        let hit = egui::Rect::from_center_size(link.rect.center(), size);
+        ui.interact(hit, link.id, egui::Sense::click());
+    });
+}
+
 fn contents(ui: &mut Ui, p: &Palette) -> bool {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.label(
@@ -38,7 +55,7 @@ fn contents(ui: &mut Ui, p: &Palette) -> bool {
         ("Report a problem", REPORT),
         ("MIT licence", LICENCE),
     ] {
-        ui.hyperlink_to(RichText::new(text).size(13.3).color(p.link), url);
+        link(ui, p, text, url);
     }
     ui.add_space(16.0);
     let mut close = false;

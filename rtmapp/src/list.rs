@@ -197,6 +197,10 @@ pub fn show(
 ) -> Option<RowAction> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let fingers = theme::touch(ui);
+    // As the last frame left it, since a tap outside closes a menu before the rows see the tap.
+    let popup_id = ui.scope_id().with("popup-open");
+    let popup_was_open = ui.data(|d| d.get_temp(popup_id).unwrap_or(false));
     // A touch screen scrolls by a drag on the rows; the item's menu is the way there.
     let touch = ui.input(|i| i.has_touch_screen());
     let dragging = pick.is_some_and(|pick| pick.drag);
@@ -255,8 +259,16 @@ pub fn show(
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 10.0;
                                     ui.add_space(indent(depth, ui.available_width()));
+                                    // For a finger the arrow's and the checkbox's hit areas are
+                                    // `TOUCH` wide; these spaces and `LEAN` keep them apart.
+                                    if fingers {
+                                        ui.add_space(3.0);
+                                    }
                                     if arrow(ui, p, item, index, sub_items) {
                                         clicked = Some(RowAction::Collapse(index));
+                                    }
+                                    if fingers {
+                                        ui.add_space(3.0);
                                     }
                                     // After the arrow, which keeps working in every row.
                                     if pick.is_some() && !pickable && !moved {
@@ -265,7 +277,7 @@ pub fn show(
                                     if checkbox(ui, p, item, index, pick.is_none()) {
                                         clicked = Some(RowAction::Toggle(index));
                                     }
-                                    ui.add_space(10.0);
+                                    ui.add_space(if fingers { 3.5 } else { 10.0 });
                                     // Filled in below once the label's rect is known.
                                     let hover_bg = ui.painter().add(Shape::Noop);
                                     let wrap = ui.available_width() - 8.0;
@@ -386,6 +398,10 @@ pub fn show(
                 if pick.is_none() && row.response.drag_started_by(egui::PointerButton::Primary) {
                     clicked = Some(RowAction::Drag(index));
                 }
+                // For a finger the blank part of a row opens the item, as its text does.
+                if fingers && pick.is_none() && !popup_was_open && row.response.clicked() {
+                    clicked = Some(RowAction::Edit(index));
+                }
                 if pickable {
                     if row.response.contains_pointer() {
                         ui.painter().set(
@@ -417,6 +433,8 @@ pub fn show(
                 }
             }
         });
+    let popup_open = egui::Popup::is_any_open(ui.ctx());
+    ui.data_mut(|d| d.insert_temp(popup_id, popup_open));
     clicked
 }
 
@@ -489,6 +507,22 @@ fn row_menu(
     }
 }
 
+/// The arrow and the checkbox stand closer together than `TOUCH`, so for a finger their hit areas
+/// lean this far apart and meet halfway. The far ends are lost to the list's edge and to the text,
+/// which leaves each about 35 px wide.
+const LEAN: f32 = 8.5;
+
+/// The hit area of a row's 14 px glyph at `rect`: `grow` px around it, or for a finger `TOUCH`
+/// each way, `lean` px right of it, from the row's top edge down (the glyph is 17 px below it).
+fn hit_area(ui: &Ui, rect: Rect, grow: f32, lean: f32) -> Rect {
+    if theme::touch(ui) {
+        let center = rect.center() + egui::vec2(lean, 5.0);
+        Rect::from_center_size(center, egui::Vec2::splat(theme::TOUCH))
+    } else {
+        rect.expand(grow)
+    }
+}
+
 /// The column before a row's checkbox: the arrow that collapses or expands the item's sub-items,
 /// painted for the same reason as the checkbox; the column stays free for an item without any.
 /// Returns whether it was clicked. `index` is the item's file index, for a stable widget id. Its
@@ -506,7 +540,7 @@ fn arrow(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize, sub_items: Sub
     };
     // A larger hit area that leaves the layout alone, clear of the checkbox's.
     let response = ui.interact(
-        rect.expand(5.0),
+        hit_area(ui, rect, 5.0, -LEAN),
         ui.make_persistent_id(("arrow", index)),
         Sense::click(),
     );
@@ -543,7 +577,7 @@ fn checkbox(ui: &mut Ui, p: &Palette, item: &TodoItem, index: usize, live: bool)
     let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
     // A larger hit area that leaves the layout alone.
     let response = ui.interact(
-        rect.expand(3.0),
+        hit_area(ui, rect, 3.0, LEAN),
         ui.make_persistent_id(("toggle", index)),
         if live { Sense::click() } else { Sense::hover() },
     );

@@ -147,10 +147,36 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
     filled_button(ui, text, rgb(0xdc, 0x35, 0x45), rgb(0xc8, 0x23, 0x33))
 }
 
+/// The smallest hit area where the phone interface is on.
+pub const TOUCH: f32 = 44.0;
+
+/// Whether the finger-sized targets are on, which `App::ui` puts in the style.
+pub fn touch(ui: &Ui) -> bool {
+    ui.spacing().interact_size.x >= TOUCH
+}
+
+/// What to allocate for a control drawn at `size`: at least `TOUCH` each way where the targets are
+/// on.
+pub fn hit_size(ui: &Ui, size: egui::Vec2) -> egui::Vec2 {
+    if touch(ui) {
+        size.max(egui::Vec2::splat(TOUCH))
+    } else {
+        size
+    }
+}
+
+/// Allocates a painted button drawn at `size`, and returns where to paint it: in the middle of
+/// its hit area.
+fn painted_button(ui: &mut Ui, size: egui::Vec2) -> (egui::Rect, egui::Response) {
+    let hit = hit_size(ui, size);
+    let (rect, response) = ui.allocate_exact_size(hit, egui::Sense::click());
+    (egui::Rect::from_center_size(rect.center(), size), response)
+}
+
 /// A painted trash bin as a button (Inter has no such glyph): grey, red when hovered or focused.
 /// Square and as tall as the filled buttons (12.6 px text, about 15 px, plus 2 × 10 px padding).
 pub fn trash_button(ui: &mut Ui, p: &Palette) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(35.0, 35.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(35.0, 35.0));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Delete item")
     });
@@ -186,7 +212,7 @@ pub fn trash_button(ui: &mut Ui, p: &Palette) -> egui::Response {
 
 /// The header's menu button: three painted white bars (☰ is missing from Inter), named "Menu".
 pub fn menu_button(ui: &mut Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(26.0, 26.0));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Menu"));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -211,7 +237,7 @@ pub fn sidebar_button(ui: &mut Ui, shown: bool) -> egui::Response {
     } else {
         "Show sidebar"
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(26.0, 26.0));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -243,7 +269,7 @@ pub fn count_width(ui: &Ui, count: usize) -> f32 {
 /// "Open files: <count>".
 pub fn count_button(ui: &mut Ui, count: usize) -> egui::Response {
     let size = egui::vec2(count_width(ui, count), 26.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, response) = painted_button(ui, size);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -276,7 +302,7 @@ pub fn count_button(ui: &mut Ui, count: usize) -> egui::Response {
 
 /// A row's menu button: three painted dots (Inter may lack ⋮), named `name`.
 pub fn more_button(ui: &mut Ui, p: &Palette, name: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(24.0, 24.0));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -294,7 +320,7 @@ pub fn more_button(ui: &mut Ui, p: &Palette, name: &str) -> egui::Response {
 /// A tab's close button: a painted cross, named `name`, drawn only while `shown` (the pointer
 /// is over its tab) or while it is focused, so it stays out of the way; red under the pointer.
 pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(16.0, 16.0));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let response = response.on_hover_text(name);
     if !shown && !response.has_focus() {
@@ -338,7 +364,7 @@ pub fn spinner(ui: &mut Ui, size: f32, name: &str) -> egui::Response {
 /// The tab strip's `+` button, painted like `close_button`, named "Open a file", with `hover` as
 /// its hover text.
 pub fn add_button(ui: &mut Ui, p: &Palette, hover: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    let (rect, response) = painted_button(ui, egui::vec2(24.0, 24.0));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Open a file")
     });
@@ -469,8 +495,8 @@ pub fn question(
     .should_close()
 }
 
-/// A single-line input with `pad_y` above and below the text, and a `focus` border with a soft
-/// glow while focused.
+/// A single-line input with `pad_y` above and below the text, at least `TOUCH` high where the
+/// targets are on, and a `focus` border with a soft glow while focused.
 pub fn text_input(
     ui: &mut Ui,
     p: &Palette,
@@ -479,6 +505,7 @@ pub fn text_input(
     pad_y: i8,
     focus: Color32,
 ) -> egui::Response {
+    let touch = touch(ui);
     let response = ui
         .scope(|ui| {
             let visuals = ui.visuals_mut();
@@ -493,14 +520,18 @@ pub fn text_input(
                 state.corner_radius = 6.0.into();
                 state.expansion = 0.0;
             }
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .font(FontId::proportional(13.3))
-                    .margin(egui::Margin::symmetric(12, pad_y))
-                    .background_color(p.input_bg)
-                    .desired_width(ui.available_width()),
-            )
+            let mut field = egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .font(FontId::proportional(13.3))
+                .margin(egui::Margin::symmetric(12, pad_y))
+                .background_color(p.input_bg)
+                .desired_width(ui.available_width());
+            if touch {
+                field = field
+                    .min_size(egui::vec2(0.0, TOUCH))
+                    .align(egui::Align2::LEFT_CENTER);
+            }
+            ui.add(field)
         })
         .inner;
     if response.has_focus() {
@@ -517,7 +548,10 @@ pub fn text_input(
 
 fn filled_button(ui: &mut Ui, text: &str, fill: Color32, hover: Color32) -> egui::Response {
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
+        // The label follows the parent's alignment, so padding, not the height floor, makes it tall.
+        let row = ui.fonts_mut(|f| f.row_height(&FontId::proportional(12.6)));
+        let padding = if touch(ui) { (TOUCH - row) / 2.0 } else { 10.0 };
+        ui.spacing_mut().button_padding = egui::vec2(16.0, padding);
         let widgets = &mut ui.visuals_mut().widgets;
         for (state, fill) in [
             (&mut widgets.inactive, fill),

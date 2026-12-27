@@ -2089,7 +2089,10 @@ impl App {
                 job.wrap.break_anywhere = true;
                 ui.add(egui::Label::new(job));
             });
-        let mut chosen = self.filters(ui, p);
+        // A finger's rows are too tall to keep the view settings still, so they scroll with the
+        // tags.
+        let touch = theme::touch(ui);
+        let mut chosen = !touch && self.filters(ui, p);
         let count = self.library().map_or(0, TodoLibrary::item_count);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
@@ -2100,7 +2103,15 @@ impl App {
             // Above the footer, which is laid out first, so a long list scrolls instead of
             // pushing it off the panel.
             chosen |= ui
-                .with_layout(Layout::top_down(Align::Min), |ui| self.tags(ui, p))
+                .with_layout(Layout::top_down(Align::Min), |ui| {
+                    if !touch {
+                        return self.tags(ui, p, true);
+                    }
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.filters(ui, p) | self.tags(ui, p, false))
+                        .inner
+                })
                 .inner;
         });
         chosen
@@ -2162,7 +2173,7 @@ impl App {
     /// whose collapsed state is saved like the view settings. A click on a tag toggles it in the
     /// shown file's selection, which filters the list; Clear filter empties it. Returns whether
     /// one of those happened; a click on a section header is not a choice.
-    fn tags(&mut self, ui: &mut Ui, p: &Palette) -> bool {
+    fn tags(&mut self, ui: &mut Ui, p: &Palette, scroll: bool) -> bool {
         // The file, not `file_mut`, so the config stays borrowable beside it.
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return false;
@@ -2209,6 +2220,7 @@ impl App {
         let (mut project, mut context) = (None, None);
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
+            .vscroll(scroll)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if count > 0 {
@@ -2538,7 +2550,8 @@ impl App {
                     ui.disable();
                 }
                 // Room for the cross after the text, which is cut to what is left.
-                let room = ui.available_width() - 16.0 - ui.spacing().item_spacing.x;
+                let close = theme::hit_size(ui, egui::Vec2::splat(16.0)).x;
+                let room = ui.available_width() - close - ui.spacing().item_spacing.x;
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     let text = RichText::new(text).size(11.9).color(p.muted);
@@ -2559,7 +2572,7 @@ impl App {
                 ui.disable();
             }
             // Lines the button up with the input.
-            ui.spacing_mut().interact_size.y = 38.0;
+            ui.spacing_mut().interact_size.y = if theme::touch(ui) { theme::TOUCH } else { 38.0 };
             submit |= theme::success_button(ui, "Add").clicked();
             let input = theme::text_input(
                 ui,
@@ -2751,14 +2764,20 @@ impl App {
         }
     }
 
-    /// The page of the shown file (its lines, the add row and the list), under the tab strip
-    /// unless the window is `compact`.
-    /// The space around and inside the page, halved in a low window so the whole add row stays
-    /// above a phone's landscape keyboard.
+    /// The space around and inside the page: slim on a phone, whose width goes to the items'
+    /// text; elsewhere halved in a low window, so the whole add row stays above a keyboard.
     fn page_margin(&self) -> f32 {
-        if self.low { 8.0 } else { 16.0 }
+        if self.mobile {
+            6.0
+        } else if self.low {
+            8.0
+        } else {
+            16.0
+        }
     }
 
+    /// The page of the shown file (its lines, the add row and the list), under the tab strip
+    /// unless the window is `compact`.
     fn tabs_and_page(
         &mut self,
         ui: &mut Ui,
@@ -2824,7 +2843,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for file in &self.files {
-                    let size = egui::vec2(ui.available_width(), 32.0);
+                    let height = if theme::touch(ui) { theme::TOUCH } else { 32.0 };
+                    let size = egui::vec2(ui.available_width(), height);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         // Always drawn: a touch screen has no pointer to show it under.
                         let close = ui.add_enabled_ui(self.can_close(file), |ui| {
@@ -2848,15 +2868,16 @@ impl App {
                         if let Some(menu) = &menu {
                             ui.ctx().set_sublayer(ui.layer_id(), menu.response.layer_id);
                         }
-                        let room = egui::vec2(ui.available_width(), 32.0);
+                        let room = egui::vec2(ui.available_width(), height);
                         if let Some((_, text)) = renaming
                             .as_deref_mut()
                             .filter(|renaming| file.is(&renaming.0))
                         {
                             let (rect, _) = ui.allocate_exact_size(room, egui::Sense::hover());
+                            let field_height = if theme::touch(ui) { height } else { 22.0 };
                             let field = egui::Rect::from_center_size(
                                 rect.center(),
-                                egui::vec2(rect.width(), 22.0),
+                                egui::vec2(rect.width(), field_height),
                             );
                             let font = egui::FontId::proportional(12.6);
                             let end = rename_field(ui, field, text, &file.path, font);
@@ -3537,6 +3558,16 @@ impl eframe::App for App {
     /// around it take the colors of the bars they continue, and the page's color elsewhere.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Set before anything is drawn; the root `ui` has copied the style already.
+        let size = if self.mobile {
+            egui::Vec2::splat(theme::TOUCH)
+        } else {
+            egui::Spacing::default().interact_size
+        };
+        if ui.spacing().interact_size != size {
+            ctx.all_styles_mut(|style| style.spacing.interact_size = size);
+            ui.spacing_mut().interact_size = size;
+        }
         let content = ctx.content_rect();
         if content == ctx.viewport_rect() {
             self.show(ui, frame);
@@ -4248,7 +4279,8 @@ fn update_notice(ui: &mut Ui, p: &Palette, notice: &Notice) -> Option<NoticeActi
                     .layout_no_wrap("Download".to_owned(), theme::bold(12.6), p.text)
                     .size()
                     .x;
-                let room = ui.available_width() - download - 32.0 - 16.0 - 3.0 * spacing;
+                let close = theme::hit_size(ui, egui::Vec2::splat(16.0)).x;
+                let room = ui.available_width() - download - 32.0 - close - 3.0 * spacing;
                 ui.scope(|ui| {
                     ui.set_max_width(room.max(0.0));
                     ui.add(
@@ -4302,7 +4334,10 @@ fn tag_section(
                         ui.set_max_width(width);
                         let color = if *open == 0 { p.muted } else { color };
                         let name = RichText::new(tag).size(12.6).color(color);
-                        let button = egui::Button::selectable(*selected, name).truncate();
+                        let min = theme::hit_size(ui, egui::Vec2::ZERO);
+                        let button = egui::Button::selectable(*selected, name)
+                            .min_size(min)
+                            .truncate();
                         if ui.add(button).on_hover_text(tag).clicked() {
                             clicked_tag = Some(i);
                         }
@@ -4375,13 +4410,24 @@ fn header(
     mobile: bool,
 ) -> Option<HeaderAction> {
     let mut clicked = None;
+    // 50 px high either way.
+    let (margin, height) = if theme::touch(ui) {
+        (3, theme::TOUCH)
+    } else {
+        (12, 26.25)
+    };
     Frame::new()
         .fill(p.header)
-        .inner_margin(Margin::symmetric(20, 12))
+        .inner_margin(Margin::symmetric(20, margin))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(26.25);
+            ui.set_min_height(height);
             ui.horizontal(|ui| {
+                // The finger-sized buttons already stand clear of one another's glyphs, and the
+                // status needs the room.
+                if theme::touch(ui) {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                }
                 if let Some(action) = menu(ui, enabled, mobile) {
                     clicked = Some(HeaderAction::Menu(action));
                 }
@@ -4409,8 +4455,10 @@ fn header(
                         spacing + width(ui, first, small.clone()).min(120.0)
                     }
                 };
-                let count_width =
-                    compact.map_or(0.0, |(count, _)| spacing + theme::count_width(ui, count));
+                let count_width = compact.map_or(0.0, |(count, _)| {
+                    let size = egui::vec2(theme::count_width(ui, count), 26.0);
+                    spacing + theme::hit_size(ui, size).x
+                });
                 let room = ui.available_width() - sync_width - status_width - count_width;
                 let title = |text: &str, color: Color32| {
                     RichText::new(text).font(theme::bold(17.5)).color(color)
@@ -4642,8 +4690,17 @@ fn tab(
     } else {
         galley.size().x
     };
-    // 12 px before the name, 6 px to the close button (16 px), 8 px after it.
-    let size = egui::vec2(12.0 + width + 6.0 + 16.0 + 8.0, 32.0);
+    let touch = theme::touch(ui);
+    // 12 px before the name, 6 px to the close button (16 px), 8 px after it. A finger needs the
+    // name's part and the close button's each `TOUCH` wide.
+    let size = if touch {
+        egui::vec2(
+            (12.0 + width + 6.0).max(theme::TOUCH) + theme::TOUCH,
+            theme::TOUCH,
+        )
+    } else {
+        egui::vec2(12.0 + width + 6.0 + 16.0 + 8.0, 32.0)
+    };
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let mut menu = None;
     response.context_menu(|ui| {
@@ -4685,9 +4742,10 @@ fn tab(
     let mut rename = None;
     if let Some(text) = editing {
         // The field's 4 px margin keeps the text where the label stands.
+        let height = if touch { theme::TOUCH } else { 22.0 };
         let field = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 8.0, rect.center().y - 11.0),
-            egui::vec2(width + 8.0, 22.0),
+            egui::pos2(rect.left() + 8.0, rect.center().y - height / 2.0),
+            egui::vec2(width + 8.0, height),
         );
         rename = rename_field(ui, field, text, &file.path, font);
     } else {
@@ -4702,9 +4760,14 @@ fn tab(
             egui::StrokeKind::Inside,
         );
     }
+    let close_size = theme::hit_size(ui, egui::Vec2::splat(16.0));
     let close_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 16.0, rect.center().y),
-        egui::vec2(16.0, 16.0),
+        // 8 px from the tab's edge as drawn, or the hit area flush with it.
+        egui::pos2(
+            rect.right() - (close_size.x / 2.0).max(16.0),
+            rect.center().y,
+        ),
+        close_size,
     );
     let name = format!("Close {}", file.name);
     // A child of its own, so the parent's cursor stays after the tab.
@@ -4712,7 +4775,8 @@ fn tab(
     if !closable {
         close_ui.disable();
     }
-    let close = theme::close_button(&mut close_ui, p, &name, pointer);
+    // Always drawn for a finger, which leaves no pointer over the tab.
+    let close = theme::close_button(&mut close_ui, p, &name, pointer || touch);
     let clicked = if close.clicked() {
         Some(TabAction::Close(file.path.clone()))
     } else if response.clicked() {
@@ -4745,13 +4809,18 @@ fn rename_field(
 ) -> Option<RenameEnd> {
     let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     // The hint, also the field's accessible name, is the label an empty name gives.
-    let mut output = egui::TextEdit::singleline(text)
+    let mut field = egui::TextEdit::singleline(text)
         .hint_text(file_name_of(path))
         .font(font)
         .margin(egui::Margin::symmetric(4, 2))
         // Less the margin on both sides.
-        .desired_width(rect.width() - 8.0)
-        .show(&mut field_ui);
+        .desired_width(rect.width() - 8.0);
+    if theme::touch(&field_ui) {
+        field = field
+            .min_size(egui::vec2(0.0, rect.height()))
+            .align(egui::Align2::LEFT_CENTER);
+    }
+    let mut output = field.show(&mut field_ui);
     if output.response.lost_focus() {
         // Escape also ends the focus, so it is checked first.
         return Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -4935,3 +5004,7 @@ mod insets_tests;
 #[cfg(test)]
 #[path = "tests/app_low_tests.rs"]
 mod low_tests;
+
+#[cfg(test)]
+#[path = "tests/app_touch_tests.rs"]
+mod touch_tests;

@@ -2,11 +2,13 @@
 
 use super::support_tests::*;
 use super::*;
-use crate::fixtures::NARROW;
+use crate::fixtures::{NARROW, each_interface};
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use rstest::rstest;
+use rstest_reuse::apply;
 
 const ERROR: &str = "Could not push to origin: the remote rejected the update because the branch \
                      is protected and needs a pull request first";
@@ -17,6 +19,13 @@ fn inside(harness: &Harness<'_, App>, label: &str) -> bool {
     window
         .expand(0.5)
         .contains_rect(harness.get_by_label(label).rect())
+}
+
+/// Sets the mode, then waits for what a phone checks when it first is one.
+fn set_mobile(harness: &mut Harness<'_, App>, mobile: bool) {
+    harness.state_mut().mobile = mobile;
+    harness.step();
+    settle(harness);
 }
 
 /// The title bar of the app on a synced file, with `ERROR` as its sync line, in a window of `size`.
@@ -33,10 +42,11 @@ fn title(harness: &Harness<'_, App>, name: &str) -> egui::Rect {
     harness.get_by_role_and_label(Role::Label, name).rect()
 }
 
-#[test]
-fn the_title_bar_keeps_its_buttons_beside_the_file_name() {
+#[apply(each_interface)]
+fn the_title_bar_keeps_its_buttons_beside_the_file_name(mobile: bool) {
     let dir = remote_and_clones("ui-narrow-title", "Alpha\n");
     let mut harness = synced_harness_in(&dir, NARROW);
+    set_mobile(&mut harness, mobile);
     settle(&mut harness);
 
     for button in ["Menu", "Show sidebar", "Sync now", "Open files: 1"] {
@@ -51,10 +61,11 @@ fn the_title_bar_keeps_its_buttons_beside_the_file_name() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_long_sync_error_covers_neither_the_title_nor_a_button() {
+#[apply(each_interface)]
+fn a_long_sync_error_covers_neither_the_title_nor_a_button(mobile: bool) {
     let dir = remote_and_clones("ui-narrow-error", "Alpha\n");
     let mut harness = with_error(&dir, NARROW);
+    set_mobile(&mut harness, mobile);
     let long = "a long tab name ".repeat(6);
     harness.state_mut().files[0].name = long.clone();
     harness.run();
@@ -86,10 +97,11 @@ fn a_wide_window_keeps_the_full_title_with_the_same_error() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn without_sync_the_file_name_is_the_title() {
+#[apply(each_interface)]
+fn without_sync_the_file_name_is_the_title(mobile: bool) {
     let dir = temp_dir("ui-narrow-title-alone");
-    let harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    set_mobile(&mut harness, mobile);
 
     title(&harness, "todo.txt");
     for button in ["Menu", "Show sidebar", "Open files: 1"] {
@@ -98,12 +110,13 @@ fn without_sync_the_file_name_is_the_title() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn without_a_file_the_apps_title_stands_beside_the_count() {
+#[apply(each_interface)]
+fn without_a_file_the_apps_title_stands_beside_the_count(mobile: bool) {
     let dir = temp_dir("ui-narrow-title-none");
-    let harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
         config.file_name = None;
     });
+    set_mobile(&mut harness, mobile);
 
     let title = ["Rusty Todo.txt Manager", "RTM"]
         .into_iter()
@@ -115,13 +128,14 @@ fn without_a_file_the_apps_title_stands_beside_the_count() {
 }
 
 #[cfg(feature = "update-check")]
-#[test]
-fn the_update_notice_wraps_its_text_and_keeps_its_buttons() {
+#[apply(each_interface)]
+fn the_update_notice_wraps_its_text_and_keeps_its_buttons(mobile: bool) {
     let dir = temp_dir("ui-narrow-notice-wrap");
     let (url, server) = serve_release("999.0.0");
     let mut harness = harness_in(&dir, "Alpha\n", url, NARROW, |config| {
         config.check_for_updates = true;
     });
+    set_mobile(&mut harness, mobile);
     harness.state_mut().updates.set(true, Instant::now());
     wait_for_notice(&mut harness);
     server.join().unwrap();
@@ -162,10 +176,11 @@ fn scroll_dialog(harness: &mut Harness<'_, App>, lines: f32) {
     harness.run();
 }
 
-#[test]
-fn a_dialog_taller_than_the_window_scrolls_to_save() {
+#[apply(each_interface)]
+fn a_dialog_taller_than_the_window_scrolls_to_save(mobile: bool) {
     let dir = temp_dir("ui-low-edit-scroll");
     let mut harness = low_editor(&dir);
+    set_mobile(&mut harness, mobile);
     assert!(harness.get_by_label("Save").rect().max.y > LOW.y);
 
     scroll_dialog(&mut harness, 20.0);
@@ -176,10 +191,11 @@ fn a_dialog_taller_than_the_window_scrolls_to_save() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn tab_reaches_every_field_and_save_of_the_edit_dialog_and_saves() {
+#[apply(each_interface)]
+fn tab_reaches_every_field_and_save_of_the_edit_dialog_and_saves(mobile: bool) {
     let dir = temp_dir("ui-low-edit-tab");
     let mut harness = low_editor(&dir);
+    set_mobile(&mut harness, mobile);
     let line = harness.get_by_role_and_label(Role::TextInput, "Line");
     line.focus();
     line.type_text(" +work");
@@ -201,10 +217,11 @@ fn tab_reaches_every_field_and_save_of_the_edit_dialog_and_saves() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_move_through_the_priority_list_does_not_scroll_the_dialog() {
+#[apply(each_interface)]
+fn a_move_through_the_priority_list_does_not_scroll_the_dialog(mobile: bool) {
     let dir = temp_dir("ui-low-edit-priority");
     let mut harness = low_editor(&dir);
+    set_mobile(&mut harness, mobile);
     // Low enough that the entries further down the list lie below the window.
     harness.set_size(egui::vec2(360.0, 300.0));
     // The dialog settles in the second frame after a resize.
@@ -226,10 +243,11 @@ fn a_move_through_the_priority_list_does_not_scroll_the_dialog() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_edit_dialog_and_its_questions_fit_a_narrow_window() {
+#[apply(each_interface)]
+fn the_edit_dialog_and_its_questions_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-edit");
     let mut harness = two_tabs_in(&dir, NARROW, false);
+    set_mobile(&mut harness, mobile);
     edit_row(&mut harness, "Alpha");
     controls_across(&harness);
     floating_inside(&harness);
@@ -258,10 +276,11 @@ fn the_edit_dialog_and_its_questions_fit_a_narrow_window() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_calendar_and_the_priority_list_fit_a_narrow_window() {
+#[apply(each_interface)]
+fn the_calendar_and_the_priority_list_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-popups");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    set_mobile(&mut harness, mobile);
     edit_row(&mut harness, "Alpha");
     let dialog = floating_inside(&harness);
 
@@ -284,10 +303,11 @@ fn the_calendar_and_the_priority_list_fit_a_narrow_window() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn settings_and_the_archive_settings_fit_a_narrow_window() {
+#[apply(each_interface)]
+fn settings_and_the_archive_settings_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-settings-fit");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    set_mobile(&mut harness, mobile);
 
     open_settings(&mut harness);
     controls_across(&harness);
@@ -302,10 +322,11 @@ fn settings_and_the_archive_settings_fit_a_narrow_window() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn about_and_the_vcs_question_fit_a_narrow_window() {
+#[apply(each_interface)]
+fn about_and_the_vcs_question_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-about");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    set_mobile(&mut harness, mobile);
 
     open_menu(&mut harness);
     entry(&harness, "About").click();
@@ -404,8 +425,8 @@ fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_long_file_name_fits_the_title_the_chooser_its_menu_and_the_close_question() {
+#[apply(each_interface)]
+fn a_long_file_name_fits_the_title_the_chooser_its_menu_and_the_close_question(mobile: bool) {
     let dir = temp_dir("ui-narrow-chooser");
     let long = "a long tab name ".repeat(6);
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
@@ -413,13 +434,19 @@ fn a_long_file_name_fits_the_title_the_chooser_its_menu_and_the_close_question()
         config.add_file(&todo);
         config.files[0].name = Some(long.clone());
     });
+    set_mobile(&mut harness, mobile);
     let count = harness.get_by_label("Open files: 1").rect();
     assert!(title(&harness, &long).max.x <= count.min.x);
 
     open_chooser(&mut harness);
     controls_across(&harness);
     floating_inside(&harness);
-    for button in ["New File…", "Load File…", "Done"] {
+    let buttons: &[&str] = if mobile {
+        &["Files…", "Done"]
+    } else {
+        &["New File…", "Load File…", "Done"]
+    };
+    for button in buttons {
         assert!(inside(&harness, button), "{button}");
     }
     harness

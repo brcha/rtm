@@ -115,11 +115,21 @@ fn month(ui: &mut Ui, p: &Palette, view_id: egui::Id, selected: Option<NaiveDate
     // Everything here senses `Sense::CLICK` without `FOCUSABLE`, so Tab skips the popup and goes
     // from the date field to the next field.
 
+    // For a finger the rows, the header and Clear are `TOUCH` high; the look stays.
+    let touch = theme::touch(ui);
+    let (header_height, day, footer_height) = if touch {
+        (theme::TOUCH, theme::TOUCH, theme::TOUCH)
+    } else {
+        (HEADER, DAY, FOOTER)
+    };
+    let width = if touch { 7.0 * theme::TOUCH } else { WIDTH };
+
     // Header: ‹ Month Year ›, with the year's up and down arrows shown on hover.
-    let (header, _) = ui.allocate_exact_size(vec2(WIDTH, HEADER), Sense::hover());
+    let (header, _) = ui.allocate_exact_size(vec2(width, header_height), Sense::hover());
     let arrow_color = p.cal_header;
-    let prev = Rect::from_min_size(header.min, vec2(HEADER, HEADER));
-    let next = Rect::from_min_size(header.right_top() - vec2(HEADER, 0.0), vec2(HEADER, HEADER));
+    let arrow_size = egui::Vec2::splat(header_height);
+    let prev = Rect::from_min_size(header.min, arrow_size);
+    let next = Rect::from_min_size(header.right_top() - vec2(header_height, 0.0), arrow_size);
     if arrow_button(ui, view_id.with("prev"), prev, arrow_color, -1.0).clicked() {
         next_view = step(view, -1);
     }
@@ -190,8 +200,8 @@ fn month(ui: &mut Ui, p: &Palette, view_id: egui::Id, selected: Option<NaiveDate
 
     // Weekday row.
     let first = first_weekday_cached();
-    let (row, _) = ui.allocate_exact_size(vec2(WIDTH, WEEKDAYS), Sense::hover());
-    let column = WIDTH / 7.0;
+    let (row, _) = ui.allocate_exact_size(vec2(width, WEEKDAYS), Sense::hover());
+    let column = width / 7.0;
     let mut weekday = first;
     for i in 0..7 {
         let center = Pos2::new(row.left() + column * (i as f32 + 0.5), row.center().y);
@@ -206,15 +216,15 @@ fn month(ui: &mut Ui, p: &Palette, view_id: egui::Id, selected: Option<NaiveDate
     }
 
     // Day grid: six weeks, days of the other months dimmed.
-    let (days, _) = ui.allocate_exact_size(vec2(WIDTH, DAY * 6.0), Sense::hover());
+    let (days, _) = ui.allocate_exact_size(vec2(width, day * 6.0), Sense::hover());
     let today = today();
     for (i, date) in grid(view, first).into_iter().enumerate() {
         let Some(date) = date else { continue };
         let center = Pos2::new(
             days.left() + column * ((i % 7) as f32 + 0.5),
-            days.top() + DAY * ((i / 7) as f32 + 0.5),
+            days.top() + day * ((i / 7) as f32 + 0.5),
         );
-        let cell = Rect::from_center_size(center, vec2(DAY, DAY));
+        let cell = Rect::from_center_size(center, vec2(day, day));
         let response = ui
             .interact(cell, view_id.with(("day", i)), Sense::CLICK)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -258,10 +268,11 @@ fn month(ui: &mut Ui, p: &Palette, view_id: egui::Id, selected: Option<NaiveDate
     }
 
     // Clear empties the field.
-    let (footer, _) = ui.allocate_exact_size(vec2(WIDTH, FOOTER), Sense::hover());
+    let (footer, _) = ui.allocate_exact_size(vec2(width, footer_height), Sense::hover());
+    let inset = if touch { 0.0 } else { 4.0 };
     let clear = ui
         .interact(
-            footer.shrink2(vec2(WIDTH / 2.0 - 30.0, 4.0)),
+            footer.shrink2(vec2(width / 2.0 - 30.0, inset)),
             view_id.with("clear"),
             Sense::CLICK,
         )

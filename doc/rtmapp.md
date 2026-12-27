@@ -15,6 +15,13 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
 - **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide at
   most. The sidebar and dialog widths are set directly; the others follow from the paddings and
   font sizes.
+- **Touch sizes:** in the phone interface every control has a hit area of at least 44 px each way,
+  while its glyph and colours stay: the painted buttons grow around their glyph, text fields, tabs,
+  list-of-open-files rows, menu entries and calendar rows are 44 px high, the title bar stays 50 px,
+  a tab's close button is always drawn, and a tap on the blank part of a list row opens the editor. In a list row the arrow and the checkbox stand close together, so each is about 35 px wide.
+  The docked sidebar's view settings scroll together with the tags. The page's margins, outside and
+  inside its card, are 6 px, so the width goes to the items' text. Words inside an item's text
+  keep the text's size. The window's size never turns these on.
 - **Focus ring:** a 3 px translucent stroke painted outside the input's border.
 - **Dialogs** are built by `theme::dialog` in `theme::dialog_frame` (the edit dialog's frame): as
   wide as they are said to be, or as the window leaves room for (8 px free on each side), and as
