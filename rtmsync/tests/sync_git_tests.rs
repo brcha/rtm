@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use rstest::rstest;
 use rtmsync::{Change, Checked, Error, Identity, Refusal, State, Vcs, check};
 use todotxt::TodoItem;
 
@@ -23,7 +24,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmsync git test {} {name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmsync git test {pid} {call} {name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("no hooks")).unwrap();
     dir
@@ -650,18 +655,16 @@ fn check_finds_the_remote_of_a_clone() {
     );
 }
 
-#[test]
-fn check_finds_a_conflict_before_outside_changes() {
+#[rstest]
+fn check_finds_a_conflict_before_outside_changes(#[values(false, true)] commit_changes: bool) {
     let dir = stopped_rebase("check conflict");
     let todo = dir.join("a/sub/todo.txt");
     assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Modified);
-    for commit_changes in [false, true] {
-        assert_eq!(
-            check(&todo, None, commit_changes).unwrap_err(),
-            Refusal::Conflicted(State::Modified),
-            "commit_changes: {commit_changes}"
-        );
-    }
+    assert_eq!(
+        check(&todo, None, commit_changes).unwrap_err(),
+        Refusal::Conflicted(State::Modified),
+        "commit_changes: {commit_changes}"
+    );
 }
 
 #[test]
@@ -845,16 +848,22 @@ fn a_clone_that_would_be_refused_creates_nothing() {
     };
     assert!(!e.to_string().contains("hunter2"), "{e}");
     assert!(!with_password.exists());
+}
 
-    for (name, email) in [("", "phone@example.com"), ("Phone User", "")] {
-        let nameless = dir.join("nameless");
-        let identity = Identity {
-            name: name.into(),
-            email: email.into(),
-        };
-        assert!(rtmsync::clone(remote, &nameless, &identity).is_err());
-        assert!(!nameless.exists());
-    }
+#[cfg(feature = "linked")]
+#[rstest]
+#[case::without_a_name("", "phone@example.com")]
+#[case::without_an_email("Phone User", "")]
+fn a_clone_without_a_full_identity_creates_nothing(#[case] name: &str, #[case] email: &str) {
+    let dir = remote_and_clones("nameless clone");
+    let remote = dir.join("remote");
+    let nameless = dir.join("nameless");
+    let identity = Identity {
+        name: name.into(),
+        email: email.into(),
+    };
+    assert!(rtmsync::clone(remote.to_str().unwrap(), &nameless, &identity).is_err());
+    assert!(!nameless.exists());
 }
 
 /// A bare `remote` with no commit and a clone `c` of it made by `rtmsync::clone`.
@@ -1087,19 +1096,21 @@ fn set_aside_with_an_uncommitted_change_in_the_way_pushes_nothing() {
     assert_eq!(git(&remote, &["branch", "--list", "rtm-side"]), "");
 }
 
-#[test]
 #[cfg(feature = "linked")]
-fn set_aside_refuses_a_name_that_is_not_a_branch_name() {
+#[rstest]
+#[case::empty("")]
+#[case::with_a_space("a b")]
+#[case::with_two_dots("x..y")]
+#[case::with_a_leading_dash("-x")]
+fn set_aside_refuses_a_name_that_is_not_a_branch_name(#[case] name: &str) {
     let dir = conflicted_clone("set aside bad name");
     let (a, remote) = (dir.join("a"), dir.join("remote"));
     let before = snapshot(&a);
-    for name in ["", "a b", "x..y", "-x"] {
-        let result = Vcs::Git.set_aside(&a.join("sub/todo.txt"), name);
-        assert!(
-            matches!(result, Err(Error::Failed { .. })),
-            "{name:?}: {result:?}"
-        );
-    }
+    let result = Vcs::Git.set_aside(&a.join("sub/todo.txt"), name);
+    assert!(
+        matches!(result, Err(Error::Failed { .. })),
+        "{name:?}: {result:?}"
+    );
     assert_eq!(snapshot(&a), before);
     assert_eq!(git(&remote, &["branch", "--list"]).lines().count(), 1);
 }

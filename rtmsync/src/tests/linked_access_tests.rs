@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
+use rstest::rstest;
 
 /// A provider that gives what it holds and counts how often it was asked.
 #[derive(Default)]
@@ -88,21 +89,21 @@ fn a_token_is_given_with_the_providers_user() {
     assert_eq!((user.as_str(), token.as_str()), ("carol", "the token"));
 }
 
-#[test]
-fn nothing_to_give_is_missing_credentials() {
-    let wrong_kind = Provider {
-        token: Some(("carol", "the token")),
-        ..Provider::default()
-    };
-    for access in [None, Some(&Provider::default()), Some(&wrong_kind)] {
-        let mut asked = Asked::default();
-        let access = access.map(|access| access as &dyn Access);
-        assert!(ask(access, &mut asked, None, CredentialType::SSH_MEMORY).is_none());
-        assert!(matches!(
-            asked.verdict,
-            Some(LinkedError::CredentialsMissing)
-        ));
-    }
+#[rstest]
+#[case::no_provider(None)]
+#[case::an_empty_provider(Some(Provider::default()))]
+#[case::a_provider_of_the_other_kind(Some(Provider {
+    token: Some(("carol", "the token")),
+    ..Provider::default()
+}))]
+fn nothing_to_give_is_missing_credentials(#[case] provider: Option<Provider>) {
+    let mut asked = Asked::default();
+    let access = provider.as_ref().map(|provider| provider as &dyn Access);
+    assert!(ask(access, &mut asked, None, CredentialType::SSH_MEMORY).is_none());
+    assert!(matches!(
+        asked.verdict,
+        Some(LinkedError::CredentialsMissing)
+    ));
 }
 
 #[test]
@@ -149,53 +150,49 @@ fn a_trusted_host_key_is_accepted() {
     assert!(asked.verdict.is_none());
 }
 
-#[test]
-fn an_untrusted_host_key_is_recorded_with_its_fingerprint() {
-    for access in [None, Some(&Provider::default())] {
-        let mut asked = Asked::default();
-        let access = access.map(|access| access as &dyn Access);
-        assert!(!host_key_rule(access, &mut asked, "example.com", &[0; 32]));
-        let Some(LinkedError::UntrustedHostKey(key)) = asked.verdict else {
-            panic!("an untrusted host key is recorded");
-        };
-        assert_eq!(key.host, "example.com");
-        assert_eq!(key.fingerprint, format!("SHA256:{}", "A".repeat(43)));
-    }
+#[rstest]
+#[case::no_provider(None)]
+#[case::a_provider_that_does_not_trust_it(Some(Provider::default()))]
+fn an_untrusted_host_key_is_recorded_with_its_fingerprint(#[case] provider: Option<Provider>) {
+    let mut asked = Asked::default();
+    let access = provider.as_ref().map(|provider| provider as &dyn Access);
+    assert!(!host_key_rule(access, &mut asked, "example.com", &[0; 32]));
+    let Some(LinkedError::UntrustedHostKey(key)) = asked.verdict else {
+        panic!("an untrusted host key is recorded");
+    };
+    assert_eq!(key.host, "example.com");
+    assert_eq!(key.fingerprint, format!("SHA256:{}", "A".repeat(43)));
 }
 
-#[test]
-fn base64_matches_the_rfc_4648_vectors_without_padding() {
-    for (plain, encoded) in [
-        ("", ""),
-        ("f", "Zg"),
-        ("fo", "Zm8"),
-        ("foo", "Zm9v"),
-        ("foob", "Zm9vYg"),
-        ("fooba", "Zm9vYmE"),
-        ("foobar", "Zm9vYmFy"),
-    ] {
-        assert_eq!(base64_unpadded(plain.as_bytes()), encoded);
-    }
-    assert_eq!(base64_unpadded(&[0xfb, 0xff, 0xbf]), "+/+/");
+#[rstest]
+#[case(b"", "")]
+#[case(b"f", "Zg")]
+#[case(b"fo", "Zm8")]
+#[case(b"foo", "Zm9v")]
+#[case(b"foob", "Zm9vYg")]
+#[case(b"fooba", "Zm9vYmE")]
+#[case(b"foobar", "Zm9vYmFy")]
+#[case(&[0xfb, 0xff, 0xbf], "+/+/")]
+fn base64_matches_the_rfc_4648_vectors_without_padding(
+    #[case] plain: &[u8],
+    #[case] encoded: &str,
+) {
+    assert_eq!(base64_unpadded(plain), encoded, "{plain:?}");
 }
 
-#[test]
-fn the_host_key_callback_is_for_remotes_that_are_not_http() {
-    for address in [
-        "ssh://git@example.com/repo.git",
-        "git@example.com:user/repo.git",
-        "git://example.com/repo.git",
-        "/a/local/path",
-    ] {
-        assert!(!is_http(address), "{address}");
-    }
-    for address in [
-        "https://example.com/repo.git",
-        "HTTPS://example.com/repo.git",
-        "http://example.com/repo.git",
-    ] {
-        assert!(is_http(address), "{address}");
-    }
+#[rstest]
+#[case("ssh://git@example.com/repo.git", false)]
+#[case("git@example.com:user/repo.git", false)]
+#[case("git://example.com/repo.git", false)]
+#[case("/a/local/path", false)]
+#[case("https://example.com/repo.git", true)]
+#[case("HTTPS://example.com/repo.git", true)]
+#[case("http://example.com/repo.git", true)]
+fn the_host_key_callback_is_for_remotes_that_are_not_http(
+    #[case] address: &str,
+    #[case] http: bool,
+) {
+    assert_eq!(is_http(address), http, "{address}");
 }
 
 fn error(code: ErrorCode) -> git2::Error {
@@ -252,28 +249,30 @@ fn the_untrusted_host_key_error_names_the_host_and_the_fingerprint() {
     assert!(text.contains(&"A".repeat(43)), "{text}");
 }
 
-#[test]
-fn an_address_with_a_password_is_found() {
-    for address in [
+#[rstest]
+fn an_address_with_a_password_is_found(
+    #[values(
         "https://user:token@example.com/repo.git",
         "ssh://git:secret@example.com/repo.git",
-        "https://:token@example.com/repo.git",
-    ] {
-        assert!(has_password(address), "{address}");
-    }
+        "https://:token@example.com/repo.git"
+    )]
+    address: &str,
+) {
+    assert!(has_password(address), "{address}");
 }
 
-#[test]
-fn an_address_without_a_password_is_not_found() {
-    for address in [
+#[rstest]
+fn an_address_without_a_password_is_not_found(
+    #[values(
         "https://example.com/repo.git",
         "https://token@example.com/repo.git",
         "ssh://git@example.com:22/repo.git",
         "git@example.com:user/repo.git",
         "/a/local/path",
         "https://example.com/a@b:c",
-        "https://[::1]/repo.git",
-    ] {
-        assert!(!has_password(address), "{address}");
-    }
+        "https://[::1]/repo.git"
+    )]
+    address: &str,
+) {
+    assert!(!has_password(address), "{address}");
 }

@@ -3651,6 +3651,7 @@ dependencies = [
  "libssh2-sys",
  "openssl-src",
  "openssl-sys",
+ "rstest",
  "thiserror 2.0.21",
  "todotxt",
 ]

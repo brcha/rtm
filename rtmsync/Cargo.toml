@@ -26,3 +26,7 @@ openssl-sys = "=0.9.118"
 # Named only to pin the versions git2 pulls in.
 libssh2-sys = "=0.3.4"
 openssl-src = "=300.6.1"
+
+[dev-dependencies]
+# Tests that run once per value, without its async support.
+rstest = { version = "0.29", default-features = false }
