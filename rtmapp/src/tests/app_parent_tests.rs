@@ -1,5 +1,6 @@
 use super::support_tests::*;
 use super::*;
+use rstest::rstest;
 
 const PLAN: Uuid = Uuid::from_u128(1);
 const STEP: Uuid = Uuid::from_u128(2);
@@ -48,14 +49,14 @@ fn make_top_level_takes_the_sub_off_and_the_items_below_go_with_the_item() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn make_top_level_changes_nothing_on_a_top_level_item_a_done_item_or_a_missing_one() {
+#[rstest]
+fn make_top_level_changes_nothing_on_a_top_level_item_a_done_item_or_a_missing_one(
+    #[values(0, 3, 4, 99)] index: usize,
+) {
     let dir = temp_dir("parent top level nothing");
     let mut app = app_with(&dir, &tree());
 
-    for index in [0, 3, 4, 99] {
-        app.make_top_level(index);
-    }
+    app.make_top_level(index);
 
     assert_eq!(file_lines(&dir).join("\n") + "\n", tree());
     let _ = std::fs::remove_dir_all(dir);
@@ -326,17 +327,17 @@ fn a_pick_of_the_present_parent_ends_the_mode_and_changes_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_pick_that_cannot_be_the_parent_changes_nothing_and_leaves_the_mode_on() {
+#[rstest]
+fn a_pick_that_cannot_be_the_parent_changes_nothing_and_leaves_the_mode_on(
+    #[values(1, 2, 4, 99)] parent: usize,
+) {
     let dir = temp_dir("parent refused");
     let mut app = app_with(&dir, &tree());
     app.start_move(1, false);
 
     // The item itself, an item below it, a done item and an index out of bounds.
-    for parent in [1, 2, 4, 99] {
-        app.pick_parent(parent);
-        assert_eq!(app.moved_item(), Some(1), "{parent}");
-    }
+    app.pick_parent(parent);
+    assert_eq!(app.moved_item(), Some(1), "{parent}");
 
     assert_eq!(on_disk(&dir), tree());
     let _ = std::fs::remove_dir_all(dir);

@@ -6,7 +6,11 @@ use super::*;
 
 /// A fresh directory whose name contains spaces, under the system temp dir.
 pub(super) fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmapp test {} {name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmapp test {pid} {call} {name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     dir

@@ -2,12 +2,11 @@
 
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::NARROW;
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-
-const NARROW: egui::Vec2 = egui::vec2(360.0, 650.0);
 
 const ERROR: &str = "Could not push to origin: the remote rejected the update because the branch \
                      is protected and needs a pull request first";

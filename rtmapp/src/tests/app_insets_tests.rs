@@ -3,10 +3,13 @@
 
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::{LANDSCAPE, PORTRAIT, each_orientation};
 use egui::accesskit::Role;
 use egui::epaint::MarginF32;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
+use rstest::rstest;
+use rstest_reuse::apply;
 
 fn safe_area(top: f32, bottom: f32) -> egui::SafeAreaInsets {
     egui::SafeAreaInsets(MarginF32 {
@@ -74,9 +77,6 @@ fn the_sidebar_ends_above_the_bottom_inset() {
 }
 
 // Insets on all four sides, as a cutout and a navigation bar leave them in landscape.
-
-const PORTRAIT: egui::Vec2 = egui::vec2(360.0, 650.0);
-const LANDSCAPE: egui::Vec2 = egui::vec2(800.0, 330.0);
 
 fn inset(harness: &mut Harness<'_, App>) {
     harness.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(MarginF32 {
@@ -314,37 +314,33 @@ fn every_dialog_and_popup_stays_inside_the_insets_in_landscape() {
     );
 }
 
-#[test]
-fn the_exit_overlay_stays_inside_the_insets() {
-    for size in [PORTRAIT, LANDSCAPE] {
-        let dir = temp_dir(&format!("ui-insets-exit-{}", size.x));
-        let mut harness = inset_app(&dir, size);
-        harness.state_mut().exit = Some(Exit {
-            held: true,
-            ..Exit::new(Instant::now())
-        });
-        // The spinner repaints every frame.
-        harness.run_steps(3);
-        assert_eq!(floating_inside(&harness), 1, "{size:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
+#[apply(each_orientation)]
+fn the_exit_overlay_stays_inside_the_insets(size: egui::Vec2) {
+    let dir = temp_dir(&format!("ui-insets-exit-{}", size.x));
+    let mut harness = inset_app(&dir, size);
+    harness.state_mut().exit = Some(Exit {
+        held: true,
+        ..Exit::new(Instant::now())
+    });
+    // The spinner repaints every frame.
+    harness.run_steps(3);
+    assert_eq!(floating_inside(&harness), 1, "{size:?}");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_question_about_outside_changes_stays_inside_the_insets() {
-    for size in [PORTRAIT, LANDSCAPE] {
-        let dir = remote_and_clones(&format!("ui-insets-outside-{}", size.x), "Alpha\n");
-        std::fs::write(dir.join("a/todo.txt"), "Alpha\nFrom outside\n").unwrap();
-        let mut harness = synced_harness_in(&dir, size);
-        settle(&mut harness);
-        inset(&mut harness);
-        // The dialog was open before the insets changed, and settles a frame later.
-        harness.run_steps(2);
-        harness.get_by_label("Commit the changes to todo.txt?");
-        controls_across(&harness);
-        assert_eq!(floating_inside(&harness), 1, "{size:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
+#[apply(each_orientation)]
+fn the_question_about_outside_changes_stays_inside_the_insets(size: egui::Vec2) {
+    let dir = remote_and_clones(&format!("ui-insets-outside-{}", size.x), "Alpha\n");
+    std::fs::write(dir.join("a/todo.txt"), "Alpha\nFrom outside\n").unwrap();
+    let mut harness = synced_harness_in(&dir, size);
+    settle(&mut harness);
+    inset(&mut harness);
+    // The dialog was open before the insets changed, and settles a frame later.
+    harness.run_steps(2);
+    harness.get_by_label("Commit the changes to todo.txt?");
+    controls_across(&harness);
+    assert_eq!(floating_inside(&harness), 1, "{size:?}");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

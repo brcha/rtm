@@ -1,5 +1,6 @@
 use super::support_tests::*;
 use super::*;
+use rstest::rstest;
 
 const PARENT: &str = "11111111-1111-4111-8111-111111111111";
 const CHILD: &str = "22222222-2222-4222-8222-222222222222";
@@ -73,37 +74,37 @@ fn an_item_moves_with_its_sub_items() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_target_holding_a_moved_uuid_refuses_the_move() {
+#[rstest]
+#[case::item("item", PARENT)]
+#[case::sub_item("sub-item", CHILD)]
+fn a_target_holding_a_moved_uuid_refuses_the_move(#[case] name: &str, #[case] held: &str) {
     let todo = [
         format!("Plan the trip uuid:{PARENT}"),
         format!("Book the hotel uuid:{CHILD} sub:{PARENT}"),
     ];
-    for (name, held) in [("item", PARENT), ("sub-item", CHILD)] {
-        let dir = temp_dir(&format!("move held {name}"));
-        let report = format!("Report uuid:{held}");
-        let (mut app, work) = two_files(
-            &dir,
-            &format!("{}\n{}\n", todo[0], todo[1]),
-            &format!("{report}\n"),
-        );
+    let dir = temp_dir(&format!("move held {name}"));
+    let report = format!("Report uuid:{held}");
+    let (mut app, work) = two_files(
+        &dir,
+        &format!("{}\n{}\n", todo[0], todo[1]),
+        &format!("{report}\n"),
+    );
 
-        open_editor(&mut app, 0);
-        app.move_item(&work);
+    open_editor(&mut app, 0);
+    app.move_item(&work);
 
-        let form = app.editing.as_ref().expect("the dialog stays open");
-        assert_eq!(
-            form.error.as_deref(),
-            Some(
-                "work.txt already holds an item with the uuid of one of these items; \
-                 nothing was moved."
-            ),
-            "{name}"
-        );
-        assert_eq!(file_lines(&dir), todo);
-        assert_eq!(lines(&work), [report]);
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    let form = app.editing.as_ref().expect("the dialog stays open");
+    assert_eq!(
+        form.error.as_deref(),
+        Some(
+            "work.txt already holds an item with the uuid of one of these items; \
+             nothing was moved."
+        ),
+        "{name}"
+    );
+    assert_eq!(file_lines(&dir), todo);
+    assert_eq!(lines(&work), [report]);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -252,37 +253,38 @@ fn tree() -> String {
     )
 }
 
-#[test]
-fn a_moved_sub_item_arrives_as_a_top_level_item() {
-    for (name, renamed, arrived) in [
-        ("as it was", None, "Book the hotel"),
-        ("renamed", Some("Book a hotel"), "Book a hotel"),
-    ] {
-        let dir = temp_dir(&format!("move middle {name}"));
-        let (mut app, work) = two_files(&dir, &tree(), "Report\n");
+#[rstest]
+#[case::as_it_was("as it was", None, "Book the hotel")]
+#[case::renamed("renamed", Some("Book a hotel"), "Book a hotel")]
+fn a_moved_sub_item_arrives_as_a_top_level_item(
+    #[case] name: &str,
+    #[case] renamed: Option<&str>,
+    #[case] arrived: &str,
+) {
+    let dir = temp_dir(&format!("move middle {name}"));
+    let (mut app, work) = two_files(&dir, &tree(), "Report\n");
 
-        let form = open_editor(&mut app, 3);
-        if let Some(line) = renamed {
-            form.line = line.to_owned();
-        }
-        app.move_item(&work);
-
-        assert_eq!(
-            file_lines(&dir),
-            [format!("Plan the trip uuid:{PARENT}"), "Other".to_owned()],
-            "{name}"
-        );
-        assert_eq!(
-            lines(&work),
-            [
-                "Report".to_owned(),
-                format!("Pay the deposit sub:{CHILD}"),
-                format!("{arrived} uuid:{CHILD}"),
-            ],
-            "{name}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
+    let form = open_editor(&mut app, 3);
+    if let Some(line) = renamed {
+        form.line = line.to_owned();
     }
+    app.move_item(&work);
+
+    assert_eq!(
+        file_lines(&dir),
+        [format!("Plan the trip uuid:{PARENT}"), "Other".to_owned()],
+        "{name}"
+    );
+    assert_eq!(
+        lines(&work),
+        [
+            "Report".to_owned(),
+            format!("Pay the deposit sub:{CHILD}"),
+            format!("{arrived} uuid:{CHILD}"),
+        ],
+        "{name}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

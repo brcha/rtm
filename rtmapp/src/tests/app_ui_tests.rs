@@ -8,6 +8,9 @@ use egui_kittest::kittest::{NodeT, Queryable, by};
 use super::support_tests::tab;
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::each_way_to_close;
+use rstest::rstest;
+use rstest_reuse::apply;
 
 fn today() -> String {
     chrono::Local::now()
@@ -681,26 +684,25 @@ fn settings_saves_the_archive_settings() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn cancel_and_escape_leave_the_config_alone() {
+#[apply(each_way_to_close)]
+fn cancel_and_escape_leave_the_config_alone(escape: bool) {
     let dir = temp_dir("ui-settings-cancel");
     let mut harness = harness(&dir, "Alpha\n", |_| {});
     let before = std::fs::read_to_string(dir.join("config.toml")).unwrap();
-    for close in [None, Some(Key::Escape)] {
-        open_menu(&mut harness);
-        entry(&harness, "Settings…").click();
-        harness.run();
-        harness
-            .get_by_role_and_label(Role::CheckBox, "Sync through the file's repository")
-            .click();
-        harness.run();
-        match close {
-            None => harness.get_by_label("Cancel").click(),
-            Some(key) => harness.key_press(key),
-        }
-        harness.run();
-        assert!(harness.state().settings.is_none());
+    open_menu(&mut harness);
+    entry(&harness, "Settings…").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Sync through the file's repository")
+        .click();
+    harness.run();
+    if escape {
+        harness.key_press(Key::Escape);
+    } else {
+        harness.get_by_label("Cancel").click();
     }
+    harness.run();
+    assert!(harness.state().settings.is_none());
     assert_eq!(
         std::fs::read_to_string(dir.join("config.toml")).unwrap(),
         before
@@ -743,30 +745,29 @@ fn the_settings_shortcut_opens_settings_but_not_over_the_edit_dialog() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn about_shows_the_version_and_the_links_and_closes() {
+#[apply(each_way_to_close)]
+fn about_shows_the_version_and_the_links_and_closes(escape: bool) {
     let dir = temp_dir("ui-about");
     let mut harness = harness(&dir, "Alpha\n", |_| {});
-    for close in [None, Some(Key::Escape)] {
-        open_menu(&mut harness);
-        entry(&harness, "About").click();
-        harness.run();
-        harness.get_by_label(&format!("Version {}", env!("CARGO_PKG_VERSION")));
-        for link in ["Website", "Report a problem", "MIT licence"] {
-            harness.get_by_role_and_label(Role::Link, link);
-        }
-        // The menu's shortcuts are inactive while it is open.
-        harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
-        harness.run();
-        assert!(harness.state().settings.is_none());
-        match close {
-            None => harness.get_by_label("Close").click(),
-            Some(key) => harness.key_press(key),
-        }
-        harness.run();
-        assert!(!harness.state().about);
-        assert!(harness.query_by_label("Website").is_none());
+    open_menu(&mut harness);
+    entry(&harness, "About").click();
+    harness.run();
+    harness.get_by_label(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+    for link in ["Website", "Report a problem", "MIT licence"] {
+        harness.get_by_role_and_label(Role::Link, link);
     }
+    // The menu's shortcuts are inactive while it is open.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run();
+    assert!(harness.state().settings.is_none());
+    if escape {
+        harness.key_press(Key::Escape);
+    } else {
+        harness.get_by_label("Close").click();
+    }
+    harness.run();
+    assert!(!harness.state().about);
+    assert!(harness.query_by_label("Website").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -814,30 +815,28 @@ fn pick_theme(harness: &mut Harness<'_, App>, label: &str) {
     harness.run();
 }
 
-#[test]
-fn the_theme_changes_on_click_and_cancel_reverts_it() {
+#[apply(each_way_to_close)]
+fn the_theme_changes_on_click_and_cancel_reverts_it(escape: bool) {
     let dir = temp_dir("ui-theme-cancel");
     let mut harness = harness(&dir, "Alpha\n", |_| {});
     let saved = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     // Headless, Follow system is dark.
     assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
-    for escape in [false, true] {
-        open_settings(&mut harness);
-        pick_theme(&mut harness, "Light");
-        assert_eq!(harness.ctx.theme(), egui::Theme::Light, "before Save");
-        if escape {
-            harness.key_press(Key::Escape);
-        } else {
-            harness.get_by_label("Cancel").click();
-        }
-        harness.run();
-        assert!(harness.query_by_label("Settings").is_none());
-        assert_eq!(harness.ctx.theme(), egui::Theme::Dark, "escape: {escape}");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
-            saved
-        );
+    open_settings(&mut harness);
+    pick_theme(&mut harness, "Light");
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light, "before Save");
+    if escape {
+        harness.key_press(Key::Escape);
+    } else {
+        harness.get_by_label("Cancel").click();
     }
+    harness.run();
+    assert!(harness.query_by_label("Settings").is_none());
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark, "escape: {escape}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        saved
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2467,8 +2466,15 @@ fn add_sub_item_is_disabled_on_a_done_item_and_move_to_and_delete_are_not() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn make_sub_item_of_and_make_top_level_item_are_offered_where_they_apply() {
+#[rstest]
+#[case::top_level("Plan", true, false)]
+#[case::sub_item("Step", true, true)]
+#[case::done("Done", false, false)]
+fn make_sub_item_of_and_make_top_level_item_are_offered_where_they_apply(
+    #[case] text: &str,
+    #[case] sub_of: bool,
+    #[case] top_level: bool,
+) {
     let dir = temp_dir("ui-pick-menu");
     let uuid = "11111111-1111-4111-8111-111111111111";
     let contents = format!(
@@ -2476,29 +2482,21 @@ fn make_sub_item_of_and_make_top_level_item_are_offered_where_they_apply() {
     );
     let mut harness = harness(&dir, &contents, |config| config.show_completed_items = true);
 
-    for (text, sub_of, top_level) in [
-        ("Plan", true, false),
-        ("Step", true, true),
-        ("Done", false, false),
-    ] {
-        harness
-            .get_by_role_and_label(Role::Label, text)
-            .click_secondary();
-        harness.run();
-        harness.get_by_role_and_label(Role::Button, "Delete");
-        assert_eq!(
-            harness.query_by_label("Make sub-item of…").is_some(),
-            sub_of,
-            "{text}"
-        );
-        assert_eq!(
-            harness.query_by_label("Make top-level item").is_some(),
-            top_level,
-            "{text}"
-        );
-        harness.key_press(Key::Escape);
-        harness.run();
-    }
+    harness
+        .get_by_role_and_label(Role::Label, text)
+        .click_secondary();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Delete");
+    assert_eq!(
+        harness.query_by_label("Make sub-item of…").is_some(),
+        sub_of,
+        "{text}"
+    );
+    assert_eq!(
+        harness.query_by_label("Make top-level item").is_some(),
+        top_level,
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3077,55 +3075,58 @@ fn tab_and_enter_pick_a_row_by_keyboard() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothing() {
+#[rstest]
+#[case::over_blank("blank", 20.0)]
+#[case::over_text("text", 26.0)]
+fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothing(
+    #[case] name: &str,
+    #[case] down: f32,
+) {
     let contents = "Alpha\nBeta with a description long enough to lie under the menu\nGamma\n";
     // Low in the first row, so the entry lies over the second once the line shifts the list down:
-    // over its blank part, then over its text.
-    for (name, down) in [("blank", 20.0), ("text", 26.0)] {
-        let dir = temp_dir(&format!("ui-pick-double-{name}"));
-        // Frames 20 ms apart, so two clicks a few frames apart are a double-click.
-        let mut harness = harness_stepping(&dir, contents, closed_url(), WIDE, 0.02, |_| {});
-        let alpha = harness.get_by_role_and_label(Role::Label, "Alpha").rect();
-        right_click_at(
-            &harness,
-            egui::pos2(alpha.center().x, alpha.center().y + down),
-        );
-        harness.run();
-        let entry = harness
-            .get_by_role_and_label(Role::Button, "Make sub-item of…")
-            .rect();
-        harness.event(egui::Event::PointerMoved(entry.center()));
+    // over its blank part in one case, over its text in the other.
+    let dir = temp_dir(&format!("ui-pick-double-{name}"));
+    // Frames 20 ms apart, so two clicks a few frames apart are a double-click.
+    let mut harness = harness_stepping(&dir, contents, closed_url(), WIDE, 0.02, |_| {});
+    let alpha = harness.get_by_role_and_label(Role::Label, "Alpha").rect();
+    right_click_at(
+        &harness,
+        egui::pos2(alpha.center().x, alpha.center().y + down),
+    );
+    harness.run();
+    let entry = harness
+        .get_by_role_and_label(Role::Button, "Make sub-item of…")
+        .rect();
+    harness.event(egui::Event::PointerMoved(entry.center()));
+    harness.step();
+    // The right click and the first click of the double-click would make a triple-click.
+    for _ in 0..20 {
         harness.step();
-        // The right click and the first click of the double-click would make a triple-click.
-        for _ in 0..20 {
-            harness.step();
-        }
-
-        click_at(&harness, entry.center());
-        harness.step();
-        harness.step();
-        let beta = harness.get_by_role_and_label(Role::Label, contents.lines().nth(1).unwrap());
-        let row = beta.rect().expand2(egui::vec2(0.0, 10.0));
-        assert!(row.contains(entry.center()), "{name}: {row:?} {entry:?}");
-        if name == "text" {
-            assert!(beta.rect().contains(entry.center()), "{name}");
-        }
-        click_at(&harness, entry.center());
-        harness.step();
-        // A third click in a row is no pick either.
-        click_at(&harness, entry.center());
-        harness.step();
-        harness.run();
-
-        harness.get_by_label("Click the new parent of Alpha");
-        assert_eq!(
-            file_lines(&dir),
-            contents.lines().collect::<Vec<_>>(),
-            "{name}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
     }
+
+    click_at(&harness, entry.center());
+    harness.step();
+    harness.step();
+    let beta = harness.get_by_role_and_label(Role::Label, contents.lines().nth(1).unwrap());
+    let row = beta.rect().expand2(egui::vec2(0.0, 10.0));
+    assert!(row.contains(entry.center()), "{name}: {row:?} {entry:?}");
+    if name == "text" {
+        assert!(beta.rect().contains(entry.center()), "{name}");
+    }
+    click_at(&harness, entry.center());
+    harness.step();
+    // A third click in a row is no pick either.
+    click_at(&harness, entry.center());
+    harness.step();
+    harness.run();
+
+    harness.get_by_label("Click the new parent of Alpha");
+    assert_eq!(
+        file_lines(&dir),
+        contents.lines().collect::<Vec<_>>(),
+        "{name}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

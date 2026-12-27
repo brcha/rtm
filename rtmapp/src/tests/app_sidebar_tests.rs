@@ -1,5 +1,6 @@
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::NARROW;
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -77,8 +78,6 @@ fn a_selected_tag_removed_from_the_file_leaves_the_selection_while_the_sidebar_i
     assert_eq!(rows(&harness), ["Write the report", "Call the client"]);
     let _ = std::fs::remove_dir_all(dir);
 }
-
-const NARROW: egui::Vec2 = egui::vec2(360.0, 650.0);
 
 fn narrow(dir: &Path, config: impl FnOnce(&mut AppConfig)) -> Harness<'static, App> {
     harness_in(dir, TAGGED, closed_url(), NARROW, config)
