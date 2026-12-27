@@ -15,14 +15,22 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
 - **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide at
   most. The sidebar and dialog widths are set directly; the others follow from the paddings and
   font sizes.
+- **Touch sizes:** in the phone interface every control has a hit area of at least 44 px each way,
+  while its glyph and colours stay: the painted buttons grow around their glyph, text fields, tabs,
+  list-of-open-files rows, menu entries and calendar rows are 44 px high, the title bar stays 50 px,
+  a tab's close button is always drawn, and a tap on the blank part of a list row opens the editor. In a list row the arrow and the checkbox stand close together, so each is about 35 px wide.
+  The docked sidebar's view settings scroll together with the tags. The page's margins, outside and
+  inside its card, are 6 px, so the width goes to the items' text. Words inside an item's text
+  keep the text's size. The window's size never turns these on.
 - **Focus ring:** a 3 px translucent stroke painted outside the input's border.
 - **Dialogs** are built by `theme::dialog` in `theme::dialog_frame` (the edit dialog's frame): as
   wide as they are said to be, or as the window leaves room for (8 px free on each side), and as
   tall as their contents, or as the window leaves room for (8 px free above and below), where
-  they scroll; Tab scrolls to the field it reaches. The questions (Git or Pijul, outside changes,
-  untracked, closing a tab) go through `theme::question`: a bold title, a muted explanation, and
-  the buttons on the right with the main answer rightmost. Where the edit dialog is narrower than
-  452 px, its trash button and Move to stand in a row above Save and Cancel.
+  they scroll. A dialog scrolls to the field Tab reaches, and again to the focused field when it
+  gets less room, as when a phone's keyboard opens. The questions (Git or Pijul, outside
+  changes, untracked, closing a tab) go through `theme::question`: a bold title, a muted
+  explanation, and the buttons on the right with the main answer rightmost. Where the edit dialog
+  is narrower than 452 px, its trash button and Move to stand in a row above Save and Cancel.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
@@ -39,15 +47,18 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   a narrow window never changes the saved `sidebar_hidden`. 360 px is the narrowest width the
   window supports. The title bar's menu, sidebar, Sync now and count buttons are never left out,
   and the update notice's text wraps.
-- **Narrow title and open files:** below the same width there is no tab strip. A button at the right
-  end of the title bar shows the number of open files, 0 included, and opens a dialog with one row
-  per file: its name (selected for the shown one, red while it has an error), a ⋮ button with Rename
-  tab and Archive Settings…, and a ×, which asks as a tab's does and then returns to the dialog.
-  Below the rows are New File… and Load File…, or Files… where `mobile` is on, and Done; Escape, a
-  click outside and widening the window close it too. The title is the shown file's name, red while
-  the file has an error. It gives way to the sync status, which counts with at most 120 px, but
-  keeps 80 px, so beside a long status the status is cut shorter (its full text on hover). With no
-  file open the title is "Rusty Todo.txt Manager", or "RTM" when that does not fit.
+- **Narrow title and open files:** below the same width, and in a window lower than 240 px, as a
+  phone's in landscape with its keyboard open, there is no tab strip. A window that low also halves
+  the space around and inside the page. A button at the right end of the title bar shows the number
+  of open files, 0 included, and opens a dialog with one row per file: its name (selected for the
+  shown one, red while it has an error), a ⋮ button with Rename tab and Archive Settings…, and a ×,
+  which asks as a tab's does and then returns to the dialog. Below the rows are New File… and Load
+  File…, or Files… where `mobile` is on, and Done; Escape, a click outside and widening the window
+  close it too. A change of height alone neither closes it nor ends a tab rename: a phone's keyboard
+  opens and closes with both. The title is the shown file's name, red while the file has an error.
+  It gives way to the sync status, which counts with at most 120 px, but keeps 80 px, so beside a
+  long status the status is cut shorter (its full text on hover). With no file open the title is
+  "Rusty Todo.txt Manager", or "RTM" when that does not fit.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
   without connector lines, up to half the row's width. Every row leaves a 24 px column before its
   checkbox, also in a file without sub-items, so the list starts further right than in 0.1.x. The
@@ -80,7 +91,8 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first
   day, month arrows, the mouse wheel stepping the year and English names; its grid has no keyboard
-  navigation.
+  navigation. In a window too low for it, it scrolls. In the phone interface a date field opens no
+  keyboard, so a date is picked; one can still be typed in the Line field, as `due:` or `t:`.
 - **egui's limits:**
   - egui has no font weights: Inter Regular is the text face and SemiBold is the `bold` family
     (title, headings, priorities); labels are regular.
@@ -216,14 +228,19 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul. The UI differences go through
   `App::mobile`.
 - **Typing** is ASCII only on NativeActivity; pasting comes later.
+- **Keyboard:** NativeActivity has no view that edits text, and a keyboard then shows the rows it
+  keeps for unknown input, such as a number row. `KeyboardTarget` holds the focus and declares a
+  text field. It hands what the keyboard composes or commits on as key events, one character at a
+  time, and `MainActivity` keeps the keyboard closed at start.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends
   the process, so every start is a new one. A write that is still running is cut; a save is
   atomic, so the file is the old or the new one. Once the Android build syncs, a running sync
   must finish first.
-- **Window insets:** the activity reports the system bars and the display cutout through the
-  native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them and paints the bars.
+- **Window insets:** the activity reports the system bars, the display cutout and the open
+  keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
+  and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.

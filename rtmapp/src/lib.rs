@@ -22,3 +22,7 @@ mod update;
 
 #[cfg(not(target_os = "android"))]
 pub use desktop::run;
+
+#[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod fixtures;

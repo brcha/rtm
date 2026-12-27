@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 fn temp_path(name: &str) -> PathBuf {
     std::env::temp_dir()
@@ -60,20 +61,17 @@ fn file_with_only_file_name() {
     assert!(config.files.is_empty(), "parsing alone does not migrate");
 }
 
-#[test]
-fn only_beta_is_the_beta_channel() {
-    for (channel, beta) in [
-        ("beta", true),
-        ("stable", false),
-        ("Beta", false),
-        ("nightly", false),
-    ] {
-        let config = AppConfig {
-            update_channel: channel.into(),
-            ..AppConfig::default()
-        };
-        assert_eq!(config.beta(), beta, "{channel}");
-    }
+#[rstest]
+#[case("beta", true)]
+#[case("stable", false)]
+#[case("Beta", false)]
+#[case("nightly", false)]
+fn only_beta_is_the_beta_channel(#[case] channel: &str, #[case] beta: bool) {
+    let config = AppConfig {
+        update_channel: channel.into(),
+        ..AppConfig::default()
+    };
+    assert_eq!(config.beta(), beta, "{channel}");
 }
 
 #[test]
@@ -114,19 +112,19 @@ fn a_missing_file_gives_defaults() {
     assert_eq!(AppConfig::load(&path).unwrap(), AppConfig::default());
 }
 
-#[test]
-fn a_file_that_does_not_parse_is_an_error_naming_it() {
-    let path = temp_path("invalid");
+#[rstest]
+#[case::not_toml(
+    "invalid-toml",
+    "[[files]]\npath = \"/home/user/todo.txt\"\nthis is = = not toml\n"
+)]
+#[case::negative_interval("invalid-interval", "sync_interval_minutes = -5\n")]
+fn a_file_that_does_not_parse_is_an_error_naming_it(#[case] name: &str, #[case] text: &str) {
+    let path = temp_path(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    for text in [
-        "[[files]]\npath = \"/home/user/todo.txt\"\nthis is = = not toml\n",
-        "sync_interval_minutes = -5\n",
-    ] {
-        std::fs::write(&path, text).unwrap();
-        let error = AppConfig::load(&path).unwrap_err();
-        assert!(error.starts_with(&path.display().to_string()), "{error}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    }
+    std::fs::write(&path, text).unwrap();
+    let error = AppConfig::load(&path).unwrap_err();
+    assert!(error.starts_with(&path.display().to_string()), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     cleanup(&path);
 }
 

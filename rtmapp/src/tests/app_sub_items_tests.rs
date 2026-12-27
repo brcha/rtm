@@ -1,5 +1,6 @@
 use super::support_tests::*;
 use super::*;
+use rstest::rstest;
 
 const UUID: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -217,17 +218,17 @@ fn two_changes_redone_in_order_on_a_list_read_again_link_under_one_uuid() {
     assert_eq!(again.items.len(), 3);
 }
 
-#[test]
-fn a_change_whose_parent_changed_or_was_completed_is_not_redone() {
+#[rstest]
+#[case::edited("Plan, edited")]
+#[case::completed("x 2026-01-02 2026-01-01 Plan")]
+fn a_change_whose_parent_changed_or_was_completed_is_not_redone(#[case] line: &str) {
     let original = library(&["Plan"]);
     let change = add_sub(&original, 0, "One", Uuid::new_v4());
 
-    for line in ["Plan, edited", "x 2026-01-02 2026-01-01 Plan"] {
-        let mut changed = library(&[line]);
-        let before = changed.clone();
-        assert!(!change.redo(&mut changed));
-        assert_eq!(changed, before);
-    }
+    let mut changed = library(&[line]);
+    let before = changed.clone();
+    assert!(!change.redo(&mut changed));
+    assert_eq!(changed, before);
 }
 
 #[test]

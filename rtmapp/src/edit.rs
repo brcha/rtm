@@ -348,10 +348,15 @@ const WIDTH: f32 = 452.0;
 /// button, Escape or a click outside the dialog,
 /// `AskDelete` on the trash button and `Delete` once the deletion is confirmed, `AskMove` on a file
 /// picked under Move to and `Move` once the move is confirmed.
-pub fn show(ctx: &egui::Context, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
+pub fn show(
+    ctx: &egui::Context,
+    p: &Palette,
+    form: &mut EditForm,
+    mobile: bool,
+) -> Option<Outcome> {
     let mut outcome = None;
     let modal = theme::dialog(ctx, p, "edit-dialog", WIDTH, |ui| {
-        outcome = form_ui(ui, p, form);
+        outcome = form_ui(ui, p, form, mobile);
         form.sync();
     });
     // Escape or a click on the backdrop.
@@ -361,7 +366,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, form: &mut EditForm) -> Option<Out
     outcome
 }
 
-fn form_ui(ui: &mut Ui, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
+fn form_ui(ui: &mut Ui, p: &Palette, form: &mut EditForm, mobile: bool) -> Option<Outcome> {
     ui.spacing_mut().item_spacing = egui::vec2(16.0, 16.0);
     ui.label(
         RichText::new("Edit Item")
@@ -379,7 +384,14 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
                 group(&mut c[0], "Priority", |ui, label| {
                     priority_combo(ui, p, &mut form.priority, label)
                 });
-                submit |= date_field(&mut c[1], p, "Due Date", &mut form.due, "Select due date");
+                submit |= date_field(
+                    &mut c[1],
+                    p,
+                    "Due Date",
+                    &mut form.due,
+                    "Select due date",
+                    mobile,
+                );
             });
             ui.columns(2, |c| {
                 submit |= field(
@@ -395,6 +407,7 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut EditForm) -> Option<Outcome> {
                     "Threshold",
                     &mut form.threshold,
                     "Select threshold",
+                    mobile,
                 );
             });
             submit |= field(
@@ -505,6 +518,8 @@ fn move_to(ui: &mut Ui, targets: &[MoveTarget]) -> Option<MoveTarget> {
     let button = theme::secondary_button(ui, "Move to…");
     let mut picked = None;
     let shown = egui::Popup::menu(&button).show(|ui| {
+        // A short name is still wide enough for a finger.
+        ui.set_min_width(theme::hit_size(ui, egui::Vec2::ZERO).x);
         for target in targets {
             if ui.button(&target.name).clicked() {
                 picked = Some(target.clone());
@@ -539,10 +554,21 @@ fn field(ui: &mut Ui, p: &Palette, label: &str, text: &mut String, hint: &str) -
     })
 }
 
-/// A labelled date field with the calendar popup. Returns whether Enter was pressed in it.
-fn date_field(ui: &mut Ui, p: &Palette, label: &str, text: &mut String, hint: &str) -> bool {
+/// A labelled date field with the calendar popup. Returns whether Enter was pressed in it. Where
+/// `mobile` is on it asks for no keyboard, which would leave the calendar no room but the field's.
+fn date_field(
+    ui: &mut Ui,
+    p: &Palette,
+    label: &str,
+    text: &mut String,
+    hint: &str,
+    mobile: bool,
+) -> bool {
     group(ui, label, |ui, label| {
         let response = calendar::date_field(ui, p, text, hint).labelled_by(label);
+        if mobile && response.has_focus() {
+            ui.ctx().output_mut(|o| o.ime = None);
+        }
         response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
     })
 }

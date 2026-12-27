@@ -55,6 +55,9 @@ const LOAD_FILE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 /// Below this window width the sidebar opens over the list instead of beside it.
 const NARROW_WIDTH: f32 = 600.0;
+/// Below this height the tab strip gives way to the title, leaving the add row room above a
+/// phone's keyboard.
+const LOW_HEIGHT: f32 = 240.0;
 const SETTINGS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 const QUIT: egui::KeyboardShortcut =
@@ -85,6 +88,8 @@ pub struct App {
     archive_settings: Option<ArchiveForm>,
     /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
     file_list: Option<FilesForm>,
+    /// The window is under `LOW_HEIGHT`, as of the last frame that acted on its height.
+    low: bool,
     /// Whether the list of open files that stands in for the tab strip of a narrow window is open.
     chooser: bool,
     /// The About dialog is open.
@@ -124,7 +129,7 @@ pub struct App {
     locks: LockDir,
     /// The platform has no file dialogs, no keyboard shortcuts and no Quit.
     mobile: bool,
-    /// How much of the window lies under system bars; zero until the platform reports.
+    /// How much of the window lies under system bars or the keyboard; zero until reported.
     insets: Arc<Insets>,
 }
 
@@ -316,6 +321,7 @@ impl App {
             settings: None,
             archive_settings: None,
             file_list: None,
+            low: false,
             chooser: false,
             about: false,
             confirm_close: None,
@@ -2083,7 +2089,10 @@ impl App {
                 job.wrap.break_anywhere = true;
                 ui.add(egui::Label::new(job));
             });
-        let mut chosen = self.filters(ui, p);
+        // A finger's rows are too tall to keep the view settings still, so they scroll with the
+        // tags.
+        let touch = theme::touch(ui);
+        let mut chosen = !touch && self.filters(ui, p);
         let count = self.library().map_or(0, TodoLibrary::item_count);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
@@ -2094,7 +2103,15 @@ impl App {
             // Above the footer, which is laid out first, so a long list scrolls instead of
             // pushing it off the panel.
             chosen |= ui
-                .with_layout(Layout::top_down(Align::Min), |ui| self.tags(ui, p))
+                .with_layout(Layout::top_down(Align::Min), |ui| {
+                    if !touch {
+                        return self.tags(ui, p, true);
+                    }
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.filters(ui, p) | self.tags(ui, p, false))
+                        .inner
+                })
                 .inner;
         });
         chosen
@@ -2109,7 +2126,7 @@ impl App {
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(Frame::new().fill(p.panel).inner_margin(16.0))
-            .backdrop_color(Color32::from_black_alpha(128))
+            .backdrop_color(theme::BACKDROP)
             .show(ctx, |ui| {
                 // The panel's 220 px less its margins. The height is set, since the footer is laid
                 // out from the bottom and an area that sizes itself has none.
@@ -2156,7 +2173,7 @@ impl App {
     /// whose collapsed state is saved like the view settings. A click on a tag toggles it in the
     /// shown file's selection, which filters the list; Clear filter empties it. Returns whether
     /// one of those happened; a click on a section header is not a choice.
-    fn tags(&mut self, ui: &mut Ui, p: &Palette) -> bool {
+    fn tags(&mut self, ui: &mut Ui, p: &Palette, scroll: bool) -> bool {
         // The file, not `file_mut`, so the config stays borrowable beside it.
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return false;
@@ -2203,6 +2220,7 @@ impl App {
         let (mut project, mut context) = (None, None);
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
+            .vscroll(scroll)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if count > 0 {
@@ -2532,7 +2550,8 @@ impl App {
                     ui.disable();
                 }
                 // Room for the cross after the text, which is cut to what is left.
-                let room = ui.available_width() - 16.0 - ui.spacing().item_spacing.x;
+                let close = theme::hit_size(ui, egui::Vec2::splat(16.0)).x;
+                let room = ui.available_width() - close - ui.spacing().item_spacing.x;
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     let text = RichText::new(text).size(11.9).color(p.muted);
@@ -2553,7 +2572,7 @@ impl App {
                 ui.disable();
             }
             // Lines the button up with the input.
-            ui.spacing_mut().interact_size.y = 38.0;
+            ui.spacing_mut().interact_size.y = if theme::touch(ui) { theme::TOUCH } else { 38.0 };
             submit |= theme::success_button(ui, "Add").clicked();
             let input = theme::text_input(
                 ui,
@@ -2745,16 +2764,28 @@ impl App {
         }
     }
 
+    /// The space around and inside the page: slim on a phone, whose width goes to the items'
+    /// text; elsewhere halved in a low window, so the whole add row stays above a keyboard.
+    fn page_margin(&self) -> f32 {
+        if self.mobile {
+            6.0
+        } else if self.low {
+            8.0
+        } else {
+            16.0
+        }
+    }
+
     /// The page of the shown file (its lines, the add row and the list), under the tab strip
-    /// unless the window is `narrow`.
+    /// unless the window is `compact`.
     fn tabs_and_page(
         &mut self,
         ui: &mut Ui,
         p: &Palette,
         files_enabled: bool,
-        narrow: bool,
+        compact: bool,
     ) -> Option<Clicked> {
-        let strip = (!narrow).then(|| {
+        let strip = (!compact).then(|| {
             let mut renaming = self.renaming.take();
             let strip = self.tab_strip(ui, p, files_enabled, renaming.as_mut());
             // Applied before the click: a click elsewhere ends the edit in the frame it happens.
@@ -2773,7 +2804,7 @@ impl App {
                     .fill(p.panel)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(6.0)
-                    .inner_margin(16.0)
+                    .inner_margin(self.page_margin())
                     .show(ui, |ui| self.content(ui, p, files_enabled))
                     .inner
             })
@@ -2812,7 +2843,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for file in &self.files {
-                    let size = egui::vec2(ui.available_width(), 32.0);
+                    let height = if theme::touch(ui) { theme::TOUCH } else { 32.0 };
+                    let size = egui::vec2(ui.available_width(), height);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         // Always drawn: a touch screen has no pointer to show it under.
                         let close = ui.add_enabled_ui(self.can_close(file), |ui| {
@@ -2836,15 +2868,16 @@ impl App {
                         if let Some(menu) = &menu {
                             ui.ctx().set_sublayer(ui.layer_id(), menu.response.layer_id);
                         }
-                        let room = egui::vec2(ui.available_width(), 32.0);
+                        let room = egui::vec2(ui.available_width(), height);
                         if let Some((_, text)) = renaming
                             .as_deref_mut()
                             .filter(|renaming| file.is(&renaming.0))
                         {
                             let (rect, _) = ui.allocate_exact_size(room, egui::Sense::hover());
+                            let field_height = if theme::touch(ui) { height } else { 22.0 };
                             let field = egui::Rect::from_center_size(
                                 rect.center(),
-                                egui::vec2(rect.width(), 22.0),
+                                egui::vec2(rect.width(), field_height),
                             );
                             let font = egui::FontId::proportional(12.6);
                             let end = rename_field(ui, field, text, &file.path, font);
@@ -3460,6 +3493,33 @@ impl OpenFile {
     }
 }
 
+/// egui asks for a keyboard only while the focused field is in view, and a phone's keyboard takes
+/// that view: without this it closes, gives the room back and opens again, without end.
+fn keep_keyboard(ctx: &egui::Context) {
+    type Asked = (Option<egui::Id>, egui::output::IMEOutput, bool);
+    let key = egui::Id::unique("keyboard");
+    let focused = ctx.memory(|m| m.focused());
+    if let Some(ime) = ctx.output(|o| o.ime) {
+        ctx.data_mut(|d| d.insert_temp(key, (focused, ime, false)));
+        return;
+    }
+    let Some((field, ime, kept)) = ctx.data(|d| d.get_temp::<Asked>(key)) else {
+        return;
+    };
+    if focused.is_some() && focused == field {
+        let ime = egui::output::IMEOutput {
+            should_interrupt_composition: false,
+            ..ime
+        };
+        ctx.output_mut(|o| o.ime = Some(ime));
+        // egui drops the focus of a field that is gone only after its frame: look once more.
+        if !kept {
+            ctx.data_mut(|d| d.insert_temp(key, (field, ime, true)));
+            ctx.request_repaint();
+        }
+    }
+}
+
 impl eframe::App for App {
     /// Writes and commits the pending changes and syncs once more, within a few seconds.
     fn on_exit(&mut self) {
@@ -3494,22 +3554,73 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
-    /// The page, inside the part of the window the system bars leave. The rest is painted in the
-    /// colours of the header above and the page below.
+    /// The page, inside the part of the window the system bars and the keyboard leave. The strips
+    /// around it take the colors of the bars they continue, and the page's color elsewhere.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Set before anything is drawn; the root `ui` has copied the style already.
+        let size = if self.mobile {
+            egui::Vec2::splat(theme::TOUCH)
+        } else {
+            egui::Spacing::default().interact_size
+        };
+        if ui.spacing().interact_size != size {
+            ctx.all_styles_mut(|style| style.spacing.interact_size = size);
+            ui.spacing_mut().interact_size = size;
+        }
         let content = ctx.content_rect();
         if content == ctx.viewport_rect() {
-            return self.show(ui, frame);
+            self.show(ui, frame);
+            keep_keyboard(&ctx);
+            return;
         }
         let p = theme::palette(ui);
         let window = ctx.viewport_rect();
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
         painter.rect_filled(window, 0.0, p.bg);
-        painter.rect_filled(window.with_max_y(content.top()), 0.0, p.header);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            self.show(ui, frame)
-        });
+        // Reserved under the page, and filled once it is known where the bars are.
+        let header = painter.add(egui::Shape::Noop);
+        let line = painter.add(egui::Shape::Noop);
+        let sidebar = painter.add(egui::Shape::Noop);
+        let bars = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                self.show(ui, frame)
+            })
+            .inner;
+        let top = window.with_max_y(bars.header_bottom);
+        painter.set(header, egui::Shape::rect_filled(top, 0.0, p.header));
+        // The title bar's own line stops at the content's sides.
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let y = bars.header_bottom - 0.5;
+        // Cut where the page covers the content's part.
+        let line_shape = egui::Shape::hline(window.x_range(), y, stroke);
+        painter.with_clip_rect(top).set(line, line_shape);
+        if let Some(sidebar_top) = bars.sidebar_top {
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(window.left(), sidebar_top),
+                egui::pos2(content.left(), window.bottom()),
+            );
+            painter.set(sidebar, egui::Shape::rect_filled(strip, 0.0, p.panel));
+        }
+        // A modal's backdrop covers the content only.
+        if self.modal_open() || self.sidebar_open || self.exit_held() {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("strip shade"));
+            let mut shade = ctx.layer_painter(layer);
+            // A layer painter is clipped to the content.
+            shade.set_clip_rect(window);
+            let sides = window
+                .with_min_y(content.top())
+                .with_max_y(content.bottom());
+            for strip in [
+                window.with_max_y(content.top()),
+                window.with_min_y(content.bottom()),
+                sides.with_max_x(content.left()),
+                sides.with_min_x(content.right()),
+            ] {
+                shade.rect_filled(strip, 0.0, theme::BACKDROP);
+            }
+        }
+        keep_keyboard(&ctx);
     }
 
     /// Hands the platform's insets to egui as the safe area, in points. Before the first report
@@ -3537,10 +3648,17 @@ impl eframe::App for App {
 
 impl App {
     /// The header, the sidebar and the page, in the area `ui` covers.
-    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Bars {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
-        let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
+        let size = ui.ctx().content_rect().size();
+        let narrow = size.x < NARROW_WIDTH;
+        // A tab rename and the chooser open and close a phone's keyboard, which must not take them.
+        if self.renaming.is_none() && !self.chooser {
+            self.low = size.y < LOW_HEIGHT;
+        }
+        // No tab strip: the title names the shown file and the chooser lists the files.
+        let compact = narrow || self.low;
         // The chooser stays out of a frame that began with the close question, so the input that
         // answers it never reaches the chooser.
         let closing = self.confirm_close.is_some();
@@ -3584,7 +3702,7 @@ impl App {
             .file()
             .is_some_and(|file| file.library.is_some() && file.broken_links().is_none());
         self.prune_selection();
-        let clicked = egui::Panel::top("header")
+        let header = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
@@ -3597,13 +3715,14 @@ impl App {
                     ui,
                     p,
                     (status.as_ref(), sync_button),
-                    narrow.then(|| (self.files.len(), self.file())),
+                    compact.then(|| (self.files.len(), self.file())),
                     enabled,
                     sidebar,
                     self.mobile,
                 )
-            })
-            .inner;
+            });
+        let header_bottom = header.response.rect.bottom();
+        let clicked = header.inner;
         let ctx = ui.ctx().clone();
         match clicked.or_else(|| self.shortcut(&ctx).map(HeaderAction::Menu)) {
             Some(HeaderAction::Sync) => self.sync_now(Instant::now()),
@@ -3633,8 +3752,9 @@ impl App {
         if !narrow || held || self.modal_open() {
             self.sidebar_open = false;
         }
-        // A wide window has the tabs instead; a narrow one shows a name field in the chooser only.
-        if !narrow {
+        // The tab strip stands in for the chooser; without the strip a name field shows in the
+        // chooser only.
+        if !compact {
             self.chooser = false;
         } else if !self.chooser {
             self.renaming = None;
@@ -3658,12 +3778,16 @@ impl App {
                     Stroke::new(1.0, p.border),
                 );
             });
+        let bars = Bars {
+            header_bottom,
+            sidebar_top: sidebar_shown.then_some(below.top()),
+        };
         if self.sidebar_open {
             self.sidebar_over_list(ui.ctx(), p, below);
         }
         let clicked = egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(16.0))
-            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled, narrow))
+            .frame(Frame::new().fill(p.bg).inner_margin(self.page_margin()))
+            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled, compact))
             .inner;
         match clicked {
             Some(Clicked::Tab(action)) => self.tab_action(action, &ctx, frame),
@@ -3707,7 +3831,7 @@ impl App {
         }
         if held {
             exit_overlay(ui.ctx());
-            return;
+            return bars;
         }
         self.vcs_question(&ui.ctx().clone(), p);
         self.sync_question(&ui.ctx().clone(), p);
@@ -3715,7 +3839,7 @@ impl App {
         self.close_question(&ui.ctx().clone(), p);
         self.complete_question(&ui.ctx().clone(), p);
         if let Some(form) = &mut self.editing {
-            match edit::show(ui.ctx(), p, form) {
+            match edit::show(ui.ctx(), p, form, self.mobile) {
                 Some(Outcome::Save) => self.save_edit(),
                 Some(Outcome::Cancel) => self.cancel_edit(),
                 Some(Outcome::AskDelete) => self.ask_delete(),
@@ -3779,7 +3903,15 @@ impl App {
                 self.tab_action(action, &ctx, frame);
             }
         }
+        bars
     }
+}
+
+/// Where `App::show` drew the bars that the strips beside the content continue.
+struct Bars {
+    header_bottom: f32,
+    /// The top of the docked sidebar, while it is shown.
+    sidebar_top: Option<f32>,
 }
 
 /// A change to the list, kept until it is written, so it can be redone on the file a pull brought.
@@ -4172,7 +4304,8 @@ fn update_notice(ui: &mut Ui, p: &Palette, notice: &Notice) -> Option<NoticeActi
                     .layout_no_wrap("Download".to_owned(), theme::bold(12.6), p.text)
                     .size()
                     .x;
-                let room = ui.available_width() - download - 32.0 - 16.0 - 3.0 * spacing;
+                let close = theme::hit_size(ui, egui::Vec2::splat(16.0)).x;
+                let room = ui.available_width() - download - 32.0 - close - 3.0 * spacing;
                 ui.scope(|ui| {
                     ui.set_max_width(room.max(0.0));
                     ui.add(
@@ -4226,7 +4359,10 @@ fn tag_section(
                         ui.set_max_width(width);
                         let color = if *open == 0 { p.muted } else { color };
                         let name = RichText::new(tag).size(12.6).color(color);
-                        let button = egui::Button::selectable(*selected, name).truncate();
+                        let min = theme::hit_size(ui, egui::Vec2::ZERO);
+                        let button = egui::Button::selectable(*selected, name)
+                            .min_size(min)
+                            .truncate();
                         if ui.add(button).on_hover_text(tag).clicked() {
                             clicked_tag = Some(i);
                         }
@@ -4284,8 +4420,8 @@ enum SyncStatus {
 }
 
 /// The title bar: the menu, the title, the sync status and, when `sync`'s second part is set, a
-/// Sync now button enabled as it says. `narrow`, given in a narrow window, is the number of open
-/// files, for the button that lists them, and the shown file, which the title then names.
+/// Sync now button enabled as it says. `compact`, given where there is no tab strip, is the number
+/// of open files, for the button that lists them, and the shown file, which the title then names.
 /// `enabled` enables the menu's New File and Load File, and its Archive Done Items. `sidebar` is
 /// whether the sidebar is shown, which names its button. `mobile` leaves the menu without file
 /// entries and Quit.
@@ -4293,19 +4429,30 @@ fn header(
     ui: &mut Ui,
     p: &Palette,
     (status, sync_button): (Option<&SyncStatus>, Option<bool>),
-    narrow: Option<(usize, Option<&OpenFile>)>,
+    compact: Option<(usize, Option<&OpenFile>)>,
     enabled: (bool, bool),
     sidebar: bool,
     mobile: bool,
 ) -> Option<HeaderAction> {
     let mut clicked = None;
+    // 50 px high either way.
+    let (margin, height) = if theme::touch(ui) {
+        (3, theme::TOUCH)
+    } else {
+        (12, 26.25)
+    };
     Frame::new()
         .fill(p.header)
-        .inner_margin(Margin::symmetric(20, 12))
+        .inner_margin(Margin::symmetric(20, margin))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(26.25);
+            ui.set_min_height(height);
             ui.horizontal(|ui| {
+                // The finger-sized buttons already stand clear of one another's glyphs, and the
+                // status needs the room.
+                if theme::touch(ui) {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                }
                 if let Some(action) = menu(ui, enabled, mobile) {
                     clicked = Some(HeaderAction::Menu(action));
                 }
@@ -4333,13 +4480,15 @@ fn header(
                         spacing + width(ui, first, small.clone()).min(120.0)
                     }
                 };
-                let count_width =
-                    narrow.map_or(0.0, |(count, _)| spacing + theme::count_width(ui, count));
+                let count_width = compact.map_or(0.0, |(count, _)| {
+                    let size = egui::vec2(theme::count_width(ui, count), 26.0);
+                    spacing + theme::hit_size(ui, size).x
+                });
                 let room = ui.available_width() - sync_width - status_width - count_width;
                 let title = |text: &str, color: Color32| {
                     RichText::new(text).font(theme::bold(17.5)).color(color)
                 };
-                if let Some(file) = narrow.and_then(|(_, file)| file) {
+                if let Some(file) = compact.and_then(|(_, file)| file) {
                     // The name keeps 80 px, so beside a long status it is the status that is cut.
                     let room = room.max((room + status_width).min(80.0));
                     // Under 24 px only a lone ellipsis would show.
@@ -4365,7 +4514,7 @@ fn header(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // First, so it stands at the right edge.
-                    if let Some((count, _)) = narrow
+                    if let Some((count, _)) = compact
                         && theme::count_button(ui, count).clicked()
                     {
                         clicked = Some(HeaderAction::Chooser);
@@ -4409,7 +4558,7 @@ fn header(
 fn exit_overlay(ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("exit-overlay"))
         .frame(Frame::NONE)
-        .backdrop_color(Color32::from_black_alpha(128))
+        .backdrop_color(theme::BACKDROP)
         .show(ctx, |ui| {
             ui.set_width(theme::fit_width(ctx, 420.0));
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -4566,8 +4715,17 @@ fn tab(
     } else {
         galley.size().x
     };
-    // 12 px before the name, 6 px to the close button (16 px), 8 px after it.
-    let size = egui::vec2(12.0 + width + 6.0 + 16.0 + 8.0, 32.0);
+    let touch = theme::touch(ui);
+    // 12 px before the name, 6 px to the close button (16 px), 8 px after it. A finger needs the
+    // name's part and the close button's each `TOUCH` wide.
+    let size = if touch {
+        egui::vec2(
+            (12.0 + width + 6.0).max(theme::TOUCH) + theme::TOUCH,
+            theme::TOUCH,
+        )
+    } else {
+        egui::vec2(12.0 + width + 6.0 + 16.0 + 8.0, 32.0)
+    };
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let mut menu = None;
     response.context_menu(|ui| {
@@ -4609,9 +4767,10 @@ fn tab(
     let mut rename = None;
     if let Some(text) = editing {
         // The field's 4 px margin keeps the text where the label stands.
+        let height = if touch { theme::TOUCH } else { 22.0 };
         let field = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 8.0, rect.center().y - 11.0),
-            egui::vec2(width + 8.0, 22.0),
+            egui::pos2(rect.left() + 8.0, rect.center().y - height / 2.0),
+            egui::vec2(width + 8.0, height),
         );
         rename = rename_field(ui, field, text, &file.path, font);
     } else {
@@ -4626,9 +4785,14 @@ fn tab(
             egui::StrokeKind::Inside,
         );
     }
+    let close_size = theme::hit_size(ui, egui::Vec2::splat(16.0));
     let close_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 16.0, rect.center().y),
-        egui::vec2(16.0, 16.0),
+        // 8 px from the tab's edge as drawn, or the hit area flush with it.
+        egui::pos2(
+            rect.right() - (close_size.x / 2.0).max(16.0),
+            rect.center().y,
+        ),
+        close_size,
     );
     let name = format!("Close {}", file.name);
     // A child of its own, so the parent's cursor stays after the tab.
@@ -4636,7 +4800,8 @@ fn tab(
     if !closable {
         close_ui.disable();
     }
-    let close = theme::close_button(&mut close_ui, p, &name, pointer);
+    // Always drawn for a finger, which leaves no pointer over the tab.
+    let close = theme::close_button(&mut close_ui, p, &name, pointer || touch);
     let clicked = if close.clicked() {
         Some(TabAction::Close(file.path.clone()))
     } else if response.clicked() {
@@ -4669,13 +4834,18 @@ fn rename_field(
 ) -> Option<RenameEnd> {
     let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     // The hint, also the field's accessible name, is the label an empty name gives.
-    let mut output = egui::TextEdit::singleline(text)
+    let mut field = egui::TextEdit::singleline(text)
         .hint_text(file_name_of(path))
         .font(font)
         .margin(egui::Margin::symmetric(4, 2))
         // Less the margin on both sides.
-        .desired_width(rect.width() - 8.0)
-        .show(&mut field_ui);
+        .desired_width(rect.width() - 8.0);
+    if theme::touch(&field_ui) {
+        field = field
+            .min_size(egui::vec2(0.0, rect.height()))
+            .align(egui::Align2::LEFT_CENTER);
+    }
+    let mut output = field.show(&mut field_ui);
     if output.response.lost_focus() {
         // Escape also ends the focus, so it is checked first.
         return Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -4855,3 +5025,11 @@ mod file_list_tests;
 #[cfg(test)]
 #[path = "tests/app_insets_tests.rs"]
 mod insets_tests;
+
+#[cfg(test)]
+#[path = "tests/app_low_tests.rs"]
+mod low_tests;
+
+#[cfg(test)]
+#[path = "tests/app_touch_tests.rs"]
+mod touch_tests;

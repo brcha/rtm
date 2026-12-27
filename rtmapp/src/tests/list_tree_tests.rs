@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 const A: &str = "uuid:00000000-0000-0000-0000-00000000000a";
 const B: &str = "uuid:00000000-0000-0000-0000-00000000000b";
@@ -140,22 +141,22 @@ fn a_tag_selection_lists_the_tree_of_the_tagged_parent() {
     );
 }
 
-#[test]
-fn a_list_without_links_is_the_visible_list_at_depth_zero() {
+#[rstest]
+#[case::forward(false)]
+#[case::reversed(true)]
+fn a_list_without_links_is_the_visible_list_at_depth_zero(#[case] reverse: bool) {
     let library = library(&[
         "Undated".to_owned(),
         "Late due:2026-10-20".to_owned(),
         "(A) Early due:2026-10-02".to_owned(),
         "(B) Undated with priority".to_owned(),
     ]);
-    for reverse in [false, true] {
-        let config = config(true, true, false, reverse);
-        let expected: Vec<_> = visible(&library.items, &config, today())
-            .into_iter()
-            .map(|index| (index, 0))
-            .collect();
-        assert_eq!(shown(rows(&library, &config, today(), &[], &[])), expected);
-    }
+    let config = config(true, true, false, reverse);
+    let expected: Vec<_> = visible(&library.items, &config, today())
+        .into_iter()
+        .map(|index| (index, 0))
+        .collect();
+    assert_eq!(shown(rows(&library, &config, today(), &[], &[])), expected);
 }
 
 #[test]

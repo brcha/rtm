@@ -1,27 +1,25 @@
 use super::*;
+use rstest::rstest;
 
 fn date(s: &str) -> NaiveDate {
     NaiveDate::parse_from_str(s, DATE_FORMAT).unwrap()
 }
 
-#[test]
-fn first_weekday_follows_the_locale() {
-    for (locale, day) in [
-        ("en_US.UTF-8", Weekday::Sun),
-        ("en-US", Weekday::Sun),
-        ("sr_RS.UTF-8", Weekday::Mon),
-        ("sr-Latn-RS", Weekday::Mon),
-        ("de_DE@euro", Weekday::Mon),
-        ("ar_EG.UTF-8", Weekday::Sat),
-        ("en-US-u-fw-mon", Weekday::Mon),
-        ("C", Weekday::Sun),
-        ("C.UTF-8", Weekday::Sun),
-        ("POSIX", Weekday::Sun),
-        ("", Weekday::Sun),
-        ("not a locale!", Weekday::Sun),
-    ] {
-        assert_eq!(first_weekday(locale), day, "{locale:?}");
-    }
+#[rstest]
+#[case("en_US.UTF-8", Weekday::Sun)]
+#[case("en-US", Weekday::Sun)]
+#[case("sr_RS.UTF-8", Weekday::Mon)]
+#[case("sr-Latn-RS", Weekday::Mon)]
+#[case("de_DE@euro", Weekday::Mon)]
+#[case("ar_EG.UTF-8", Weekday::Sat)]
+#[case("en-US-u-fw-mon", Weekday::Mon)]
+#[case("C", Weekday::Sun)]
+#[case("C.UTF-8", Weekday::Sun)]
+#[case("POSIX", Weekday::Sun)]
+#[case("", Weekday::Sun)]
+#[case("not a locale!", Weekday::Sun)]
+fn first_weekday_follows_the_locale(#[case] locale: &str, #[case] day: Weekday) {
+    assert_eq!(first_weekday(locale), day, "{locale:?}");
 }
 
 #[test]
@@ -41,29 +39,29 @@ fn grid_starts_on_the_first_weekday() {
     assert!(february.contains(&Some(date("2028-02-29"))));
 }
 
-#[test]
-fn grid_shows_the_months_at_chrono_limits() {
-    for view in [NaiveDate::MIN, NaiveDate::MAX] {
-        let mut first = Weekday::Mon;
-        for _ in 0..7 {
-            let cells = grid(view, first);
-            let days: Vec<(usize, NaiveDate)> = cells
-                .iter()
-                .enumerate()
-                .filter_map(|(i, d)| d.map(|d| (i, d)))
-                .collect();
-            for &(i, day) in &days {
-                let column = day.weekday().days_since(first) as usize;
-                assert_eq!(column, i % 7, "{view} {first}: cell {i} is {day}");
-            }
-            for pair in days.windows(2) {
-                assert_eq!(pair[0].0 + 1, pair[1].0, "{view} {first}: gap after a cell");
-                assert_eq!(pair[0].1.succ_opt(), Some(pair[1].1), "{view} {first}");
-            }
-            let in_month = days.iter().filter(|(_, d)| d.month() == view.month());
-            assert_eq!(in_month.count(), 31, "{view} {first}");
-            first = first.succ();
+#[rstest]
+fn grid_shows_the_months_at_chrono_limits(
+    #[values(NaiveDate::MIN, NaiveDate::MAX)] view: NaiveDate,
+) {
+    let mut first = Weekday::Mon;
+    for _ in 0..7 {
+        let cells = grid(view, first);
+        let days: Vec<(usize, NaiveDate)> = cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| d.map(|d| (i, d)))
+            .collect();
+        for &(i, day) in &days {
+            let column = day.weekday().days_since(first) as usize;
+            assert_eq!(column, i % 7, "{view} {first}: cell {i} is {day}");
         }
+        for pair in days.windows(2) {
+            assert_eq!(pair[0].0 + 1, pair[1].0, "{view} {first}: gap after a cell");
+            assert_eq!(pair[0].1.succ_opt(), Some(pair[1].1), "{view} {first}");
+        }
+        let in_month = days.iter().filter(|(_, d)| d.month() == view.month());
+        assert_eq!(in_month.count(), 31, "{view} {first}");
+        first = first.succ();
     }
 }
 

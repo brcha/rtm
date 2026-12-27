@@ -1,5 +1,6 @@
 use super::*;
 
+use rstest::rstest;
 use std::path::PathBuf;
 use todotxt::TodoLibrary;
 
@@ -20,50 +21,54 @@ fn a_name_gets_txt_when_it_lacks_it_and_loses_surrounding_spaces() {
     assert_eq!(new_name("my list").unwrap(), "my list.txt");
 }
 
-#[test]
-fn a_name_that_cannot_be_a_todo_file_is_refused_with_its_reason() {
-    for (typed, message) in [
-        ("", "Enter a name for the file."),
-        ("   ", "Enter a name for the file."),
-        ("a/b", "A file name cannot contain / or \\."),
-        ("a\\b", "A file name cannot contain / or \\."),
-        (".", "A file name cannot start with a dot."),
-        ("..", "A file name cannot start with a dot."),
-        (".txt", "A file name cannot start with a dot."),
-        (".hidden", "A file name cannot start with a dot."),
-    ] {
-        assert_eq!(new_name(typed).unwrap_err(), message, "{typed:?}");
-    }
-    for typed in ["done", "done.txt", "work.done", "work.done.txt"] {
-        assert_eq!(
-            new_name(typed).unwrap_err(),
-            "done.txt and names ending in .done.txt are kept for archives.",
-            "{typed:?}"
-        );
-    }
+#[rstest]
+#[case::empty("", "Enter a name for the file.")]
+#[case::spaces("   ", "Enter a name for the file.")]
+#[case::slash("a/b", "A file name cannot contain / or \\.")]
+#[case::backslash("a\\b", "A file name cannot contain / or \\.")]
+#[case::dot(".", "A file name cannot start with a dot.")]
+#[case::dots("..", "A file name cannot start with a dot.")]
+#[case::extension_only(".txt", "A file name cannot start with a dot.")]
+#[case::hidden(".hidden", "A file name cannot start with a dot.")]
+fn a_name_that_cannot_be_a_todo_file_is_refused_with_its_reason(
+    #[case] typed: &str,
+    #[case] message: &str,
+) {
+    assert_eq!(new_name(typed).unwrap_err(), message, "{typed:?}");
 }
 
-#[test]
-fn an_accepted_name_is_listed_and_its_archive_is_reserved() {
-    let dir = temp_dir("ui-files-names");
-    for typed in ["todo", "work", "Work.TXT", "my list", "a.done.b"] {
-        let name = new_name(typed).unwrap();
-        std::fs::write(dir.join(&name), "").unwrap();
-        assert!(list(&dir).contains(&name), "{name}");
-        let archive = TodoLibrary::new(dir.join(&name).to_string_lossy().into_owned())
-            .archive_path()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert!(reserved(&archive), "{archive}");
-        // Not a todo file of its own: its archive is never listed.
-        std::fs::write(dir.join(&archive), "").unwrap();
-        assert!(!list(&dir).contains(&archive), "{archive}");
-        // A case-insensitive file system would otherwise reuse the first spelling of `Work.TXT`.
-        std::fs::remove_file(dir.join(&name)).unwrap();
-        std::fs::remove_file(dir.join(&archive)).unwrap();
-    }
+#[rstest]
+fn a_name_kept_for_archives_is_refused(
+    #[values("done", "done.txt", "work.done", "work.done.txt")] typed: &str,
+) {
+    assert_eq!(
+        new_name(typed).unwrap_err(),
+        "done.txt and names ending in .done.txt are kept for archives.",
+        "{typed:?}"
+    );
+}
+
+#[rstest]
+fn an_accepted_name_is_listed_and_its_archive_is_reserved(
+    #[values("todo", "work", "Work.TXT", "my list", "a.done.b")] typed: &str,
+) {
+    let dir = temp_dir(&format!("ui-files-names {typed}"));
+    let name = new_name(typed).unwrap();
+    std::fs::write(dir.join(&name), "").unwrap();
+    assert!(list(&dir).contains(&name), "{name}");
+    let archive = TodoLibrary::new(dir.join(&name).to_string_lossy().into_owned())
+        .archive_path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(reserved(&archive), "{archive}");
+    // Not a todo file of its own: its archive is never listed.
+    std::fs::write(dir.join(&archive), "").unwrap();
+    assert!(!list(&dir).contains(&archive), "{archive}");
+    // A case-insensitive file system would otherwise reuse the first spelling of `Work.TXT`.
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_file(dir.join(&archive)).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 

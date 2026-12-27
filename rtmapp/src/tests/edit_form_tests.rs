@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 fn item(line: &str) -> TodoItem {
     line.parse().unwrap()
@@ -20,13 +21,14 @@ fn save(line: &str, change: impl FnOnce(&mut EditForm)) -> Result<TodoItem, Stri
     f.apply(&mut target).map(|()| target)
 }
 
-#[test]
-fn saving_an_unchanged_form_keeps_the_line() {
-    for line in [FULL, "Pay  bill +Home   @online", "Call uuid:{UUID} mom"] {
-        let line = line.replace("{UUID}", UUID);
-        let saved = save(&line, |_| {}).unwrap();
-        assert_eq!(saved.to_string(), line);
-    }
+#[rstest]
+#[case::every_field(FULL)]
+#[case::spaces("Pay  bill +Home   @online")]
+#[case::uuid("Call uuid:{UUID} mom")]
+fn saving_an_unchanged_form_keeps_the_line(#[case] line: &str) {
+    let line = line.replace("{UUID}", UUID);
+    let saved = save(&line, |_| {}).unwrap();
+    assert_eq!(saved.to_string(), line);
 }
 
 #[test]
@@ -265,24 +267,24 @@ fn a_done_item_is_shown_but_not_edited() {
 }
 
 /// Only the exact `YYYY-MM-DD` form is a date: the file reads anything else as text.
-#[test]
-fn dates_must_be_exactly_yyyy_mm_dd() {
-    for text in ["+10000-01-01", "2026-1-2", "26-01-02", "2026-01-02x"] {
-        let mut f = form("Call mom");
-        f.due = text.into();
-        assert_eq!(
-            f.apply(&mut item("Call mom")).unwrap_err(),
-            "Due date: expected YYYY-MM-DD",
-            "{text}"
-        );
-        let mut f = form("Call mom");
-        f.threshold = text.into();
-        assert_eq!(
-            f.apply(&mut item("Call mom")).unwrap_err(),
-            "Threshold: expected YYYY-MM-DD",
-            "{text}"
-        );
-    }
+#[rstest]
+fn dates_must_be_exactly_yyyy_mm_dd(
+    #[values("+10000-01-01", "2026-1-2", "26-01-02", "2026-01-02x")] text: &str,
+) {
+    let mut f = form("Call mom");
+    f.due = text.into();
+    assert_eq!(
+        f.apply(&mut item("Call mom")).unwrap_err(),
+        "Due date: expected YYYY-MM-DD",
+        "{text}"
+    );
+    let mut f = form("Call mom");
+    f.threshold = text.into();
+    assert_eq!(
+        f.apply(&mut item("Call mom")).unwrap_err(),
+        "Threshold: expected YYYY-MM-DD",
+        "{text}"
+    );
 }
 
 #[test]

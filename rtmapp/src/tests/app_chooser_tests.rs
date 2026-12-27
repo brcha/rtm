@@ -2,12 +2,11 @@
 
 use super::support_tests::{tab, *};
 use super::*;
+use crate::fixtures::NARROW;
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
-
-const NARROW: egui::Vec2 = egui::vec2(360.0, 650.0);
 
 /// `todo.txt`, shown, and `work.txt` labelled "Work", in a narrow window with the chooser open.
 fn chooser(dir: &Path) -> Harness<'static, App> {

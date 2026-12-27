@@ -1,12 +1,16 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 
 use super::*;
 
 /// A fresh directory whose name contains spaces, under the system temp dir.
 pub(super) fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmapp test {} {name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmapp test {pid} {call} {name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     dir
@@ -41,6 +45,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         settings: None,
         archive_settings: None,
         file_list: None,
+        low: false,
         chooser: false,
         about: false,
         confirm_close: None,
@@ -440,4 +445,49 @@ pub(super) fn two_tabs_in(
             config.set_active(&work);
         }
     })
+}
+
+/// Every control on screen lies across the window, none cut at either side.
+pub(super) fn controls_across(harness: &Harness<'_, App>) {
+    let window = harness.ctx.content_rect();
+    let controls = by().predicate(|node| {
+        matches!(
+            node.role(),
+            Role::Button
+                | Role::CheckBox
+                | Role::RadioButton
+                | Role::TextInput
+                | Role::ComboBox
+                | Role::SpinButton
+        )
+    });
+    for node in harness.query_all(controls) {
+        let rect = node.rect();
+        let label = node.accesskit_node().label();
+        assert!(
+            rect.min.x >= window.min.x - 0.5 && rect.max.x <= window.max.x + 0.5,
+            "{label:?} {rect:?}"
+        );
+    }
+}
+
+/// Every dialog and popup shown lies within the window.
+pub(super) fn floating_inside(harness: &Harness<'_, App>) -> usize {
+    let window = harness.ctx.content_rect();
+    let layers = harness.ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|layer| layer.order == egui::Order::Foreground)
+            .filter_map(|layer| Some((layer, m.area_rect(layer.id)?)))
+            .collect::<Vec<_>>()
+    });
+    assert!(!layers.is_empty());
+    for (layer, rect) in &layers {
+        assert!(
+            window.expand(0.5).contains_rect(*rect),
+            "{layer:?} {rect:?}"
+        );
+    }
+    layers.len()
 }
