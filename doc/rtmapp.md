@@ -240,7 +240,7 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   must finish first.
 - **Window insets:** the activity reports the system bars, the display cutout and the open
   keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
-  and paints the bars.
+  and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.

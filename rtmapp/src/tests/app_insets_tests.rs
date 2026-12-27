@@ -508,11 +508,13 @@ fn the_calendar_fits_a_low_window_and_scrolls_to_clear() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The fill of the last rectangle painted over `pos`.
+/// The fill of the last rectangle that shows at `pos`.
 fn fill_at(harness: &Harness<'_, App>, pos: egui::Pos2) -> Option<egui::Color32> {
     let mut shapes = harness.output().shapes.iter().rev();
     shapes.find_map(|clipped| match &clipped.shape {
-        egui::Shape::Rect(shape) if shape.rect.contains(pos) => Some(shape.fill),
+        egui::Shape::Rect(shape) if shape.rect.intersect(clipped.clip_rect).contains(pos) => {
+            Some(shape.fill)
+        }
         _ => None,
     })
 }
@@ -530,6 +532,23 @@ fn the_strips_beside_the_content_take_the_colors_of_the_bars() {
         [(12.0, 55.0), (792.0, 55.0), (12.0, 200.0), (792.0, 200.0)]
             .map(|(x, y)| fill_at(harness, egui::pos2(x, y)).unwrap())
     };
+    assert_eq!(strips(&harness), [p.header, p.header, p.panel, p.bg]);
+
+    // The title bar's line reaches into both side strips.
+    assert!(harness.output().shapes.iter().any(|clipped| matches!(
+        clipped.shape,
+        egui::Shape::LineSegment { points: [from, to], .. }
+            if from.y == to.y && from.y < 100.0 && from.x <= 12.0 && to.x >= 792.0
+                && clipped.clip_rect.x_range().contains(12.0)
+                && clipped.clip_rect.x_range().contains(792.0)
+    )));
+
+    // A dialog shades the strips, and they clear when it closes.
+    harness.state_mut().about = true;
+    harness.run();
+    assert_eq!(strips(&harness), [theme::BACKDROP; 4]);
+    harness.state_mut().about = false;
+    harness.run();
     assert_eq!(strips(&harness), [p.header, p.header, p.panel, p.bg]);
 
     harness.get_by_label("Hide sidebar").click();

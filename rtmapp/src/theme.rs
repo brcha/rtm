@@ -150,6 +150,9 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
 /// The smallest hit area where the phone interface is on.
 pub const TOUCH: f32 = 44.0;
 
+/// The shade behind a modal.
+pub const BACKDROP: Color32 = Color32::from_black_alpha(128);
+
 /// Whether the finger-sized targets are on, which `App::ui` puts in the style.
 pub fn touch(ui: &Ui) -> bool {
     ui.spacing().interact_size.x >= TOUCH
@@ -427,7 +430,7 @@ pub fn dialog<R>(
     let height = (ctx.content_rect().height() - margins.y - 16.0).max(0.0);
     egui::Modal::new(egui::Id::unique(id))
         .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(128))
+        .backdrop_color(BACKDROP)
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.set_max_height(height);

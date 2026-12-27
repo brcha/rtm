@@ -2126,7 +2126,7 @@ impl App {
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(Frame::new().fill(p.panel).inner_margin(16.0))
-            .backdrop_color(Color32::from_black_alpha(128))
+            .backdrop_color(theme::BACKDROP)
             .show(ctx, |ui| {
                 // The panel's 220 px less its margins. The height is set, since the footer is laid
                 // out from the bottom and an area that sizes itself has none.
@@ -3580,6 +3580,7 @@ impl eframe::App for App {
         painter.rect_filled(window, 0.0, p.bg);
         // Reserved under the page, and filled once it is known where the bars are.
         let header = painter.add(egui::Shape::Noop);
+        let line = painter.add(egui::Shape::Noop);
         let sidebar = painter.add(egui::Shape::Noop);
         let bars = ui
             .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
@@ -3588,12 +3589,36 @@ impl eframe::App for App {
             .inner;
         let top = window.with_max_y(bars.header_bottom);
         painter.set(header, egui::Shape::rect_filled(top, 0.0, p.header));
+        // The title bar's own line stops at the content's sides.
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let y = bars.header_bottom - 0.5;
+        // Cut where the page covers the content's part.
+        let line_shape = egui::Shape::hline(window.x_range(), y, stroke);
+        painter.with_clip_rect(top).set(line, line_shape);
         if let Some(sidebar_top) = bars.sidebar_top {
             let strip = egui::Rect::from_min_max(
                 egui::pos2(window.left(), sidebar_top),
                 egui::pos2(content.left(), window.bottom()),
             );
             painter.set(sidebar, egui::Shape::rect_filled(strip, 0.0, p.panel));
+        }
+        // A modal's backdrop covers the content only.
+        if self.modal_open() || self.sidebar_open || self.exit_held() {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("strip shade"));
+            let mut shade = ctx.layer_painter(layer);
+            // A layer painter is clipped to the content.
+            shade.set_clip_rect(window);
+            let sides = window
+                .with_min_y(content.top())
+                .with_max_y(content.bottom());
+            for strip in [
+                window.with_max_y(content.top()),
+                window.with_min_y(content.bottom()),
+                sides.with_max_x(content.left()),
+                sides.with_min_x(content.right()),
+            ] {
+                shade.rect_filled(strip, 0.0, theme::BACKDROP);
+            }
         }
         keep_keyboard(&ctx);
     }
@@ -4533,7 +4558,7 @@ fn header(
 fn exit_overlay(ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("exit-overlay"))
         .frame(Frame::NONE)
-        .backdrop_color(Color32::from_black_alpha(128))
+        .backdrop_color(theme::BACKDROP)
         .show(ctx, |ui| {
             ui.set_width(theme::fit_width(ctx, 420.0));
             ui.spacing_mut().item_spacing.y = 8.0;
