@@ -40,15 +40,18 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   a narrow window never changes the saved `sidebar_hidden`. 360 px is the narrowest width the
   window supports. The title bar's menu, sidebar, Sync now and count buttons are never left out,
   and the update notice's text wraps.
-- **Narrow title and open files:** below the same width there is no tab strip. A button at the right
-  end of the title bar shows the number of open files, 0 included, and opens a dialog with one row
-  per file: its name (selected for the shown one, red while it has an error), a ⋮ button with Rename
-  tab and Archive Settings…, and a ×, which asks as a tab's does and then returns to the dialog.
-  Below the rows are New File… and Load File…, or Files… where `mobile` is on, and Done; Escape, a
-  click outside and widening the window close it too. The title is the shown file's name, red while
-  the file has an error. It gives way to the sync status, which counts with at most 120 px, but
-  keeps 80 px, so beside a long status the status is cut shorter (its full text on hover). With no
-  file open the title is "Rusty Todo.txt Manager", or "RTM" when that does not fit.
+- **Narrow title and open files:** below the same width, and in a window lower than 240 px, as a
+  phone's in landscape with its keyboard open, there is no tab strip. A window that low also halves
+  the space around and inside the page. A button at the right end of the title bar shows the number
+  of open files, 0 included, and opens a dialog with one row per file: its name (selected for the
+  shown one, red while it has an error), a ⋮ button with Rename tab and Archive Settings…, and a ×,
+  which asks as a tab's does and then returns to the dialog. Below the rows are New File… and Load
+  File…, or Files… where `mobile` is on, and Done; Escape, a click outside and widening the window
+  close it too. A change of height alone neither closes it nor ends a tab rename: a phone's keyboard
+  opens and closes with both. The title is the shown file's name, red while the file has an error.
+  It gives way to the sync status, which counts with at most 120 px, but keeps 80 px, so beside a
+  long status the status is cut shorter (its full text on hover). With no file open the title is
+  "Rusty Todo.txt Manager", or "RTM" when that does not fit.
 - **Item tree:** a sub-item's row starts 24 px further right per level (the checkbox and its gap),
   without connector lines, up to half the row's width. Every row leaves a 24 px column before its
   checkbox, also in a file without sub-items, so the list starts further right than in 0.1.x. The

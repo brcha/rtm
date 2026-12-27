@@ -55,6 +55,9 @@ const LOAD_FILE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 /// Below this window width the sidebar opens over the list instead of beside it.
 const NARROW_WIDTH: f32 = 600.0;
+/// Below this height the tab strip gives way to the title, leaving the add row room above a
+/// phone's keyboard.
+const LOW_HEIGHT: f32 = 240.0;
 const SETTINGS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
 const QUIT: egui::KeyboardShortcut =
@@ -85,6 +88,8 @@ pub struct App {
     archive_settings: Option<ArchiveForm>,
     /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
     file_list: Option<FilesForm>,
+    /// The window is under `LOW_HEIGHT`, as of the last frame that acted on its height.
+    low: bool,
     /// Whether the list of open files that stands in for the tab strip of a narrow window is open.
     chooser: bool,
     /// The About dialog is open.
@@ -316,6 +321,7 @@ impl App {
             settings: None,
             archive_settings: None,
             file_list: None,
+            low: false,
             chooser: false,
             about: false,
             confirm_close: None,
@@ -2746,15 +2752,21 @@ impl App {
     }
 
     /// The page of the shown file (its lines, the add row and the list), under the tab strip
-    /// unless the window is `narrow`.
+    /// unless the window is `compact`.
+    /// The space around and inside the page, halved in a low window so the whole add row stays
+    /// above a phone's landscape keyboard.
+    fn page_margin(&self) -> f32 {
+        if self.low { 8.0 } else { 16.0 }
+    }
+
     fn tabs_and_page(
         &mut self,
         ui: &mut Ui,
         p: &Palette,
         files_enabled: bool,
-        narrow: bool,
+        compact: bool,
     ) -> Option<Clicked> {
-        let strip = (!narrow).then(|| {
+        let strip = (!compact).then(|| {
             let mut renaming = self.renaming.take();
             let strip = self.tab_strip(ui, p, files_enabled, renaming.as_mut());
             // Applied before the click: a click elsewhere ends the edit in the frame it happens.
@@ -2773,7 +2785,7 @@ impl App {
                     .fill(p.panel)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(6.0)
-                    .inner_margin(16.0)
+                    .inner_margin(self.page_margin())
                     .show(ui, |ui| self.content(ui, p, files_enabled))
                     .inner
             })
@@ -3583,7 +3595,14 @@ impl App {
     fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Bars {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
-        let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
+        let size = ui.ctx().content_rect().size();
+        let narrow = size.x < NARROW_WIDTH;
+        // A tab rename and the chooser open and close a phone's keyboard, which must not take them.
+        if self.renaming.is_none() && !self.chooser {
+            self.low = size.y < LOW_HEIGHT;
+        }
+        // No tab strip: the title names the shown file and the chooser lists the files.
+        let compact = narrow || self.low;
         // The chooser stays out of a frame that began with the close question, so the input that
         // answers it never reaches the chooser.
         let closing = self.confirm_close.is_some();
@@ -3640,7 +3659,7 @@ impl App {
                     ui,
                     p,
                     (status.as_ref(), sync_button),
-                    narrow.then(|| (self.files.len(), self.file())),
+                    compact.then(|| (self.files.len(), self.file())),
                     enabled,
                     sidebar,
                     self.mobile,
@@ -3677,8 +3696,9 @@ impl App {
         if !narrow || held || self.modal_open() {
             self.sidebar_open = false;
         }
-        // A wide window has the tabs instead; a narrow one shows a name field in the chooser only.
-        if !narrow {
+        // The tab strip stands in for the chooser; without the strip a name field shows in the
+        // chooser only.
+        if !compact {
             self.chooser = false;
         } else if !self.chooser {
             self.renaming = None;
@@ -3710,8 +3730,8 @@ impl App {
             self.sidebar_over_list(ui.ctx(), p, below);
         }
         let clicked = egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(16.0))
-            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled, narrow))
+            .frame(Frame::new().fill(p.bg).inner_margin(self.page_margin()))
+            .show(ui, |ui| self.tabs_and_page(ui, p, files_enabled, compact))
             .inner;
         match clicked {
             Some(Clicked::Tab(action)) => self.tab_action(action, &ctx, frame),
@@ -4340,8 +4360,8 @@ enum SyncStatus {
 }
 
 /// The title bar: the menu, the title, the sync status and, when `sync`'s second part is set, a
-/// Sync now button enabled as it says. `narrow`, given in a narrow window, is the number of open
-/// files, for the button that lists them, and the shown file, which the title then names.
+/// Sync now button enabled as it says. `compact`, given where there is no tab strip, is the number
+/// of open files, for the button that lists them, and the shown file, which the title then names.
 /// `enabled` enables the menu's New File and Load File, and its Archive Done Items. `sidebar` is
 /// whether the sidebar is shown, which names its button. `mobile` leaves the menu without file
 /// entries and Quit.
@@ -4349,7 +4369,7 @@ fn header(
     ui: &mut Ui,
     p: &Palette,
     (status, sync_button): (Option<&SyncStatus>, Option<bool>),
-    narrow: Option<(usize, Option<&OpenFile>)>,
+    compact: Option<(usize, Option<&OpenFile>)>,
     enabled: (bool, bool),
     sidebar: bool,
     mobile: bool,
@@ -4390,12 +4410,12 @@ fn header(
                     }
                 };
                 let count_width =
-                    narrow.map_or(0.0, |(count, _)| spacing + theme::count_width(ui, count));
+                    compact.map_or(0.0, |(count, _)| spacing + theme::count_width(ui, count));
                 let room = ui.available_width() - sync_width - status_width - count_width;
                 let title = |text: &str, color: Color32| {
                     RichText::new(text).font(theme::bold(17.5)).color(color)
                 };
-                if let Some(file) = narrow.and_then(|(_, file)| file) {
+                if let Some(file) = compact.and_then(|(_, file)| file) {
                     // The name keeps 80 px, so beside a long status it is the status that is cut.
                     let room = room.max((room + status_width).min(80.0));
                     // Under 24 px only a lone ellipsis would show.
@@ -4421,7 +4441,7 @@ fn header(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // First, so it stands at the right edge.
-                    if let Some((count, _)) = narrow
+                    if let Some((count, _)) = compact
                         && theme::count_button(ui, count).clicked()
                     {
                         clicked = Some(HeaderAction::Chooser);
@@ -4911,3 +4931,7 @@ mod file_list_tests;
 #[cfg(test)]
 #[path = "tests/app_insets_tests.rs"]
 mod insets_tests;
+
+#[cfg(test)]
+#[path = "tests/app_low_tests.rs"]
+mod low_tests;
