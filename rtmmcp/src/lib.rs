@@ -10,6 +10,10 @@ mod server;
 mod sync;
 mod tools;
 
+#[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod fixtures;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 

@@ -3631,6 +3631,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "rmcp",
+ "rstest",
+ "rstest_reuse",
  "rtmsync",
  "schemars",
  "serde",
