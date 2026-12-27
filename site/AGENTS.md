@@ -9,7 +9,7 @@ The project website (Zola), deployed by Vercel through `vercel.json`; building, 
 - Build site URLs with `get_url`, never root-relative `/path` links, which lychee cannot check offline.
 - External links open in a new tab: `target="_blank" rel="noopener"` in the templates.
 - Advertise only features the code has.
-- `content/install.md` and `content/mcp.md` copy README sections and `content/report.md` follows the issue forms: change them together.
+- `content/install.md` and `content/mcp.md` copy `INSTALL.md` and `MCP.md`, and `content/report.md` follows the issue forms: change them together.
 - The download links and the hero notice follow the newest stable post without `older_line`; there is no version to edit.
 - `/releases.json` is generated from the posts, never edited; change its `schema` only for an incompatible change.
 - `scripts/site/vercel-ignore.sh`'s inputs are `site.yml`'s `paths` without the workflow file: change both together.
