@@ -3659,6 +3659,8 @@ dependencies = [
 name = "rtmupdate"
 version = "27.1.0"
 dependencies = [
+ "rstest",
+ "rstest_reuse",
  "semver",
  "serde",
  "serde_json",

@@ -1,4 +1,7 @@
 use super::*;
+use crate::fixtures::each_channel;
+use rstest::rstest;
+use rstest_reuse::apply;
 
 fn entry(version: &str, channel: &str) -> String {
     format!(
@@ -52,16 +55,14 @@ fn beta_ignored_on_stable_offered_on_beta() {
     );
 }
 
-#[test]
-fn beta_sorts_below_its_release() {
+#[apply(each_channel)]
+fn beta_sorts_below_its_release(channel: Channel) {
     let entries = [("26.2.0", "stable"), ("26.2.0-beta.2", "beta")];
-    for channel in [Channel::Stable, Channel::Beta] {
-        assert_eq!(
-            offered(&entries, "26.2.0-beta.1", channel).as_deref(),
-            Some("26.2.0")
-        );
-        assert_eq!(offered(&entries, "26.2.0", channel), None);
-    }
+    assert_eq!(
+        offered(&entries, "26.2.0-beta.1", channel).as_deref(),
+        Some("26.2.0")
+    );
+    assert_eq!(offered(&entries, "26.2.0", channel), None);
 }
 
 #[test]
@@ -110,16 +111,15 @@ fn unknown_schema_read_before_entries() {
     assert!(matches!(result, Err(Error::Schema(2))), "{result:?}");
 }
 
-#[test]
-fn malformed_feed_is_json_error() {
-    for feed in [
-        "<html>",
-        r#"{"releases": []}"#,
-        r#"{"schema": 1, "releases": [{"channel": "stable", "url": "u"}]}"#,
-    ] {
-        let result = newest(feed, "26.1.0", Channel::Stable);
-        assert!(matches!(result, Err(Error::Json(_))), "{feed}: {result:?}");
-    }
+#[rstest]
+#[case::not_json("<html>")]
+#[case::no_schema(r#"{"releases": []}"#)]
+#[case::entry_without_a_version(
+    r#"{"schema": 1, "releases": [{"channel": "stable", "url": "u"}]}"#
+)]
+fn malformed_feed_is_json_error(#[case] feed: &str) {
+    let result = newest(feed, "26.1.0", Channel::Stable);
+    assert!(matches!(result, Err(Error::Json(_))), "{feed}: {result:?}");
 }
 
 #[test]
@@ -128,11 +128,13 @@ fn invalid_running_version() {
     assert!(matches!(result, Err(Error::Version(_))), "{result:?}");
 }
 
+#[apply(each_channel)]
+fn channel_round_trip(channel: Channel) {
+    assert_eq!(channel.to_string().parse(), Ok(channel));
+}
+
 #[test]
-fn channel_round_trip() {
-    for channel in [Channel::Stable, Channel::Beta] {
-        assert_eq!(channel.to_string().parse(), Ok(channel));
-    }
+fn other_channel_names_are_refused() {
     assert_eq!(
         "Beta".parse::<Channel>(),
         Err(ChannelParseError("Beta".into()))

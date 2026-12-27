@@ -149,5 +149,9 @@ pub fn check_at(url: &str, current: &str, channel: Channel) -> Result<Option<Rel
 }
 
 #[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod fixtures;
+
+#[cfg(test)]
 #[path = "tests/lib_select_tests.rs"]
 mod select_tests;
