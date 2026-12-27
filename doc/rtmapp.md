@@ -70,6 +70,11 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   (on an open item), Make top-level item (only on an open sub-item: its `sub:` is set, whether or
   not its row is indented), Move to and Delete. The "Sub-item of …" line above the add row is
   muted 11.9 px text with the tab's close cross.
+- **Text field menu:** a right click or a long press on any text field opens Cut, Copy and Paste
+  (`theme::field_menu`); Cut and Copy are greyed out while nothing is selected. The selection
+  survives the press that opens the menu, and the field keeps the focus while the menu is used, so
+  a tab rename goes on and a phone's keyboard stays. On a date field the menu takes the
+  calendar's place.
 - **Picking a parent:** Make sub-item of… freezes the list. A line above the add row, in the
   same muted text and with the same cross ("Stop picking a parent"), reads "Click the new parent
   of …"; the add row is greyed out. The moved row has a tint (the accent colour at 12 %), the

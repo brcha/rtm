@@ -4,6 +4,11 @@ use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, Theme, Ui,
 };
 
+use egui::text::CCursorRange;
+use egui::text_edit::TextEditState;
+
+use crate::clipboard;
+
 pub struct Palette {
     pub bg: Color32,
     pub header: Color32,
@@ -537,6 +542,7 @@ pub fn text_input(
             ui.add(field)
         })
         .inner;
+    field_menu(ui, &response);
     if response.has_focus() {
         let glow = Color32::from_rgba_unmultiplied(focus.r(), focus.g(), focus.b(), 77);
         ui.painter().rect_stroke(
@@ -547,6 +553,67 @@ pub fn text_input(
         );
     }
     response
+}
+
+/// Cut, Copy and Paste for the text field `response`, on a right click or a long press. Every text
+/// field calls it, right after it is shown and before anything looks at its focus.
+pub fn field_menu(ui: &Ui, response: &egui::Response) {
+    let ctx = ui.ctx();
+    let id = response.id;
+    let selection_key = id.with("selection");
+    let selection = || TextEditState::load(ctx, id).and_then(|state| state.cursor.char_range());
+    // An id of its own: a date field's calendar has the response's popup id.
+    let menu_id = id.with("menu");
+    let open = egui::Popup::is_id_open(ctx, menu_id);
+    // The press that opens the menu collapses the selection, and so does a click on an entry,
+    // which takes the focus off the field.
+    if response.secondary_clicked() || (open && !response.has_focus()) {
+        let kept = ui.data(|d| d.get_temp::<CCursorRange>(selection_key));
+        if let Some(range) = kept.filter(|range| !range.is_empty())
+            && let Some(mut state) = TextEditState::load(ctx, id)
+        {
+            state.cursor.set_char_range(Some(range));
+            state.store(ctx, id);
+        }
+    } else if !open
+        && !response.is_pointer_button_down_on()
+        && let Some(range) = selection()
+    {
+        ui.data_mut(|d| d.insert_temp(selection_key, range));
+    }
+    let menu = egui::Popup::context_menu(response).id(menu_id);
+    let menu = menu.show(|ui| {
+        // The entries' names are narrower than a finger.
+        ui.set_min_width(ui.spacing().interact_size.x);
+        let selected = selection().is_some_and(|range| !range.is_empty());
+        for (name, command) in [
+            ("Cut", egui::ViewportCommand::RequestCut),
+            ("Copy", egui::ViewportCommand::RequestCopy),
+        ] {
+            if ui.add_enabled(selected, egui::Button::new(name)).clicked() {
+                ui.ctx().send_viewport_cmd(command);
+                ui.close();
+            }
+        }
+        if ui.button("Paste").clicked() {
+            clipboard::request_paste(ui.ctx());
+            ui.close();
+        }
+    });
+    let Some(menu) = menu else {
+        return;
+    };
+    // As a sublayer the menu stays above a dialog; a field of the page is below it already.
+    if menu.response.layer_id.order == ui.layer_id().order {
+        ctx.set_sublayer(ui.layer_id(), menu.response.layer_id);
+    }
+    // Given back in the frame that took it, the focus is never seen as lost, and the event of a
+    // picked entry finds the field focused. A field clicked meanwhile keeps it; a long press takes
+    // it from the field that had it, as no click has.
+    let free = ctx.memory(|m| m.focused()).is_none();
+    if !response.has_focus() && (free || response.secondary_clicked()) {
+        response.request_focus();
+    }
 }
 
 fn filled_button(ui: &mut Ui, text: &str, fill: Color32, hover: Color32) -> egui::Response {

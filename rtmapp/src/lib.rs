@@ -4,6 +4,7 @@ mod android;
 mod app;
 mod archive;
 mod calendar;
+mod clipboard;
 mod config;
 #[cfg(not(target_os = "android"))]
 mod desktop;

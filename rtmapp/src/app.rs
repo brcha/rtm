@@ -4846,6 +4846,7 @@ fn rename_field(
             .align(egui::Align2::LEFT_CENTER);
     }
     let mut output = field.show(&mut field_ui);
+    theme::field_menu(&field_ui, &output.response);
     if output.response.lost_focus() {
         // Escape also ends the focus, so it is checked first.
         return Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -5033,3 +5034,7 @@ mod low_tests;
 #[cfg(test)]
 #[path = "tests/app_touch_tests.rs"]
 mod touch_tests;
+
+#[cfg(test)]
+#[path = "tests/app_clipboard_tests.rs"]
+mod clipboard_tests;

@@ -42,7 +42,7 @@ enum Pick {
 }
 
 /// A date text field with the calendar popup. The popup opens when the field is clicked or gets
-/// focus, and closes on a pick, Clear, Escape, Tab or a click outside it.
+/// focus other than for its menu, and closes on a pick, Clear, Escape, Tab or a click outside it.
 pub fn date_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str) -> Response {
     let response = theme::text_input(ui, p, text, hint, 9, p.focus);
     let ctx = ui.ctx().clone();
@@ -50,7 +50,10 @@ pub fn date_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str) -> Re
     let popup_id = popup.get_id();
     let view_id = popup_id.with("view");
 
-    let open_now = response.clicked() || response.gained_focus();
+    // The secondary button and a long press open the field's menu in the calendar's place.
+    let for_menu = response.secondary_clicked()
+        || ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+    let open_now = !for_menu && (response.clicked() || response.gained_focus());
     // The month shown: the field's date, or this month. A valid date typed while open moves it.
     let typed = NaiveDate::parse_from_str(text.trim(), DATE_FORMAT).ok();
     if (open_now && !Popup::is_id_open(&ctx, popup_id)) || (response.changed() && typed.is_some()) {
