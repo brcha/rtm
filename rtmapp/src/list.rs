@@ -305,6 +305,9 @@ pub fn show(
                                     let hovered = (text.hover_pos())
                                         .filter(|_| pick.is_none())
                                         .and_then(|at| tag_at(&galley, pos, at, &tags));
+                                    // A lifted finger leaves no hover position.
+                                    let tapped = (text.interact_pointer_pos())
+                                        .and_then(|at| tag_at(&galley, pos, at, &tags));
                                     if ui.is_rect_visible(text.rect) {
                                         // The hovered tag is underlined glyph by glyph:
                                         // `LayoutJob` merges it with the space before it into one
@@ -358,7 +361,7 @@ pub fn show(
                                     {
                                         clicked = Some(RowAction::Picked(index));
                                     } else if pick.is_none() && text.clicked() {
-                                        match hovered.map(|span| &span.tag) {
+                                        match tapped.map(|span| &span.tag) {
                                             Some(RowTag::Project(project)) => {
                                                 clicked = Some(RowAction::Project(project.clone()));
                                             }

@@ -1727,14 +1727,36 @@ enum Side {
     End,
 }
 
-/// Clicks inside the text of the row `text` (its full text, tags included). kittest clicks a node
-/// at its centre, which may fall on a tag; this clicks a few pixels in from one end instead.
-fn click_row(harness: &Harness<'_, App>, text: &str, side: Side) {
+/// The point `click_row` and `tap_row` hit in the text of the row `text` (its full text, tags
+/// included). kittest clicks a node at its centre, which may fall on a tag; this is a few pixels
+/// in from one end instead.
+fn row_point(harness: &Harness<'_, App>, text: &str, side: Side) -> egui::Pos2 {
     let rect = harness.get_by_role_and_label(Role::Label, text).rect();
-    let pos = match side {
+    match side {
         Side::Start => egui::pos2(rect.left() + 3.0, rect.top() + 5.0),
         Side::End => egui::pos2(rect.right() - 3.0, rect.bottom() - 5.0),
+    }
+}
+
+/// A tap as a touch screen sends it: the pointer is gone in the frame that releases it.
+fn tap_row(harness: &mut Harness<'_, App>, text: &str, side: Side) {
+    let pos = row_point(harness, text, side);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::default(),
     };
+    // Pushed as one batch: `Harness::event` would run a frame between the two.
+    (harness.input_mut().events).extend([egui::Event::PointerMoved(pos), button(true)]);
+    harness.step();
+    (harness.input_mut().events).extend([button(false), egui::Event::PointerGone]);
+    harness.step();
+}
+
+/// Clicks inside the text of the row `text`, as a mouse does.
+fn click_row(harness: &Harness<'_, App>, text: &str, side: Side) {
+    let pos = row_point(harness, text, side);
     harness.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
@@ -1841,6 +1863,7 @@ fn opened_urls(harness: &Harness<'_, App>) -> Vec<String> {
         .collect()
 }
 
+const LINKED_LINE: &str = "Read https://example.com/ticket/42";
 const LINKED: &str = "Read https://example.com/ticket/42\nFix the fence\n";
 
 #[test]
@@ -1870,6 +1893,24 @@ fn clicking_the_text_before_a_link_still_edits() {
     assert!(opened_urls(&harness).is_empty());
     harness.run();
     harness.get_by_label("Save");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tapping_a_link_or_a_tag_in_a_row_does_what_a_click_does() {
+    let dir = temp_dir("ui-row-tap");
+    let text = format!("{LINKED_LINE}\nWater the plants +home\n");
+    let mut harness = harness(&dir, &text, |_| {});
+
+    tap_row(&mut harness, LINKED_LINE, Side::End);
+    assert_eq!(opened_urls(&harness), ["https://example.com/ticket/42"]);
+    harness.run();
+    assert!(harness.query_by_label("Save").is_none());
+
+    tap_row(&mut harness, "Water the plants +home", Side::End);
+    harness.run();
+    assert!(harness.query_by_label("Save").is_none());
+    harness.get_by_label_contains("Clear filter");
     let _ = std::fs::remove_dir_all(dir);
 }
 
