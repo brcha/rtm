@@ -80,7 +80,7 @@ its changes: dark when it is 1, light otherwise and when no portal answers.
   strikethrough.
 - **The calendar** popup has a dark theme, a Clear button, the week starting on the locale's first
   day, month arrows, the mouse wheel stepping the year and English names; its grid has no keyboard
-  navigation.
+  navigation. In a window too low for it, it scrolls.
 - **egui's limits:**
   - egui has no font weights: Inter Regular is the text face and SemiBold is the `bold` family
     (title, headings, priorities); labels are regular.

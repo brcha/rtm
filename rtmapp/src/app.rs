@@ -3494,22 +3494,36 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
-    /// The page, inside the part of the window the system bars leave. The rest is painted in the
-    /// colours of the header above and the page below.
+    /// The page, inside the part of the window the system bars leave. The strips around it take
+    /// the colors of the bars they continue, and the page's color elsewhere.
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let content = ctx.content_rect();
         if content == ctx.viewport_rect() {
-            return self.show(ui, frame);
+            self.show(ui, frame);
+            return;
         }
         let p = theme::palette(ui);
         let window = ctx.viewport_rect();
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
         painter.rect_filled(window, 0.0, p.bg);
-        painter.rect_filled(window.with_max_y(content.top()), 0.0, p.header);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            self.show(ui, frame)
-        });
+        // Reserved under the page, and filled once it is known where the bars are.
+        let header = painter.add(egui::Shape::Noop);
+        let sidebar = painter.add(egui::Shape::Noop);
+        let bars = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                self.show(ui, frame)
+            })
+            .inner;
+        let top = window.with_max_y(bars.header_bottom);
+        painter.set(header, egui::Shape::rect_filled(top, 0.0, p.header));
+        if let Some(sidebar_top) = bars.sidebar_top {
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(window.left(), sidebar_top),
+                egui::pos2(content.left(), window.bottom()),
+            );
+            painter.set(sidebar, egui::Shape::rect_filled(strip, 0.0, p.panel));
+        }
     }
 
     /// Hands the platform's insets to egui as the safe area, in points. Before the first report
@@ -3537,7 +3551,7 @@ impl eframe::App for App {
 
 impl App {
     /// The header, the sidebar and the page, in the area `ui` covers.
-    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Bars {
         let p = theme::palette(ui);
         // Compared in every frame: a window is often resized right after it opens.
         let narrow = ui.ctx().content_rect().width() < NARROW_WIDTH;
@@ -3584,7 +3598,7 @@ impl App {
             .file()
             .is_some_and(|file| file.library.is_some() && file.broken_links().is_none());
         self.prune_selection();
-        let clicked = egui::Panel::top("header")
+        let header = egui::Panel::top("header")
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let enabled = (files_enabled, archive_enabled);
@@ -3602,8 +3616,9 @@ impl App {
                     sidebar,
                     self.mobile,
                 )
-            })
-            .inner;
+            });
+        let header_bottom = header.response.rect.bottom();
+        let clicked = header.inner;
         let ctx = ui.ctx().clone();
         match clicked.or_else(|| self.shortcut(&ctx).map(HeaderAction::Menu)) {
             Some(HeaderAction::Sync) => self.sync_now(Instant::now()),
@@ -3658,6 +3673,10 @@ impl App {
                     Stroke::new(1.0, p.border),
                 );
             });
+        let bars = Bars {
+            header_bottom,
+            sidebar_top: sidebar_shown.then_some(below.top()),
+        };
         if self.sidebar_open {
             self.sidebar_over_list(ui.ctx(), p, below);
         }
@@ -3707,7 +3726,7 @@ impl App {
         }
         if held {
             exit_overlay(ui.ctx());
-            return;
+            return bars;
         }
         self.vcs_question(&ui.ctx().clone(), p);
         self.sync_question(&ui.ctx().clone(), p);
@@ -3779,7 +3798,15 @@ impl App {
                 self.tab_action(action, &ctx, frame);
             }
         }
+        bars
     }
+}
+
+/// Where `App::show` drew the bars that the strips beside the content continue.
+struct Bars {
+    header_bottom: f32,
+    /// The top of the docked sidebar, while it is shown.
+    sidebar_top: Option<f32>,
 }
 
 /// A change to the list, kept until it is written, so it can be redone on the file a pull brought.

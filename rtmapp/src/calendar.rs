@@ -58,12 +58,20 @@ pub fn date_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str) -> Re
         ui.data_mut(|d| d.insert_temp(view_id, first_of_month(date)));
     }
 
+    let frame = frame(p);
+    let height = (ctx.content_rect().height() - frame.total_margin().sum().y).max(0.0);
     let shown = popup
         .open_memory(open_now.then_some(SetOpenCommand::Bool(true)))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .gap(2.0)
-        .frame(frame(p))
-        .show(|ui| month(ui, p, view_id, typed));
+        .frame(frame)
+        .show(|ui| {
+            // Set on the ui, as in `theme::dialog`: the area keeps its previous size.
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical()
+                .show(ui, |ui| month(ui, p, view_id, typed))
+                .inner
+        });
     // A click in the dialog moves its layer to the top; as a sublayer the popup stays above it.
     if let Some(shown) = &shown {
         ctx.set_sublayer(ui.layer_id(), shown.response.layer_id);

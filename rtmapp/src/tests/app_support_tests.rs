@@ -1,6 +1,6 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 
 use super::*;
 
@@ -440,4 +440,49 @@ pub(super) fn two_tabs_in(
             config.set_active(&work);
         }
     })
+}
+
+/// Every control on screen lies across the window, none cut at either side.
+pub(super) fn controls_across(harness: &Harness<'_, App>) {
+    let window = harness.ctx.content_rect();
+    let controls = by().predicate(|node| {
+        matches!(
+            node.role(),
+            Role::Button
+                | Role::CheckBox
+                | Role::RadioButton
+                | Role::TextInput
+                | Role::ComboBox
+                | Role::SpinButton
+        )
+    });
+    for node in harness.query_all(controls) {
+        let rect = node.rect();
+        let label = node.accesskit_node().label();
+        assert!(
+            rect.min.x >= window.min.x - 0.5 && rect.max.x <= window.max.x + 0.5,
+            "{label:?} {rect:?}"
+        );
+    }
+}
+
+/// Every dialog and popup shown lies within the window.
+pub(super) fn floating_inside(harness: &Harness<'_, App>) -> usize {
+    let window = harness.ctx.content_rect();
+    let layers = harness.ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|layer| layer.order == egui::Order::Foreground)
+            .filter_map(|layer| Some((layer, m.area_rect(layer.id)?)))
+            .collect::<Vec<_>>()
+    });
+    assert!(!layers.is_empty());
+    for (layer, rect) in &layers {
+        assert!(
+            window.expand(0.5).contains_rect(*rect),
+            "{layer:?} {rect:?}"
+        );
+    }
+    layers.len()
 }
