@@ -4279,6 +4279,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "libc",
+ "rstest",
+ "rstest_reuse",
  "thiserror 2.0.21",
  "uuid",
 ]

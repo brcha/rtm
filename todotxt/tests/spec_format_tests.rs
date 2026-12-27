@@ -3,6 +3,7 @@
 //! negative cases come from the specification's own examples where it gives them.
 
 use chrono::NaiveDate;
+use rstest::rstest;
 use todotxt::{TodoContext, TodoItem, TodoProject};
 
 fn parse(line: &str) -> TodoItem {
@@ -56,17 +57,14 @@ fn a_lowercase_letter_in_parentheses_is_text() {
 
 /// Incomplete tasks, rule 1: only a letter from A to Z is a priority; `(1)`, `(?)` and a
 /// non-ASCII letter are ordinary text.
-#[test]
-fn a_non_letter_in_parentheses_is_text() {
-    for line in [
-        "(1) Get back to the boss",
-        "(?) Get back to the boss",
-        "(Ж) Позвать маму",
-    ] {
-        let item = parse(line);
-        assert_eq!(item.priority.priority, None, "{line}");
-        assert_eq!(item.to_string(), line);
-    }
+#[rstest]
+#[case::a_digit("(1) Get back to the boss")]
+#[case::a_question_mark("(?) Get back to the boss")]
+#[case::a_non_ascii_letter("(Ж) Позвать маму")]
+fn a_non_letter_in_parentheses_is_text(#[case] line: &str) {
+    let item = parse(line);
+    assert_eq!(item.priority.priority, None, "{line}");
+    assert_eq!(item.to_string(), line);
 }
 
 /// Incomplete tasks, rule 1: the priority is a single letter; `(AB)` is text.
@@ -79,13 +77,13 @@ fn two_letters_in_parentheses_are_text() {
 
 /// Incomplete tasks, rule 1, the specification's example: the priority is followed by a space
 /// (`(B)->Submit TPS report` has none); so is `(A)Call`.
-#[test]
-fn a_priority_not_followed_by_a_space_is_text() {
-    for line in ["(B)->Submit TPS report", "(A)Call Mom"] {
-        let item = parse(line);
-        assert_eq!(item.priority.priority, None, "{line}");
-        assert_eq!(item.to_string(), line);
-    }
+#[rstest]
+#[case::an_arrow("(B)->Submit TPS report")]
+#[case::a_word("(A)Call Mom")]
+fn a_priority_not_followed_by_a_space_is_text(#[case] line: &str) {
+    let item = parse(line);
+    assert_eq!(item.priority.priority, None, "{line}");
+    assert_eq!(item.to_string(), line);
 }
 
 /// Incomplete tasks, rule 1: the priority appears first, so a line that starts with whitespace
@@ -133,17 +131,13 @@ fn a_date_later_in_the_line_is_text() {
 
 /// Incomplete tasks, rule 2: the creation date is in the format YYYY-MM-DD; a date written
 /// differently is text and stays as written.
-#[test]
-fn a_date_not_in_yyyy_mm_dd_is_text() {
-    for line in [
-        "2011-3-2 Call Mom",
-        "2011-03-2 Call Mom",
-        "11-03-02 Call Mom",
-    ] {
-        let item = parse(line);
-        assert_eq!(item.creation_date, None, "{line}");
-        assert_eq!(item.to_string(), line);
-    }
+#[rstest]
+fn a_date_not_in_yyyy_mm_dd_is_text(
+    #[values("2011-3-2 Call Mom", "2011-03-2 Call Mom", "11-03-02 Call Mom")] line: &str,
+) {
+    let item = parse(line);
+    assert_eq!(item.creation_date, None, "{line}");
+    assert_eq!(item.to_string(), line);
 }
 
 /// Incomplete tasks, rule 2: a word that only starts with a date is not a date.

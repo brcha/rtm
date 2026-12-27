@@ -1,5 +1,6 @@
 use super::support_tests::{library, lines};
 use super::*;
+use rstest::rstest;
 
 const OWN: Uuid = Uuid::from_u128(1);
 const PASSED: Uuid = Uuid::from_u128(2);
@@ -82,8 +83,17 @@ fn a_sub_item_of_a_sub_item_makes_a_third_level() {
     assert_eq!(descriptions, ["Vacuum", "Empty the bag"]);
 }
 
-#[test]
-fn a_refused_call_leaves_the_library_as_it_was() {
+#[rstest]
+#[case(5, None, AddSubItemError::OutOfBounds)]
+#[case(1, None, AddSubItemError::DoneParent)]
+#[case(0, Some(OWN), AddSubItemError::UuidInUse)]
+#[case(3, Some(PASSED), AddSubItemError::LinkCycle)]
+#[case(4, Some(OWN), AddSubItemError::UuidInUse)]
+fn a_refused_call_leaves_the_library_as_it_was(
+    #[case] parent: usize,
+    #[case] uuid: Option<Uuid>,
+    #[case] refusal: AddSubItemError,
+) {
     let original = library(&[
         "Clean the house".to_string(),
         "x 2026-01-05 Dust".to_string(),
@@ -91,17 +101,13 @@ fn a_refused_call_leaves_the_library_as_it_was() {
         format!("Wash sub:{PASSED}"),
         format!("Iron sub:{OWN}"),
     ]);
-    for (parent, uuid, refusal) in [
-        (5, None, AddSubItemError::OutOfBounds),
-        (1, None, AddSubItemError::DoneParent),
-        (0, Some(OWN), AddSubItemError::UuidInUse),
-        (3, Some(PASSED), AddSubItemError::LinkCycle),
-        (4, Some(OWN), AddSubItemError::UuidInUse),
-    ] {
-        let mut lib = original.clone();
-        assert_eq!(lib.add_sub_item(parent, item("Milk"), uuid), Err(refusal));
-        assert_eq!(lib, original);
-    }
+    let mut lib = original.clone();
+    assert_eq!(
+        lib.add_sub_item(parent, item("Milk"), uuid),
+        Err(refusal),
+        "parent {parent}, uuid {uuid:?}"
+    );
+    assert_eq!(lib, original);
 }
 
 #[test]

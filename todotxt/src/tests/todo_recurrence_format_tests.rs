@@ -1,5 +1,6 @@
 use super::TodoRecurrenceUnit::*;
 use super::*;
+use rstest::rstest;
 
 #[test]
 fn parse_test() {
@@ -122,24 +123,28 @@ fn parse_invalid() {
     ));
 }
 
-#[test]
-fn parse_malformed_does_not_panic() {
-    for s in ["", "+", "é", "+é"] {
-        assert_eq!(
+#[rstest]
+#[case::empty("")]
+#[case::plus_alone("+")]
+#[case::non_ascii_unit("é")]
+#[case::strict_non_ascii_unit("+é")]
+fn parse_malformed_does_not_panic(#[case] s: &str) {
+    assert_eq!(
+        TodoRecurrence::from_str(s),
+        Err(TodoRecurrenceParseError::Unit),
+        "{s:?}"
+    );
+}
+
+#[rstest]
+fn parse_malformed_count_does_not_panic(#[values("1é", "éd", "+éw")] s: &str) {
+    assert!(
+        matches!(
             TodoRecurrence::from_str(s),
-            Err(TodoRecurrenceParseError::Unit),
-            "{s:?}"
-        );
-    }
-    for s in ["1é", "éd", "+éw"] {
-        assert!(
-            matches!(
-                TodoRecurrence::from_str(s),
-                Err(TodoRecurrenceParseError::Count(_) | TodoRecurrenceParseError::Unit)
-            ),
-            "{s:?}"
-        );
-    }
+            Err(TodoRecurrenceParseError::Count(_) | TodoRecurrenceParseError::Unit)
+        ),
+        "{s:?}"
+    );
 }
 
 #[test]

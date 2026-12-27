@@ -11,6 +11,7 @@
 //! Tags rtm does not know, such as SimpleTask's hidden tag `h:1`, are ordinary text.
 
 use chrono::NaiveDate;
+use rstest::rstest;
 use todotxt::TodoItem;
 use todotxt::todo_recurrence::{TodoRecurrence, TodoRecurrenceUnit};
 use uuid::Uuid;
@@ -39,40 +40,41 @@ fn due_and_threshold_dates_are_read_and_written() {
 }
 
 /// Extension `rec:`: every unit, strict and normal, with and without a count, is read.
-#[test]
-fn every_recurrence_form_is_read() {
-    use TodoRecurrenceUnit::*;
-    for (value, strict, count, unit) in [
-        ("1d", false, 1, Daily),
-        ("2b", false, 2, BusinessDay),
-        ("+1w", true, 1, Weekly),
-        ("+m", true, 1, Monthly),
-        ("3m", false, 3, Monthly),
-        ("+10y", true, 10, Yearly),
-        ("w", false, 1, Weekly),
-    ] {
-        let item = parse(&format!("Water the plants rec:{value}"));
-        assert_eq!(
-            item.recurrence,
-            Some(TodoRecurrence {
-                strict,
-                count,
-                unit
-            }),
-            "rec:{value}"
-        );
-    }
+#[rstest]
+#[case("1d", false, 1, TodoRecurrenceUnit::Daily)]
+#[case("2b", false, 2, TodoRecurrenceUnit::BusinessDay)]
+#[case("+1w", true, 1, TodoRecurrenceUnit::Weekly)]
+#[case("+m", true, 1, TodoRecurrenceUnit::Monthly)]
+#[case("3m", false, 3, TodoRecurrenceUnit::Monthly)]
+#[case("+10y", true, 10, TodoRecurrenceUnit::Yearly)]
+#[case("w", false, 1, TodoRecurrenceUnit::Weekly)]
+fn every_recurrence_form_is_read(
+    #[case] value: &str,
+    #[case] strict: bool,
+    #[case] count: u16,
+    #[case] unit: TodoRecurrenceUnit,
+) {
+    let item = parse(&format!("Water the plants rec:{value}"));
+    assert_eq!(
+        item.recurrence,
+        Some(TodoRecurrence {
+            strict,
+            count,
+            unit
+        }),
+        "rec:{value}"
+    );
 }
 
 /// Extension `rec:`: the value is written back as it was spelled. topydo reads a recurrence only
 /// with a count (`rec:1w`), so dropping a count of 1 makes the line unreadable there; and a
 /// canonical rewrite of `rec:+m` would change every synced file on its next save.
-#[test]
-fn a_recurrence_is_written_back_as_spelled() {
-    for value in ["1d", "+1w", "1m", "+1y", "2b", "+m", "w"] {
-        let line = format!("Water the plants rec:{value}");
-        assert_eq!(parse(&line).to_string(), line);
-    }
+#[rstest]
+fn a_recurrence_is_written_back_as_spelled(
+    #[values("1d", "+1w", "1m", "+1y", "2b", "+m", "w")] value: &str,
+) {
+    let line = format!("Water the plants rec:{value}");
+    assert_eq!(parse(&line).to_string(), line);
 }
 
 /// Extension `pri:`: the specification names `pri:A` only as the way to preserve the priority of
@@ -128,25 +130,26 @@ fn the_hidden_tag_is_kept() {
 /// Additional definitions: a key:value is free-form metadata, so a known key with a value rtm
 /// cannot read is ordinary text. The line still parses, the field stays empty and the word is
 /// kept as written.
-#[test]
-fn a_known_tag_with_a_malformed_value_is_text() {
-    for line in [
+#[rstest]
+fn a_known_tag_with_a_malformed_value_is_text(
+    #[values(
         "Pay rent due:soon",
         "Pay rent due:2026-02-30",
         "Pay rent t:never",
         "Water the plants rec:often",
         "Water the plants rec:1x",
         "Buy paint uuid:nope",
-        "Buy paint sub:nope",
-    ] {
-        let item = line
-            .parse::<TodoItem>()
-            .unwrap_or_else(|e| panic!("{line:?} does not parse: {e}"));
-        assert_eq!(item.due, None, "{line}");
-        assert_eq!(item.threshold, None, "{line}");
-        assert_eq!(item.recurrence, None, "{line}");
-        assert_eq!(item.uuid, None, "{line}");
-        assert_eq!(item.sub, None, "{line}");
-        assert_eq!(item.to_string(), line);
-    }
+        "Buy paint sub:nope"
+    )]
+    line: &str,
+) {
+    let item = line
+        .parse::<TodoItem>()
+        .unwrap_or_else(|e| panic!("{line:?} does not parse: {e}"));
+    assert_eq!(item.due, None, "{line}");
+    assert_eq!(item.threshold, None, "{line}");
+    assert_eq!(item.recurrence, None, "{line}");
+    assert_eq!(item.uuid, None, "{line}");
+    assert_eq!(item.sub, None, "{line}");
+    assert_eq!(item.to_string(), line);
 }

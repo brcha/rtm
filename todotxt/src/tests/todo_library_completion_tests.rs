@@ -1,5 +1,6 @@
 use super::support_tests::{library, lines};
 use super::*;
+use rstest::rstest;
 
 const HOUSE: &str = "00000000-0000-0000-0000-000000000001";
 const KITCHEN: &str = "00000000-0000-0000-0000-000000000002";
@@ -361,23 +362,24 @@ fn the_next_occurrence_of_an_item_with_a_uuid_gets_none() {
     assert!(!lib.items[1].to_string().contains("uuid:"));
 }
 
-#[test]
-fn business_days_skip_saturdays_and_sundays() {
+// 2026-01-09 is a Friday, 2026-01-05 a Monday.
+#[rstest]
+#[case::friday_plus_one_is_monday("2026-01-09", 1, "2026-01-12")]
+#[case::monday_plus_five_is_the_next_monday("2026-01-05", 5, "2026-01-12")]
+#[case::saturday_plus_one_is_monday("2026-01-10", 1, "2026-01-12")]
+#[case::wednesday_plus_zero_is_unchanged("2026-01-07", 0, "2026-01-07")]
+#[case::thursday_plus_ten_crosses_two_weekends("2026-01-08", 10, "2026-01-22")]
+fn business_days_skip_saturdays_and_sundays(
+    #[case] from: &str,
+    #[case] count: u16,
+    #[case] expected: &str,
+) {
     let date = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
-    // 2026-01-09 is a Friday, 2026-01-05 a Monday.
-    for (from, count, expected) in [
-        ("2026-01-09", 1, "2026-01-12"),  // Friday + 1: Monday
-        ("2026-01-05", 5, "2026-01-12"),  // Monday + 5: next Monday
-        ("2026-01-10", 1, "2026-01-12"),  // Saturday + 1: Monday
-        ("2026-01-07", 0, "2026-01-07"),  // Wednesday + 0: unchanged
-        ("2026-01-08", 10, "2026-01-22"), // Thursday + 10: over two weekends
-    ] {
-        assert_eq!(
-            add_business_days(date(from), count),
-            date(expected),
-            "{from} + {count}b"
-        );
-    }
+    assert_eq!(
+        add_business_days(date(from), count),
+        date(expected),
+        "{from} + {count}b"
+    );
 }
 
 #[test]
@@ -576,32 +578,29 @@ fn the_next_occurrence_of_a_sub_item_completed_with_its_parent_is_top_level() {
     assert_eq!(lib.items[2].sub, None);
 }
 
-#[test]
-fn the_next_occurrence_without_an_open_parent_is_top_level() {
-    for (original, index) in [
-        // A done parent.
-        (
-            vec![
-                format!("x 2026-01-05 House uuid:{HOUSE}"),
-                format!("Water rec:1w sub:{HOUSE}"),
-            ],
-            1,
-        ),
-        // A missing parent.
-        (vec![format!("Water rec:1w sub:{HOUSE}")], 0),
-        // A link cycle.
-        (
-            vec![
-                format!("Water rec:1w uuid:{KITCHEN} sub:{HOUSE}"),
-                format!("House uuid:{HOUSE} sub:{KITCHEN}"),
-            ],
-            0,
-        ),
-    ] {
-        let mut lib = library(&original);
-        let [next] = complete(&mut lib, index).next[..] else {
-            panic!("one next occurrence: {:?}", lines(&lib));
-        };
-        assert_eq!(lib.items[next].sub, None, "{original:?}");
-    }
+#[rstest]
+#[case::a_done_parent(
+    vec![
+        format!("x 2026-01-05 House uuid:{HOUSE}"),
+        format!("Water rec:1w sub:{HOUSE}"),
+    ],
+    1
+)]
+#[case::a_missing_parent(vec![format!("Water rec:1w sub:{HOUSE}")], 0)]
+#[case::a_link_cycle(
+    vec![
+        format!("Water rec:1w uuid:{KITCHEN} sub:{HOUSE}"),
+        format!("House uuid:{HOUSE} sub:{KITCHEN}"),
+    ],
+    0
+)]
+fn the_next_occurrence_without_an_open_parent_is_top_level(
+    #[case] original: Vec<String>,
+    #[case] index: usize,
+) {
+    let mut lib = library(&original);
+    let [next] = complete(&mut lib, index).next[..] else {
+        panic!("one next occurrence: {:?}", lines(&lib));
+    };
+    assert_eq!(lib.items[next].sub, None, "{original:?}");
 }

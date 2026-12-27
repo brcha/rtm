@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 const PARENT: &str = "00000000-0000-0000-0000-000000000001";
 const CHILD: &str = "00000000-0000-0000-0000-000000000002";
@@ -188,35 +189,32 @@ fn a_recurring_sub_item_is_copied_once_with_its_recurrence() {
     assert!(copy.recurrence.is_some());
 }
 
-#[test]
-fn the_copies_dates_move_as_the_parents_date_moves() {
-    for (parent, sub, expected) in [
-        // Strict: by the interval.
-        (
-            "rec:+1w due:2026-01-10",
-            "due:2026-01-08 t:2026-01-07",
-            "due:2026-01-15 t:2026-01-14",
-        ),
-        // Only a threshold date.
-        ("rec:+2d t:2026-01-05", "due:2026-01-10", "due:2026-01-12"),
-        // No date to move by.
-        ("rec:1w", "due:2026-01-10", "due:2026-01-10"),
-        // No date to move.
-        ("rec:+1w due:2026-01-10", "", ""),
-    ] {
-        let mut lib = library(&[
-            format!("Parent {parent} uuid:{PARENT}"),
-            format!("Sub {sub} sub:{PARENT}"),
-        ]);
-        lib.complete_item_seeded(0, SEED);
-        let copy = &lib.items[3];
-        let expected: TodoItem = format!("Sub {expected}").parse().unwrap();
-        assert_eq!(
-            (copy.due, copy.threshold),
-            (expected.due, expected.threshold),
-            "{parent} with {sub}"
-        );
-    }
+#[rstest]
+#[case::strict_moves_by_the_interval(
+    "rec:+1w due:2026-01-10",
+    "due:2026-01-08 t:2026-01-07",
+    "due:2026-01-15 t:2026-01-14"
+)]
+#[case::only_a_threshold_date("rec:+2d t:2026-01-05", "due:2026-01-10", "due:2026-01-12")]
+#[case::no_date_to_move_by("rec:1w", "due:2026-01-10", "due:2026-01-10")]
+#[case::no_date_to_move("rec:+1w due:2026-01-10", "", "")]
+fn the_copies_dates_move_as_the_parents_date_moves(
+    #[case] parent: &str,
+    #[case] sub: &str,
+    #[case] expected: &str,
+) {
+    let mut lib = library(&[
+        format!("Parent {parent} uuid:{PARENT}"),
+        format!("Sub {sub} sub:{PARENT}"),
+    ]);
+    lib.complete_item_seeded(0, SEED);
+    let copy = &lib.items[3];
+    let expected: TodoItem = format!("Sub {expected}").parse().unwrap();
+    assert_eq!(
+        (copy.due, copy.threshold),
+        (expected.due, expected.threshold),
+        "{parent} with {sub}"
+    );
 }
 
 #[test]
@@ -435,23 +433,26 @@ fn an_open_recurring_item_below_an_earlier_occurrence_recurs_on_its_own() {
     assert_eq!(can.sub, None);
 }
 
-#[test]
-fn two_recurring_items_on_one_cycle_get_one_next_occurrence() {
-    // The item of the call leads, whichever of the two the file has first.
-    for (index, description) in [(0, "A"), (1, "B")] {
-        let mut lib = library(&[
-            format!("A rec:1w uuid:{PARENT} sub:{CHILD}"),
-            format!("B rec:1d uuid:{CHILD} sub:{PARENT}"),
-        ]);
-        let completion = complete(&mut lib, index);
-        assert_eq!(completion.completed, [0, 1]);
-        assert_eq!(completion.next, [2]);
-        let [_, _, next, copy] = lib.items.as_slice() else {
-            panic!("two added items: {:?}", lines(&lib));
-        };
-        assert_eq!(next.description, description);
-        assert_eq!(copy.sub, next.uuid);
-    }
+// The item of the call leads, whichever of the two the file has first.
+#[rstest]
+#[case::the_first_item(0, "A")]
+#[case::the_second_item(1, "B")]
+fn two_recurring_items_on_one_cycle_get_one_next_occurrence(
+    #[case] index: usize,
+    #[case] description: &str,
+) {
+    let mut lib = library(&[
+        format!("A rec:1w uuid:{PARENT} sub:{CHILD}"),
+        format!("B rec:1d uuid:{CHILD} sub:{PARENT}"),
+    ]);
+    let completion = complete(&mut lib, index);
+    assert_eq!(completion.completed, [0, 1]);
+    assert_eq!(completion.next, [2]);
+    let [_, _, next, copy] = lib.items.as_slice() else {
+        panic!("two added items: {:?}", lines(&lib));
+    };
+    assert_eq!(next.description, description);
+    assert_eq!(copy.sub, next.uuid);
 }
 
 #[test]

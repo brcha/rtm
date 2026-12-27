@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 const PARENT: &str = "00000000-0000-0000-0000-000000000001";
 const OTHER: &str = "00000000-0000-0000-0000-000000000002";
@@ -25,19 +26,16 @@ fn repeated_parent() -> TodoLibrary {
     ])
 }
 
-#[test]
-fn unique_uuids_are_not_repeated() {
-    for lines in [
-        vec!["Buy milk".to_string(), "Buy bread".to_string()],
-        vec![
-            format!("Buy milk uuid:{PARENT}"),
-            format!("Buy bread uuid:{OTHER}"),
-        ],
-    ] {
-        let mut lib = library(&lines);
-        assert_eq!(lib.repeated_uuids(), Vec::<Vec<usize>>::new());
-        assert_eq!(lib.remove_repeated_uuids(), Vec::<usize>::new());
-    }
+#[rstest]
+#[case::without_uuids(vec!["Buy milk".to_string(), "Buy bread".to_string()])]
+#[case::two_different_uuids(vec![
+    format!("Buy milk uuid:{PARENT}"),
+    format!("Buy bread uuid:{OTHER}"),
+])]
+fn unique_uuids_are_not_repeated(#[case] file: Vec<String>) {
+    let mut lib = library(&file);
+    assert_eq!(lib.repeated_uuids(), Vec::<Vec<usize>>::new());
+    assert_eq!(lib.remove_repeated_uuids(), Vec::<usize>::new());
 }
 
 #[test]
