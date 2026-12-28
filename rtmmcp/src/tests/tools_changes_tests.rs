@@ -1,5 +1,8 @@
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::{SUB, UUID, each_link_tag};
+use rstest::rstest;
+use rstest_reuse::apply;
 
 #[test]
 fn test_add_stamps_the_creation_date_and_returns_the_number() {
@@ -404,24 +407,21 @@ fn test_adding_to_a_symlinked_file_is_refused_and_changes_nothing() {
     remove(source);
 }
 
-const UUID: &str = "uuid:6f3c8f0e-2b1a-4c5d-9e8f-7a6b5c4d3e2f";
-const SUB: &str = "sub:1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 /// The item `SUB` names.
 const PARENT: &str = "Parent uuid:1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 
-#[test]
-fn test_add_refuses_a_typed_link_tag() {
+#[apply(each_link_tag)]
+fn test_add_refuses_a_typed_link_tag(tag: &str) {
     let source = source_with("Buy milk\n");
-    for line in [format!("Buy bread {UUID}"), format!("Buy bread {SUB}")] {
-        let error = add_item(&source, &line).unwrap_err();
-        assert_eq!(
-            error,
-            format!(
-                "'{line}' cannot be saved: \
-                 uuid: and sub: tags are set by linking items and cannot be typed."
-            )
-        );
-    }
+    let line = format!("Buy bread {tag}");
+    let error = add_item(&source, &line).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "'{line}' cannot be saved: \
+             uuid: and sub: tags are set by linking items and cannot be typed."
+        )
+    );
     assert_eq!(lines(&source), ["Buy milk"]);
     remove(source);
 }
@@ -446,29 +446,20 @@ fn test_edit_accepts_the_items_own_link_tags() {
     remove(source);
 }
 
-#[test]
-fn test_edit_refuses_a_changed_link_tag() {
+#[rstest]
+#[case::another_uuid_on_a_linked_item(1, "uuid:00000000-0000-0000-0000-000000000009")]
+#[case::another_sub_on_a_linked_item(1, "sub:00000000-0000-0000-0000-000000000009")]
+#[case::a_uuid_on_an_item_without_one(2, UUID)]
+#[case::a_sub_on_an_item_without_one(2, SUB)]
+fn test_edit_refuses_a_changed_link_tag(#[case] number: usize, #[case] tag: &str) {
     let linked = format!("Buy milk {UUID} {SUB}");
-    let source = source_with(&format!("{linked}\nCall mom\n{PARENT}\n"));
-    for (number, old, tag) in [
-        (
-            1,
-            linked.as_str(),
-            "uuid:00000000-0000-0000-0000-000000000009",
-        ),
-        (
-            1,
-            linked.as_str(),
-            "sub:00000000-0000-0000-0000-000000000009",
-        ),
-        (2, "Call mom", UUID),
-        (2, "Call mom", SUB),
-    ] {
-        let error = edit_item(&source, number, old, &format!("Changed {tag}")).unwrap_err();
-        assert!(error.contains("cannot be typed"), "{tag}: {error}");
-        assert!(error.ends_with("Nothing was changed."), "{error}");
-    }
-    assert_eq!(lines(&source), [linked.as_str(), "Call mom", PARENT]);
+    let before = [linked.as_str(), "Call mom", PARENT];
+    let source = source_with(&format!("{}\n", before.join("\n")));
+    let old = before[number - 1];
+    let error = edit_item(&source, number, old, &format!("Changed {tag}")).unwrap_err();
+    assert!(error.contains("cannot be typed"), "{tag}: {error}");
+    assert!(error.ends_with("Nothing was changed."), "{error}");
+    assert_eq!(lines(&source), before);
     remove(source);
 }
 
@@ -554,20 +545,20 @@ fn test_a_second_sub_item_needs_the_parents_current_line() {
     remove(source);
 }
 
-#[test]
-fn test_an_identical_line_elsewhere_is_not_taken_for_the_parent() {
+#[rstest]
+#[case::the_parents_number(1)]
+#[case::a_number_past_the_end(5)]
+fn test_an_identical_line_elsewhere_is_not_taken_for_the_parent(#[case] number: usize) {
     let source = source_with(&format!("{FLAT}\n{FLAT}\n"));
     add_sub_item(&source, 1, FLAT, "Vacuum").unwrap();
     let saved = lines(&source);
     let current = format!("It now reads: 1 {} Nothing was changed.", saved[0]);
-    for number in [1, 5] {
-        let error = add_sub_item(&source, number, FLAT, "Mop the floor").unwrap_err();
-        assert!(
-            error.contains(&format!("Item {number} no longer reads")),
-            "{error}"
-        );
-        assert!(error.ends_with(&current), "{error}");
-    }
+    let error = add_sub_item(&source, number, FLAT, "Mop the floor").unwrap_err();
+    assert!(
+        error.contains(&format!("Item {number} no longer reads")),
+        "{error}"
+    );
+    assert!(error.ends_with(&current), "{error}");
     assert_eq!(lines(&source), saved);
     remove(source);
 }
@@ -611,28 +602,35 @@ fn test_editing_or_completing_a_parent_shows_its_new_line_once() {
     remove(source);
 }
 
-#[test]
-fn test_a_sub_item_is_refused_for_a_done_or_vanished_parent_or_a_typed_tag() {
-    let done = "x 2026-01-05 Clean the flat";
-    let source = source_with(&format!("{done}\nBuy milk\n"));
-    let refusals = [
-        (
-            add_sub_item(&source, 1, done, "Vacuum"),
-            "Item 1 cannot be the parent: a done item cannot get a sub-item. Nothing was changed.",
-        ),
-        (
-            add_sub_item(&source, 1, "Sweep up", "Vacuum"),
-            "No item reads 'Sweep up' any more; list the items again. Nothing was changed.",
-        ),
-    ];
-    for (result, expected) in refusals {
-        assert_eq!(result.unwrap_err(), expected);
-    }
-    for line in [format!("Vacuum {UUID}"), format!("Vacuum {SUB}")] {
-        let error = add_sub_item(&source, 2, "Buy milk", &line).unwrap_err();
-        assert!(error.contains("cannot be typed"), "{error}");
-    }
-    assert_eq!(lines(&source), [done, "Buy milk"]);
+const DONE: &str = "x 2026-01-05 Clean the flat";
+
+#[rstest]
+#[case::done(
+    DONE,
+    "Item 1 cannot be the parent: a done item cannot get a sub-item. Nothing was changed."
+)]
+#[case::vanished(
+    "Sweep up",
+    "No item reads 'Sweep up' any more; list the items again. Nothing was changed."
+)]
+fn test_a_sub_item_is_refused_for_a_done_or_vanished_parent(
+    #[case] parent: &str,
+    #[case] expected: &str,
+) {
+    let source = source_with(&format!("{DONE}\nBuy milk\n"));
+    let error = add_sub_item(&source, 1, parent, "Vacuum").unwrap_err();
+    assert_eq!(error, expected);
+    assert_eq!(lines(&source), [DONE, "Buy milk"]);
+    remove(source);
+}
+
+#[apply(each_link_tag)]
+fn test_a_sub_item_is_refused_for_a_typed_tag(tag: &str) {
+    let source = source_with(&format!("{DONE}\nBuy milk\n"));
+    let line = format!("Vacuum {tag}");
+    let error = add_sub_item(&source, 2, "Buy milk", &line).unwrap_err();
+    assert!(error.contains("cannot be typed"), "{error}");
+    assert_eq!(lines(&source), [DONE, "Buy milk"]);
     remove(source);
 }
 

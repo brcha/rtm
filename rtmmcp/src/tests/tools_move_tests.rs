@@ -1,5 +1,6 @@
 use super::support_tests::*;
 use super::*;
+use rstest::rstest;
 
 const A: &str = "uuid:00000000-0000-0000-0000-00000000000a";
 const B: &str = "uuid:00000000-0000-0000-0000-00000000000b";
@@ -100,54 +101,65 @@ fn test_an_item_that_is_already_there_is_refused() {
     remove(source);
 }
 
-#[test]
-fn test_refusals_change_nothing() {
+const OWN_TREE: &str = "an item cannot be moved under itself or an item below it";
+const DONE_PARENT: &str = "the parent of a done item cannot be changed";
+
+/// An item and a parent are a number of `flat` and, when the call names a wrong line, that line.
+#[rstest]
+#[case::under_itself(
+    (4, None),
+    Some((4, None)),
+    format!("Item 4 cannot be moved: {OWN_TREE}.")
+)]
+#[case::under_its_sub_item(
+    (2, None),
+    Some((3, None)),
+    format!("Item 2 cannot be moved: {OWN_TREE}.")
+)]
+#[case::a_done_item_under_a_parent(
+    (5, None),
+    Some((1, None)),
+    format!("Item 5 cannot be moved: {DONE_PARENT}.")
+)]
+#[case::a_done_item_to_the_top_level(
+    (5, None),
+    None,
+    format!("Item 5 cannot be moved: {DONE_PARENT}.")
+)]
+#[case::a_done_item_already_there_is_refused_as_done(
+    (6, None),
+    Some((2, None)),
+    format!("Item 6 cannot be moved: {DONE_PARENT}.")
+)]
+#[case::under_a_done_item(
+    (4, None),
+    Some((5, None)),
+    "Item 5 cannot be the parent: a done item cannot get a sub-item.".to_owned()
+)]
+#[case::a_vanished_item(
+    (4, Some("Sweep up")),
+    Some((1, None)),
+    "No item reads 'Sweep up' any more; list the items again.".to_owned()
+)]
+#[case::a_vanished_parent(
+    (4, None),
+    Some((1, Some("Sweep up"))),
+    "No item reads 'Sweep up' any more; list the items again.".to_owned()
+)]
+fn test_refusals_change_nothing(
+    #[case] item: (usize, Option<&str>),
+    #[case] parent: Option<(usize, Option<&str>)>,
+    #[case] expected: String,
+) {
     let (source, before) = flat();
     let start = bytes(&source);
-    let own_tree = "an item cannot be moved under itself or an item below it";
-    let done = "the parent of a done item cannot be changed";
-    let [milk, flat, vacuum, rent, dust, sweep] = &before;
-    let refusals = [
-        (
-            move_item(&source, 4, rent, Some((4, rent))),
-            format!("Item 4 cannot be moved: {own_tree}."),
-        ),
-        (
-            move_item(&source, 2, flat, Some((3, vacuum))),
-            format!("Item 2 cannot be moved: {own_tree}."),
-        ),
-        (
-            move_item(&source, 5, dust, Some((1, milk))),
-            format!("Item 5 cannot be moved: {done}."),
-        ),
-        (
-            move_item(&source, 5, dust, None),
-            format!("Item 5 cannot be moved: {done}."),
-        ),
-        // The library's refusal comes before "already there".
-        (
-            move_item(&source, 6, sweep, Some((2, flat))),
-            format!("Item 6 cannot be moved: {done}."),
-        ),
-        (
-            move_item(&source, 4, rent, Some((5, dust))),
-            "Item 5 cannot be the parent: a done item cannot get a sub-item.".to_owned(),
-        ),
-        (
-            move_item(&source, 4, "Sweep up", Some((1, milk))),
-            "No item reads 'Sweep up' any more; list the items again.".to_owned(),
-        ),
-        (
-            move_item(&source, 4, rent, Some((1, "Sweep up"))),
-            "No item reads 'Sweep up' any more; list the items again.".to_owned(),
-        ),
-    ];
-    for (result, expected) in refusals {
-        assert_eq!(
-            result.unwrap_err(),
-            format!("{expected} Nothing was changed.")
-        );
-    }
+    let (number, wrong) = item;
+    let line = wrong.unwrap_or(&before[number - 1]);
+    let parent = parent.map(|(number, wrong)| (number, wrong.unwrap_or(&before[number - 1])));
+    assert_eq!(
+        move_item(&source, number, line, parent).unwrap_err(),
+        format!("{expected} Nothing was changed.")
+    );
     assert_eq!(bytes(&source), start);
     remove(source);
 }

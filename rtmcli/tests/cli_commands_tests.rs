@@ -1,3 +1,4 @@
+use rstest::rstest;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -327,22 +328,25 @@ fn test_cli_add_refuses_a_threshold_after_the_due_date() {
     fs::remove_file(&temp_file).unwrap();
 }
 
-#[test]
-fn test_cli_add_refuses_a_line_break() {
-    let temp_file = std::env::temp_dir().join("test_cli_add_line_break.txt");
-    for text in ["Buy bread\nx 2026-01-01 Pay rent", "Buy bread\rPay rent"] {
-        fs::write(&temp_file, "Buy milk\n").unwrap();
+#[rstest]
+#[case::line_feed("Buy bread\nx 2026-01-01 Pay rent")]
+#[case::carriage_return("Buy bread\rPay rent")]
+fn test_cli_add_refuses_a_line_break(#[case] text: &str) {
+    // Its own file per call: the cases run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp_file = std::env::temp_dir().join(format!("test_cli_add_line_break_{call}.txt"));
+    fs::write(&temp_file, "Buy milk\n").unwrap();
 
-        let output = rtmcli(&temp_file, &["add", text]);
+    let output = rtmcli(&temp_file, &["add", text]);
 
-        assert_eq!(output.status.code(), Some(1), "{text:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            stderr.contains("Error: give exactly one todo.txt line"),
-            "{stderr}"
-        );
-        assert_eq!(fs::read_to_string(&temp_file).unwrap(), "Buy milk\n");
-    }
+    assert_eq!(output.status.code(), Some(1), "{text:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Error: give exactly one todo.txt line"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&temp_file).unwrap(), "Buy milk\n");
     fs::remove_file(&temp_file).unwrap();
 }
 

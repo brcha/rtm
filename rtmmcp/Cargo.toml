@@ -25,3 +25,6 @@ rmcp = { version = "3.9", default-features = false, features = ["client"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "io-util"] }
 uuid = { version = "1.5.0", features = ["v4"] }
 serde_json = "1"
+# Tests that run once per value (src/tests/fixtures.rs), without its async support.
+rstest = { version = "0.29", default-features = false }
+rstest_reuse = "0.7"

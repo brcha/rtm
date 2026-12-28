@@ -6,6 +6,7 @@
 //! calendar months (the day clamped to the month's end), and `b` counts business days.
 
 use chrono::{Days, Local, NaiveDate};
+use rstest::rstest;
 use todotxt::{Completion, TodoItem, TodoLibrary, TodoPriority};
 
 fn parse(line: &str) -> TodoItem {
@@ -89,22 +90,16 @@ fn completing_a_complete_task_keeps_its_completion_date() {
 
 /// Complete tasks, rules 1 and 2, reversed: uncompleting removes the `x` and the completion date
 /// and turns `pri:A` back into the leading `(A)` (incomplete tasks, rules 1 and 2).
-#[test]
-fn uncompleting_restores_the_open_form() {
-    for (line, open) in [
-        (
-            "x 2026-01-06 2026-01-05 Call Mom pri:A",
-            "(A) 2026-01-05 Call Mom",
-        ),
-        (
-            "x 2026-01-06 2026-01-05 Call Mom +Family",
-            "2026-01-05 Call Mom +Family",
-        ),
-    ] {
-        let mut lib = library(line);
-        lib.uncomplete_item(0).unwrap();
-        assert_eq!(lib.items[0].to_string(), open);
-    }
+#[rstest]
+#[case::with_a_priority("x 2026-01-06 2026-01-05 Call Mom pri:A", "(A) 2026-01-05 Call Mom")]
+#[case::with_a_project(
+    "x 2026-01-06 2026-01-05 Call Mom +Family",
+    "2026-01-05 Call Mom +Family"
+)]
+fn uncompleting_restores_the_open_form(#[case] line: &str, #[case] open: &str) {
+    let mut lib = library(line);
+    lib.uncomplete_item(0).unwrap();
+    assert_eq!(lib.items[0].to_string(), open);
 }
 
 // Edit
@@ -147,17 +142,18 @@ fn editing_a_field_keeps_the_rest_of_the_line_in_place() {
 // Recurrence (extension)
 
 /// Extension `rec:`, strict: the next due date counts from the old due date.
-#[test]
-fn strict_recurrence_counts_from_the_due_date() {
-    for (rec, due, next) in [
-        ("+1d", "2026-01-05", "2026-01-06"),
-        ("+2d", "2026-01-05", "2026-01-07"),
-        ("+1w", "2026-01-05", "2026-01-12"),
-        ("+3w", "2026-12-20", "2027-01-10"),
-    ] {
-        let next_item = next_occurrence(&format!("Water the plants due:{due} rec:{rec}"));
-        assert_eq!(next_item.due, Some(date(next)), "rec:{rec} from {due}");
-    }
+#[rstest]
+#[case("+1d", "2026-01-05", "2026-01-06")]
+#[case("+2d", "2026-01-05", "2026-01-07")]
+#[case("+1w", "2026-01-05", "2026-01-12")]
+#[case("+3w", "2026-12-20", "2027-01-10")]
+fn strict_recurrence_counts_from_the_due_date(
+    #[case] rec: &str,
+    #[case] due: &str,
+    #[case] next: &str,
+) {
+    let next_item = next_occurrence(&format!("Water the plants due:{due} rec:{rec}"));
+    assert_eq!(next_item.due, Some(date(next)), "rec:{rec} from {due}");
 }
 
 /// Extension `rec:`, normal: the next due date counts from the day of completion.
@@ -170,16 +166,17 @@ fn normal_recurrence_counts_from_today() {
 }
 
 /// Extension `rec:` with `m`: a month is a calendar month, as in topydo and SimpleTask.
-#[test]
-fn monthly_recurrence_adds_calendar_months() {
-    for (rec, due, next) in [
-        ("+1m", "2026-03-15", "2026-04-15"),
-        ("+m", "2026-07-10", "2026-08-10"),
-        ("+3m", "2026-10-28", "2027-01-28"),
-    ] {
-        let next_item = next_occurrence(&format!("Pay the rent due:{due} rec:{rec}"));
-        assert_eq!(next_item.due, Some(date(next)), "rec:{rec} from {due}");
-    }
+#[rstest]
+#[case("+1m", "2026-03-15", "2026-04-15")]
+#[case("+m", "2026-07-10", "2026-08-10")]
+#[case("+3m", "2026-10-28", "2027-01-28")]
+fn monthly_recurrence_adds_calendar_months(
+    #[case] rec: &str,
+    #[case] due: &str,
+    #[case] next: &str,
+) {
+    let next_item = next_occurrence(&format!("Pay the rent due:{due} rec:{rec}"));
+    assert_eq!(next_item.due, Some(date(next)), "rec:{rec} from {due}");
 }
 
 /// Extension `rec:` with `m`: a day that the next month lacks is clamped to its last day.

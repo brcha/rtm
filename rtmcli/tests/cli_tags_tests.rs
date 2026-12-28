@@ -1,4 +1,5 @@
 use chrono::{Duration, Local};
+use rstest::rstest;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -13,7 +14,11 @@ x 2026-11-01 2026-10-30 Plant the bulbs +garden @yard
 ";
 
 fn todo_file(name: &str, content: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmcli-tags-{}-{name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmcli-tags-{pid}-{call}-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("todo.txt");
@@ -87,18 +92,16 @@ fn empty_file_has_no_tags() {
     cleanup(&file);
 }
 
-#[test]
-fn missing_file_is_an_error() {
+#[rstest]
+fn missing_file_is_an_error(#[values("projects", "contexts")] command: &str) {
     let file = todo_file("missing", "");
     fs::remove_file(&file).unwrap();
-    for command in ["projects", "contexts"] {
-        let output = rtmcli(&file, &[command]);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Error loading file"),
-            "{output:?}"
-        );
-    }
+    let output = rtmcli(&file, &[command]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Error loading file"),
+        "{output:?}"
+    );
     cleanup(&file);
 }
 
@@ -174,14 +177,21 @@ fn list_combines_tags_with_a_due_date_filter() {
     cleanup(&file);
 }
 
-#[test]
-fn list_rejects_unknown_filters() {
+#[rstest]
+#[case::a_word("work")]
+#[case::a_bare_plus("+")]
+#[case::a_bare_at("@")]
+fn list_rejects_unknown_filters(#[case] term: &str) {
     let file = todo_file("list-unknown", FIXTURE);
-    for term in ["work", "+", "@"] {
-        let (code, stderr) = failure(&rtmcli(&file, &["list", term]));
-        assert_eq!(code, Some(2), "{term}: {stderr}");
-        assert!(stderr.contains("unknown filter"), "{term}: {stderr}");
-    }
+    let (code, stderr) = failure(&rtmcli(&file, &["list", term]));
+    assert_eq!(code, Some(2), "{term}: {stderr}");
+    assert!(stderr.contains("unknown filter"), "{term}: {stderr}");
+    cleanup(&file);
+}
+
+#[test]
+fn list_rejects_two_date_filters() {
+    let file = todo_file("list-two-dates", FIXTURE);
     let (code, stderr) = failure(&rtmcli(&file, &["list", "today", "+work", "week"]));
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("only one date filter"), "{stderr}");

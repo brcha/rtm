@@ -1,5 +1,6 @@
 use super::support_tests::{library, lines};
 use super::*;
+use rstest::rstest;
 
 const TRIP: Uuid = Uuid::from_u128(1);
 const HOTEL: Uuid = Uuid::from_u128(2);
@@ -124,8 +125,43 @@ fn done_items_below_go_with_the_item() {
     assert_consistent(&lib);
 }
 
-#[test]
-fn a_refused_call_leaves_the_library_as_it_was() {
+#[rstest]
+#[case(20, Some(0), None, SetParentError::OutOfBounds)]
+#[case(20, None, None, SetParentError::OutOfBounds)]
+#[case(
+    3,
+    Some(20),
+    None,
+    SetParentError::Parent(AddSubItemError::OutOfBounds)
+)]
+#[case(5, Some(3), None, SetParentError::DoneItem)]
+#[case(5, None, None, SetParentError::DoneItem)]
+#[case(5, Some(0), None, SetParentError::DoneItem)]
+#[case(11, None, None, SetParentError::DoneItem)]
+#[case(2, Some(2), None, SetParentError::OwnTree)]
+#[case(2, Some(1), None, SetParentError::OwnTree)]
+#[case(2, Some(4), None, SetParentError::OwnTree)]
+#[case(4, Some(4), None, SetParentError::OwnTree)]
+#[case(3, Some(6), None, SetParentError::Parent(AddSubItemError::DoneParent))]
+#[case(7, Some(6), None, SetParentError::Parent(AddSubItemError::DoneParent))]
+#[case(
+    0,
+    Some(3),
+    Some(OTHER),
+    SetParentError::Parent(AddSubItemError::UuidInUse)
+)]
+#[case(
+    0,
+    Some(10),
+    Some(PASSED),
+    SetParentError::Parent(AddSubItemError::LinkCycle)
+)]
+fn a_refused_call_leaves_the_library_as_it_was(
+    #[case] index: usize,
+    #[case] new_parent: Option<usize>,
+    #[case] uuid: Option<Uuid>,
+    #[case] refusal: SetParentError,
+) {
     let original = library(&[
         format!("Plan the trip uuid:{TRIP}"),
         format!("Pay the deposit uuid:{DEPOSIT} sub:{HOTEL}"),
@@ -140,34 +176,14 @@ fn a_refused_call_leaves_the_library_as_it_was() {
         format!("Rinse sub:{WASH}"),
         "x 2026-01-05 Old top".to_string(),
     ]);
-    let parent = |e: AddSubItemError| SetParentError::Parent(e);
-    for (index, new_parent, uuid, refusal) in [
-        (20, Some(0), None, SetParentError::OutOfBounds),
-        (20, None, None, SetParentError::OutOfBounds),
-        (3, Some(20), None, parent(AddSubItemError::OutOfBounds)),
-        (5, Some(3), None, SetParentError::DoneItem),
-        (5, None, None, SetParentError::DoneItem),
-        (5, Some(0), None, SetParentError::DoneItem),
-        (11, None, None, SetParentError::DoneItem),
-        (2, Some(2), None, SetParentError::OwnTree),
-        (2, Some(1), None, SetParentError::OwnTree),
-        (2, Some(4), None, SetParentError::OwnTree),
-        (4, Some(4), None, SetParentError::OwnTree),
-        (3, Some(6), None, parent(AddSubItemError::DoneParent)),
-        (7, Some(6), None, parent(AddSubItemError::DoneParent)),
-        (0, Some(3), Some(OTHER), parent(AddSubItemError::UuidInUse)),
-        (
-            0,
-            Some(10),
-            Some(PASSED),
-            parent(AddSubItemError::LinkCycle),
-        ),
-    ] {
-        let mut lib = original.clone();
-        assert_eq!(lib.set_parent(index, new_parent, uuid), Err(refusal));
-        assert_eq!(lib, original);
-        assert_eq!(lines(&lib), lines(&original));
-    }
+    let mut lib = original.clone();
+    assert_eq!(
+        lib.set_parent(index, new_parent, uuid),
+        Err(refusal),
+        "item {index} under {new_parent:?}, uuid {uuid:?}"
+    );
+    assert_eq!(lib, original);
+    assert_eq!(lines(&lib), lines(&original));
 }
 
 #[test]

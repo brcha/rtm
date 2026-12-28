@@ -1,5 +1,6 @@
 use super::support_tests::{library, lines};
 use super::*;
+use rstest::rstest;
 
 const A: &str = "00000000-0000-0000-0000-000000000001";
 const B: &str = "00000000-0000-0000-0000-000000000002";
@@ -23,31 +24,29 @@ fn missing_among_a_tree() -> TodoLibrary {
     ])
 }
 
-#[test]
-fn a_file_without_a_missing_parent_reports_none_and_is_not_changed() {
-    for original in [
-        library(&["Buy milk", "Buy bread"]),
-        library(&[
-            format!("Root uuid:{A}"),
-            format!("Middle uuid:{B} sub:{A}"),
-            format!("Leaf sub:{B}"),
-        ]),
-        library(&[format!("Names itself uuid:{A} sub:{A}")]),
-        library(&[
-            format!("First uuid:{A} sub:{B}"),
-            format!("Second uuid:{B} sub:{A}"),
-        ]),
-        library(&[
-            format!("Repeats uuid:{A}"),
-            format!("Repeats uuid:{A}"),
-            format!("Below sub:{A}"),
-        ]),
-    ] {
-        let mut lib = original.clone();
-        assert_eq!(lib.missing_parents(), Vec::<usize>::new());
-        assert_eq!(lib.remove_missing_parents(), Vec::<usize>::new());
-        assert_eq!(lib, original);
-    }
+#[rstest]
+#[case::without_links(vec!["Buy milk".to_string(), "Buy bread".to_string()])]
+#[case::a_chain(vec![
+    format!("Root uuid:{A}"),
+    format!("Middle uuid:{B} sub:{A}"),
+    format!("Leaf sub:{B}"),
+])]
+#[case::an_item_naming_itself(vec![format!("Names itself uuid:{A} sub:{A}")])]
+#[case::a_cycle(vec![
+    format!("First uuid:{A} sub:{B}"),
+    format!("Second uuid:{B} sub:{A}"),
+])]
+#[case::a_repeated_uuid(vec![
+    format!("Repeats uuid:{A}"),
+    format!("Repeats uuid:{A}"),
+    format!("Below sub:{A}"),
+])]
+fn a_file_without_a_missing_parent_reports_none_and_is_not_changed(#[case] file: Vec<String>) {
+    let original = library(&file);
+    let mut lib = original.clone();
+    assert_eq!(lib.missing_parents(), Vec::<usize>::new());
+    assert_eq!(lib.remove_missing_parents(), Vec::<usize>::new());
+    assert_eq!(lib, original);
 }
 
 #[test]

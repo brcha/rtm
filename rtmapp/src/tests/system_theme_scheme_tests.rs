@@ -6,15 +6,16 @@ fn nested(layers: usize, n: u32) -> Value<'static> {
 }
 
 #[rstest]
-fn only_one_is_dark(#[values(0, 1, 2)] layers: usize) {
-    assert_eq!(theme_of(&nested(layers, 1)), egui::Theme::Dark, "{layers}");
-    for n in [0, 2, 7] {
-        assert_eq!(
-            theme_of(&nested(layers, n)),
-            egui::Theme::Light,
-            "{layers}, {n}"
-        );
-    }
+#[case(0, egui::Theme::Light)]
+#[case(1, egui::Theme::Dark)]
+#[case(2, egui::Theme::Light)]
+#[case(7, egui::Theme::Light)]
+fn only_one_is_dark(
+    #[case] n: u32,
+    #[case] expected: egui::Theme,
+    #[values(0, 1, 2)] layers: usize,
+) {
+    assert_eq!(theme_of(&nested(layers, n)), expected, "{layers}, {n}");
 }
 
 #[test]

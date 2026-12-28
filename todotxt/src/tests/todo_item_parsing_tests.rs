@@ -1,5 +1,6 @@
 use super::*;
 use chrono::NaiveDate;
+use rstest::rstest;
 
 #[test]
 fn parse_incomplete_simple() {
@@ -141,13 +142,14 @@ fn parse_reported_issue_line() {
     assert_eq!(item.description, "Инфостан");
 }
 
-#[test]
-fn parse_malformed_recurrence_is_description_text() {
-    for line in ["Task rec:+", "Task rec:é", "Task rec:1é"] {
-        let item: TodoItem = line.parse().unwrap();
-        assert_eq!(item.recurrence, None, "{line:?}");
-        assert_eq!(item.description, line, "{line:?}");
-    }
+#[rstest]
+#[case::strict_without_unit("Task rec:+")]
+#[case::non_ascii_unit("Task rec:é")]
+#[case::count_and_non_ascii_unit("Task rec:1é")]
+fn parse_malformed_recurrence_is_description_text(#[case] line: &str) {
+    let item: TodoItem = line.parse().unwrap();
+    assert_eq!(item.recurrence, None, "{line:?}");
+    assert_eq!(item.description, line, "{line:?}");
 }
 
 #[test]
@@ -229,17 +231,14 @@ fn parse_completion_date_not_in_yyyy_mm_dd_is_text() {
     assert_eq!(item.to_string(), line);
 }
 
-#[test]
-fn parse_due_and_threshold_not_in_yyyy_mm_dd_are_text() {
-    for line in [
-        "Pay rent due:2026-1-5",
-        "Pay rent t:2026-01-5",
-        "Pay rent due:26-01-05",
-    ] {
-        let item: TodoItem = line.parse().unwrap();
-        assert_eq!(item.due, None, "{line}");
-        assert_eq!(item.threshold, None, "{line}");
-        assert_eq!(item.description, line, "{line}");
-        assert_eq!(item.to_string(), line);
-    }
+#[rstest]
+#[case::due_without_leading_zeros("Pay rent due:2026-1-5")]
+#[case::threshold_with_a_one_digit_day("Pay rent t:2026-01-5")]
+#[case::due_with_a_two_digit_year("Pay rent due:26-01-05")]
+fn parse_due_and_threshold_not_in_yyyy_mm_dd_are_text(#[case] line: &str) {
+    let item: TodoItem = line.parse().unwrap();
+    assert_eq!(item.due, None, "{line}");
+    assert_eq!(item.threshold, None, "{line}");
+    assert_eq!(item.description, line, "{line}");
+    assert_eq!(item.to_string(), line);
 }

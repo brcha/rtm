@@ -1,5 +1,6 @@
 use super::support_tests::{library, lines};
 use super::*;
+use rstest::rstest;
 
 const A: &str = "00000000-0000-0000-0000-000000000001";
 const B: &str = "00000000-0000-0000-0000-000000000002";
@@ -19,22 +20,20 @@ fn cycle_with_items_around() -> TodoLibrary {
     ])
 }
 
-#[test]
-fn a_file_without_cycles_reports_none_and_is_not_changed() {
-    for original in [
-        library(&["Buy milk", "Buy bread"]),
-        library(&[
-            format!("Root uuid:{A}"),
-            format!("Middle uuid:{B} sub:{A}"),
-            format!("Leaf sub:{B}"),
-        ]),
-        library(&[format!("Orphan sub:{A}")]),
-    ] {
-        let mut lib = original.clone();
-        assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
-        assert_eq!(lib.remove_link_cycles(), Vec::<usize>::new());
-        assert_eq!(lib, original);
-    }
+#[rstest]
+#[case::without_links(vec!["Buy milk".to_string(), "Buy bread".to_string()])]
+#[case::a_chain(vec![
+    format!("Root uuid:{A}"),
+    format!("Middle uuid:{B} sub:{A}"),
+    format!("Leaf sub:{B}"),
+])]
+#[case::a_missing_parent(vec![format!("Orphan sub:{A}")])]
+fn a_file_without_cycles_reports_none_and_is_not_changed(#[case] file: Vec<String>) {
+    let original = library(&file);
+    let mut lib = original.clone();
+    assert_eq!(lib.link_cycles(), Vec::<Vec<usize>>::new());
+    assert_eq!(lib.remove_link_cycles(), Vec::<usize>::new());
+    assert_eq!(lib, original);
 }
 
 #[test]
@@ -124,17 +123,21 @@ fn a_second_removal_changes_nothing() {
     assert_eq!(lib, fixed);
 }
 
-#[test]
-fn removing_repeated_uuids_leaves_the_cycles_as_they_were() {
-    let holder = format!("Holder uuid:{A}");
-    let names_own = format!("Names its own uuid:{A} sub:{A}");
-    for (file, cycles) in [
-        ([&holder, &names_own], vec![]),
-        ([&names_own, &holder], vec![vec![0]]),
-    ] {
-        let mut lib = library(&file);
-        assert_eq!(lib.link_cycles(), cycles);
-        assert_eq!(lib.remove_repeated_uuids(), [1]);
-        assert_eq!(lib.link_cycles(), cycles);
-    }
+#[rstest]
+#[case::the_holder_first(
+    [format!("Holder uuid:{A}"), format!("Names its own uuid:{A} sub:{A}")],
+    vec![]
+)]
+#[case::the_one_naming_its_own_first(
+    [format!("Names its own uuid:{A} sub:{A}"), format!("Holder uuid:{A}")],
+    vec![vec![0]]
+)]
+fn removing_repeated_uuids_leaves_the_cycles_as_they_were(
+    #[case] file: [String; 2],
+    #[case] cycles: Vec<Vec<usize>>,
+) {
+    let mut lib = library(&file);
+    assert_eq!(lib.link_cycles(), cycles);
+    assert_eq!(lib.remove_repeated_uuids(), [1]);
+    assert_eq!(lib.link_cycles(), cycles);
 }

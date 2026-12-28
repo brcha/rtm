@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 fn item(line: &str) -> TodoItem {
     line.parse().unwrap()
@@ -68,12 +69,16 @@ fn selects(filter: DateFilter, line: &str) -> bool {
     filter.matches(&item(line), today())
 }
 
+#[rstest]
+fn test_today_and_week_select_a_due_or_threshold_date_of_today(
+    #[values("Call due:2026-11-20", "Call t:2026-11-20 due:2026-11-30")] line: &str,
+) {
+    assert!(selects(DateFilter::Today, line), "{line}");
+    assert!(selects(DateFilter::Week, line), "{line}");
+}
+
 #[test]
 fn test_today_and_week_select_a_due_or_threshold_date_in_range() {
-    for line in ["Call due:2026-11-20", "Call t:2026-11-20 due:2026-11-30"] {
-        assert!(selects(DateFilter::Today, line), "{line}");
-        assert!(selects(DateFilter::Week, line), "{line}");
-    }
     assert!(!selects(DateFilter::Today, "Plan t:2026-11-23"));
     assert!(selects(DateFilter::Week, "Plan t:2026-11-23"));
     assert!(selects(DateFilter::Week, "Plan due:2026-11-26"));
@@ -101,9 +106,9 @@ fn test_future_selects_items_not_actionable_yet() {
     assert!(!selects(DateFilter::Future, "Read a book"));
 }
 
-#[test]
-fn test_all_selects_every_item() {
-    for line in ["Read a book", "Rent due:2026-11-19", "Trip t:2026-12-05"] {
-        assert!(selects(DateFilter::All, line), "{line}");
-    }
+#[rstest]
+fn test_all_selects_every_item(
+    #[values("Read a book", "Rent due:2026-11-19", "Trip t:2026-12-05")] line: &str,
+) {
+    assert!(selects(DateFilter::All, line), "{line}");
 }

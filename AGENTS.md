@@ -28,7 +28,7 @@ A [Todo.txt](https://github.com/todotxt/todo.txt) manager in Rust for GNU/Linux,
 - **Tests:**
   - Unit tests: `<crate>/src/tests/<source stem>_<topic>_tests.rs`, declared at the source file's end as `#[cfg(test)] #[path = "tests/<file>"] mod <topic>_tests;`; no inline `mod tests`, `mod.rs` or plain `tests.rs`.
   - Helpers shared by one source file's topic files: `<stem>_support_tests.rs` as `mod support_tests;`, items `pub(super)`; a source in a subdirectory mirrors it under `src/tests/`.
-  - Helpers and `rstest_reuse` templates shared by the tests of several source files: `<crate>/src/tests/fixtures.rs`, declared in `lib.rs` as `mod fixtures;`, items `pub(crate)`; a test that repeats over values takes them as `rstest` cases.
+  - A value written in an attribute is a fixture, and a test that repeats over such values from the same state takes them as `rstest` cases; cases that several tests share are an `rstest_reuse` template in `<crate>/src/tests/fixtures.rs` (declared in `lib.rs` as `mod fixtures;`, items `pub(crate)`) or in the integration test's own file; what a test's code calls or computes stays a loop, a helper or a constant.
   - Integration tests: `<crate>/tests/<area>_<topic>_tests.rs`; rtmcli's run `CARGO_BIN_EXE_rtmcli`, never `cargo run`; rtmapp, a library with a thin binary, has unit tests only, UI tests included.
   - Tests use scratch directories under the system temp directory, never the user's `rtm/config.toml` or todo files, and a test running a program removes `TODOTXT`, `RTM_NO_SYNC`, `RTM_VCS`, `RTM_UPDATE_URL` and `RTM_ARCHIVE_DAYS`.
   - Files under `todotxt/tests/fixtures/` are todo.txt files that tests of any crate read with `include_str!`; a change to one must keep the tests of every crate that reads it passing.

@@ -2,11 +2,11 @@
 
 use super::support_tests::{tab, *};
 use super::*;
-use crate::fixtures::NARROW;
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
+use rstest::rstest;
 
 /// `todo.txt`, shown, and `work.txt` labelled "Work", in a narrow window with the chooser open.
 fn chooser(dir: &Path) -> Harness<'static, App> {
@@ -141,31 +141,38 @@ fn a_click_on_a_row_shows_the_file_and_closes_the_chooser() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_close_question_takes_the_choosers_place_and_gives_it_back() {
+#[rstest]
+fn the_close_question_takes_the_choosers_place_and_gives_it_back(
+    #[values("Cancel", "Escape", "backdrop")] way: &str,
+) {
     let dir = temp_dir("ui-chooser-close");
     let mut harness = chooser(&dir);
 
-    for way in ["Cancel", "Escape", "backdrop"] {
-        close_row(&mut harness, "Work");
-        harness.get_by_label("Close Work?");
-        assert!(harness.query_by_label("Open files").is_none(), "{way}");
-        match way {
-            "Cancel" => {
-                button(&harness, "Cancel").click();
-                harness.run();
-            }
-            "Escape" => {
-                harness.key_press(Key::Escape);
-                harness.run();
-            }
-            _ => click_backdrop(&mut harness),
+    close_row(&mut harness, "Work");
+    harness.get_by_label("Close Work?");
+    assert!(harness.query_by_label("Open files").is_none());
+    match way {
+        "Cancel" => {
+            button(&harness, "Cancel").click();
+            harness.run();
         }
-        assert!(harness.query_by_label("Close Work?").is_none(), "{way}");
-        harness.get_by_label("Open files");
-        button(&harness, "Work");
-        button(&harness, "todo.txt");
+        "Escape" => {
+            harness.key_press(Key::Escape);
+            harness.run();
+        }
+        _ => click_backdrop(&mut harness),
     }
+    assert!(harness.query_by_label("Close Work?").is_none());
+    harness.get_by_label("Open files");
+    button(&harness, "Work");
+    button(&harness, "todo.txt");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn confirming_the_close_question_gives_the_chooser_back_without_the_tab() {
+    let dir = temp_dir("ui-chooser-close-tab");
+    let mut harness = chooser(&dir);
 
     close_row(&mut harness, "Work");
     button(&harness, "Close tab").click();

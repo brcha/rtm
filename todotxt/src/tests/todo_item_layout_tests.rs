@@ -1,5 +1,6 @@
 use super::*;
 use chrono::NaiveDate;
+use rstest::rstest;
 
 fn item(line: &str) -> TodoItem {
     line.parse().unwrap()
@@ -59,31 +60,29 @@ fn new_tags_are_appended_in_the_usual_order() {
     );
 }
 
-#[test]
-fn a_description_edit_keeps_the_tags_in_place() {
+#[rstest]
+#[case(
+    "Call about stuff h:1",
+    "Call +Mom about @home stuff due:2026-01-10 h:1"
+)]
+#[case(
+    "Call about stuf h:1 tonight",
+    "Call +Mom about @home stuf due:2026-01-10 h:1 tonight"
+)]
+#[case(
+    "Please call about stuf h:1",
+    "Please call +Mom about @home stuf due:2026-01-10 h:1"
+)]
+#[case("Call about h:1", "Call +Mom about @home due:2026-01-10 h:1")]
+fn a_description_edit_keeps_the_tags_in_place(#[case] description: &str, #[case] expected: &str) {
     let line = "Call +Mom about @home stuf due:2026-01-10 h:1";
-    for (description, expected) in [
-        (
-            "Call about stuff h:1",
-            "Call +Mom about @home stuff due:2026-01-10 h:1",
-        ),
-        (
-            "Call about stuf h:1 tonight",
-            "Call +Mom about @home stuf due:2026-01-10 h:1 tonight",
-        ),
-        (
-            "Please call about stuf h:1",
-            "Please call +Mom about @home stuf due:2026-01-10 h:1",
-        ),
-        ("Call about h:1", "Call +Mom about @home due:2026-01-10 h:1"),
-    ] {
-        assert_eq!(
-            item(line)
-                .set_description(description.to_owned())
-                .to_string(),
-            expected
-        );
-    }
+    assert_eq!(
+        item(line)
+            .set_description(description.to_owned())
+            .to_string(),
+        expected,
+        "{description}"
+    );
 }
 
 #[test]

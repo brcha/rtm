@@ -1,4 +1,6 @@
 use chrono::{Duration, Local};
+use rstest::rstest;
+use rstest_reuse::{apply, template};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,10 +32,11 @@ fn fixture() -> Vec<String> {
 }
 
 fn todo_file(name: &str, lines: &[String]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rtmcli-filter-option-{}-{name}",
-        std::process::id()
-    ));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmcli-filter-option-{pid}-{call}-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("todo.txt");
@@ -102,67 +105,73 @@ fn family(row: &str, line: &str) -> bool {
     line == row || (row.starts_with("Parent task") && line.starts_with("Child task"))
 }
 
-const TERMS: [&str; 8] = [
-    "+work",
-    "@phone",
-    "today",
-    "week",
-    "overdue",
-    "future",
-    "all",
-    "+work today",
-];
+#[template]
+#[rstest]
+#[case::complete(&["complete"])]
+#[case::delete(&["delete", "--yes"])]
+fn complete_and_delete(#[case] command: &[&str]) {}
 
 #[test]
-fn the_numbers_of_a_filtered_list_select_the_same_items() {
+fn a_filtered_list_renumbers_the_rows() {
     let reference = todo_file("table-list", &fixture());
     let unfiltered = list(&reference, &[]);
+    let rows = list(&reference, &["+work"]);
     cleanup(&reference);
-    let mut renumbered = false;
-
-    for terms in TERMS {
-        let reference = todo_file("table-rows", &fixture());
-        let filters: Vec<&str> = terms.split(' ').collect();
-        let rows = list(&reference, &filters);
-        cleanup(&reference);
-        assert!(!rows.is_empty(), "no rows for '{terms}'");
-        if terms == "+work" {
-            renumbered = rows
-                .iter()
-                .enumerate()
-                .any(|(n, row)| unfiltered.iter().position(|u| u == row) != Some(n));
-        }
-
-        for (n, row) in rows.iter().enumerate() {
-            let n = (n + 1).to_string();
-            let before = fixture();
-
-            let file = todo_file("table-complete", &before);
-            let output = rtmcli(&file, &["complete", "--filter", terms, &n]);
-            assert!(output.status.success(), "{terms} {n}: {output:?}");
-            let expected: Vec<String> = before
-                .iter()
-                .map(|line| match family(row, line) {
-                    true => format!("x {} {line}", day(0)),
-                    false => line.clone(),
-                })
-                .collect();
-            assert_eq!(lines(&file), expected, "complete '{terms}' {n}");
-            cleanup(&file);
-
-            let file = todo_file("table-delete", &before);
-            let output = rtmcli(&file, &["delete", "--filter", terms, &n, "--yes"]);
-            assert!(output.status.success(), "{terms} {n}: {output:?}");
-            let expected: Vec<String> = before
-                .iter()
-                .filter(|line| !family(row, line))
-                .cloned()
-                .collect();
-            assert_eq!(lines(&file), expected, "delete '{terms}' {n}");
-            cleanup(&file);
-        }
-    }
+    let renumbered = rows
+        .iter()
+        .enumerate()
+        .any(|(n, row)| unfiltered.iter().position(|u| u == row) != Some(n));
     assert!(renumbered, "+work must renumber some row");
+}
+
+#[rstest]
+fn the_numbers_of_a_filtered_list_select_the_same_items(
+    #[values(
+        "+work",
+        "@phone",
+        "today",
+        "week",
+        "overdue",
+        "future",
+        "all",
+        "+work today"
+    )]
+    terms: &str,
+) {
+    let reference = todo_file("table-rows", &fixture());
+    let filters: Vec<&str> = terms.split(' ').collect();
+    let rows = list(&reference, &filters);
+    cleanup(&reference);
+    assert!(!rows.is_empty(), "no rows for '{terms}'");
+
+    for (n, row) in rows.iter().enumerate() {
+        let n = (n + 1).to_string();
+        let before = fixture();
+
+        let file = todo_file("table-complete", &before);
+        let output = rtmcli(&file, &["complete", "--filter", terms, &n]);
+        assert!(output.status.success(), "{terms} {n}: {output:?}");
+        let expected: Vec<String> = before
+            .iter()
+            .map(|line| match family(row, line) {
+                true => format!("x {} {line}", day(0)),
+                false => line.clone(),
+            })
+            .collect();
+        assert_eq!(lines(&file), expected, "complete '{terms}' {n}");
+        cleanup(&file);
+
+        let file = todo_file("table-delete", &before);
+        let output = rtmcli(&file, &["delete", "--filter", terms, &n, "--yes"]);
+        assert!(output.status.success(), "{terms} {n}: {output:?}");
+        let expected: Vec<String> = before
+            .iter()
+            .filter(|line| !family(row, line))
+            .cloned()
+            .collect();
+        assert_eq!(lines(&file), expected, "delete '{terms}' {n}");
+        cleanup(&file);
+    }
 }
 
 #[test]
@@ -269,90 +278,82 @@ fn filter_with_a_date_word_matches_the_date_word_form() {
     cleanup(&file);
 }
 
-#[test]
-fn a_uuid_must_be_a_row_of_the_filtered_list() {
-    for command in [&["complete"][..], &["delete", "--yes"][..]] {
-        let file = todo_file("uuid-future", &fixture());
-        let mut args = command.to_vec();
-        args.extend(["--filter", "future", TRIP]);
-        let output = rtmcli(&file, &args);
-        assert!(output.status.success(), "{output:?}");
-        let expected: Vec<String> = fixture()
-            .into_iter()
-            .filter_map(|line| match (line.contains(TRIP), command[0]) {
-                (false, _) => Some(line),
-                (true, "complete") => Some(format!("x {} {line}", day(0))),
-                (true, _) => None,
-            })
-            .collect();
-        assert_eq!(lines(&file), expected);
-        cleanup(&file);
+#[apply(complete_and_delete)]
+fn a_uuid_must_be_a_row_of_the_filtered_list(command: &[&str]) {
+    let file = todo_file("uuid-future", &fixture());
+    let mut args = command.to_vec();
+    args.extend(["--filter", "future", TRIP]);
+    let output = rtmcli(&file, &args);
+    assert!(output.status.success(), "{output:?}");
+    let expected: Vec<String> = fixture()
+        .into_iter()
+        .filter_map(|line| match (line.contains(TRIP), command[0]) {
+            (false, _) => Some(line),
+            (true, "complete") => Some(format!("x {} {line}", day(0))),
+            (true, _) => None,
+        })
+        .collect();
+    assert_eq!(lines(&file), expected);
+    cleanup(&file);
 
-        let file = todo_file("uuid-outside", &fixture());
-        let mut args = command.to_vec();
-        args.extend(["--filter", "+work", TRIP]);
-        let output = rtmcli(&file, &args);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let file = todo_file("uuid-outside", &fixture());
+    let mut args = command.to_vec();
+    args.extend(["--filter", "+work", TRIP]);
+    let output = rtmcli(&file, &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        stderr(&output).contains(&format!("UUID {TRIP} is not in the filtered list")),
+        "{output:?}"
+    );
+    assert_eq!(lines(&file), fixture());
+    cleanup(&file);
+
+    let file = todo_file("uuid-inside", &fixture());
+    let mut args = command.to_vec();
+    args.extend(["--filter", "+work", BOB]);
+    let output = rtmcli(&file, &args);
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(lines(&file), fixture());
+    cleanup(&file);
+}
+
+#[apply(complete_and_delete)]
+fn a_number_past_the_filtered_rows_is_refused(command: &[&str]) {
+    let file = todo_file("past", &fixture());
+    let mut args = command.to_vec();
+    args.extend(["--filter", "+work", "3"]);
+    let output = rtmcli(&file, &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("Error: Invalid index: 3"));
+    assert_eq!(lines(&file), fixture());
+
+    let mut args = command.to_vec();
+    args.push("3");
+    assert!(rtmcli(&file, &args).status.success());
+    cleanup(&file);
+}
+
+#[rstest]
+#[case::a_date_filter_beside_the_option(&["complete", "--filter", "+work", "today", "2"], true)]
+#[case::a_date_filter_for_a_number(&["complete", "--filter", "+work", "today"], true)]
+#[case::two_numbers(&["complete", "--filter", "+work", "1", "2"], true)]
+#[case::an_unknown_filter(&["complete", "--filter", "bogus", "1"], false)]
+#[case::two_date_filters_on_complete(&["complete", "--filter", "today week", "1"], false)]
+#[case::two_date_filters_on_delete(&["delete", "--filter", "today week", "1", "--yes"], false)]
+#[case::a_filter_without_a_parent(&["add", "New thing", "--filter", "+work"], false)]
+fn usage_errors_exit_2_and_change_nothing(#[case] args: &[&str], #[case] explains_the_rule: bool) {
+    let file = todo_file("usage", &fixture());
+    let output = rtmcli(&file, args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    if explains_the_rule {
         assert!(
-            stderr(&output).contains(&format!("UUID {TRIP} is not in the filtered list")),
-            "{output:?}"
+            stderr(&output).contains(
+                "Error: with --filter, complete takes one number or UUID; put the date \
+                 filter inside --filter"
+            ),
+            "{args:?}: {output:?}"
         );
-        assert_eq!(lines(&file), fixture());
-        cleanup(&file);
-
-        let file = todo_file("uuid-inside", &fixture());
-        let mut args = command.to_vec();
-        args.extend(["--filter", "+work", BOB]);
-        let output = rtmcli(&file, &args);
-        assert!(output.status.success(), "{output:?}");
-        assert_ne!(lines(&file), fixture());
-        cleanup(&file);
     }
-}
-
-#[test]
-fn a_number_past_the_filtered_rows_is_refused() {
-    for command in [&["complete"][..], &["delete", "--yes"][..]] {
-        let file = todo_file("past", &fixture());
-        let mut args = command.to_vec();
-        args.extend(["--filter", "+work", "3"]);
-        let output = rtmcli(&file, &args);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(stderr(&output).contains("Error: Invalid index: 3"));
-        assert_eq!(lines(&file), fixture());
-
-        let mut args = command.to_vec();
-        args.push("3");
-        assert!(rtmcli(&file, &args).status.success());
-        cleanup(&file);
-    }
-}
-
-#[test]
-fn usage_errors_exit_2_and_change_nothing() {
-    let cases: [&[&str]; 7] = [
-        &["complete", "--filter", "+work", "today", "2"],
-        &["complete", "--filter", "+work", "today"],
-        &["complete", "--filter", "+work", "1", "2"],
-        &["complete", "--filter", "bogus", "1"],
-        &["complete", "--filter", "today week", "1"],
-        &["delete", "--filter", "today week", "1", "--yes"],
-        &["add", "New thing", "--filter", "+work"],
-    ];
-    for (n, args) in cases.into_iter().enumerate() {
-        let file = todo_file("usage", &fixture());
-        let output = rtmcli(&file, args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        if n < 3 {
-            assert!(
-                stderr(&output).contains(
-                    "Error: with --filter, complete takes one number or UUID; put the date \
-                     filter inside --filter"
-                ),
-                "{args:?}: {output:?}"
-            );
-        }
-        assert_eq!(lines(&file), fixture(), "{args:?}");
-        cleanup(&file);
-    }
+    assert_eq!(lines(&file), fixture(), "{args:?}");
+    cleanup(&file);
 }

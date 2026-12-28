@@ -6,6 +6,10 @@ pub mod todo_project;
 pub mod todo_recurrence;
 pub mod write_lock;
 
+#[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod fixtures;
+
 pub use todo_context::TodoContext;
 pub use todo_item::{DateFilter, TodoItem, TodoItemLinkError, WordKind, strict_date};
 pub use todo_library::{

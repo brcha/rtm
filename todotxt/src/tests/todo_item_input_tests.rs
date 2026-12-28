@@ -1,4 +1,7 @@
 use super::*;
+use crate::fixtures::{BOTH_TAGS, SUB_TAG, UUID_TAG, each_link_tag};
+use rstest::rstest;
+use rstest_reuse::apply;
 
 #[test]
 fn test_check_one_line_accepts_a_single_line() {
@@ -9,25 +12,19 @@ fn test_check_one_line_accepts_a_single_line() {
     assert_eq!(TodoItem::check_one_line(""), Ok(()));
 }
 
-#[test]
-fn test_check_one_line_refuses_line_breaks() {
-    for text in [
-        "Buy milk\nx 2026-01-01 Pay rent",
-        "Buy milk\rPay rent",
-        "Buy milk\r\nPay rent",
-        "Buy milk\n",
-        "Buy milk\r",
-    ] {
-        assert_eq!(
-            TodoItem::check_one_line(text),
-            Err(TodoItemLineError),
-            "{text:?}"
-        );
-    }
+#[rstest]
+#[case::line_feed("Buy milk\nx 2026-01-01 Pay rent")]
+#[case::carriage_return("Buy milk\rPay rent")]
+#[case::carriage_return_and_line_feed("Buy milk\r\nPay rent")]
+#[case::trailing_line_feed("Buy milk\n")]
+#[case::trailing_carriage_return("Buy milk\r")]
+fn test_check_one_line_refuses_line_breaks(#[case] text: &str) {
+    assert_eq!(
+        TodoItem::check_one_line(text),
+        Err(TodoItemLineError),
+        "{text:?}"
+    );
 }
-
-const UUID_TAG: &str = "uuid:00000000-0000-0000-0000-000000000001";
-const SUB_TAG: &str = "sub:00000000-0000-0000-0000-000000000002";
 
 fn item(line: &str) -> TodoItem {
     line.parse().unwrap()
@@ -41,41 +38,43 @@ fn check_links_accepts_a_line_without_link_tags() {
     assert_eq!(typed.check_links(Some(&current)), Ok(()));
 }
 
-#[test]
-fn check_links_refuses_typed_tags_without_a_current_item() {
-    for tags in [UUID_TAG, SUB_TAG, &format!("{UUID_TAG} {SUB_TAG}")] {
-        let typed = item(&format!("Buy milk {tags}"));
-        assert_eq!(typed.check_links(None), Err(TodoItemLinkError), "{tags}");
-    }
+#[apply(each_link_tag)]
+fn check_links_refuses_typed_tags_without_a_current_item(tags: &str) {
+    let typed = item(&format!("Buy milk {tags}"));
+    assert_eq!(typed.check_links(None), Err(TodoItemLinkError), "{tags}");
 }
 
-#[test]
-fn check_links_accepts_only_the_current_items_tags() {
+#[apply(each_link_tag)]
+fn check_links_accepts_the_current_items_tags(tags: &str) {
     let current = item(&format!("Buy milk {UUID_TAG} {SUB_TAG}"));
-    for tags in [UUID_TAG, SUB_TAG, &format!("{UUID_TAG} {SUB_TAG}")] {
-        let typed = item(&format!("Buy bread {tags}"));
-        assert_eq!(typed.check_links(Some(&current)), Ok(()), "{tags}");
-    }
-    for tags in [
-        "uuid:00000000-0000-0000-0000-000000000009",
-        "sub:00000000-0000-0000-0000-000000000009",
-    ] {
-        let typed = item(&format!("Buy milk {tags}"));
-        assert_eq!(
-            typed.check_links(Some(&current)),
-            Err(TodoItemLinkError),
-            "{tags}"
-        );
-    }
+    let typed = item(&format!("Buy bread {tags}"));
+    assert_eq!(typed.check_links(Some(&current)), Ok(()), "{tags}");
+}
+
+#[rstest]
+#[case::uuid("uuid:00000000-0000-0000-0000-000000000009")]
+#[case::sub("sub:00000000-0000-0000-0000-000000000009")]
+fn check_links_refuses_tags_other_than_the_current_items(#[case] tags: &str) {
+    let current = item(&format!("Buy milk {UUID_TAG} {SUB_TAG}"));
+    let typed = item(&format!("Buy milk {tags}"));
+    assert_eq!(
+        typed.check_links(Some(&current)),
+        Err(TodoItemLinkError),
+        "{tags}"
+    );
+}
+
+#[rstest]
+#[case::uuid(UUID_TAG)]
+#[case::sub(SUB_TAG)]
+fn check_links_refuses_tags_on_an_unlinked_item(#[case] tags: &str) {
     let unlinked = item("Buy milk");
-    for tags in [UUID_TAG, SUB_TAG] {
-        let typed = item(&format!("Buy milk {tags}"));
-        assert_eq!(
-            typed.check_links(Some(&unlinked)),
-            Err(TodoItemLinkError),
-            "{tags}"
-        );
-    }
+    let typed = item(&format!("Buy milk {tags}"));
+    assert_eq!(
+        typed.check_links(Some(&unlinked)),
+        Err(TodoItemLinkError),
+        "{tags}"
+    );
 }
 
 #[test]

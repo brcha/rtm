@@ -3618,6 +3618,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "rstest",
+ "rstest_reuse",
  "rtmmcp",
  "rtmsync",
  "rtmupdate",
@@ -3631,6 +3633,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "rmcp",
+ "rstest",
+ "rstest_reuse",
  "rtmsync",
  "schemars",
  "serde",
@@ -3651,6 +3655,7 @@ dependencies = [
  "libssh2-sys",
  "openssl-src",
  "openssl-sys",
+ "rstest",
  "thiserror 2.0.21",
  "todotxt",
 ]
@@ -3659,6 +3664,8 @@ dependencies = [
 name = "rtmupdate"
 version = "27.1.0"
 dependencies = [
+ "rstest",
+ "rstest_reuse",
  "semver",
  "serde",
  "serde_json",
@@ -4279,6 +4286,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "libc",
+ "rstest",
+ "rstest_reuse",
  "thiserror 2.0.21",
  "uuid",
 ]

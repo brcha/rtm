@@ -2,7 +2,7 @@
 
 use super::support_tests::*;
 use super::*;
-use crate::fixtures::{NARROW, each_interface};
+use crate::fixtures::each_interface;
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -277,24 +277,33 @@ fn the_edit_dialog_and_its_questions_fit_a_narrow_window(mobile: bool) {
 }
 
 #[apply(each_interface)]
-fn the_calendar_and_the_priority_list_fit_a_narrow_window(mobile: bool) {
-    let dir = temp_dir("ui-narrow-popups");
+fn the_calendar_fits_a_narrow_window(mobile: bool, #[values("Due Date", "Threshold")] field: &str) {
+    let dir = temp_dir("ui-narrow-calendar");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
     set_mobile(&mut harness, mobile);
     edit_row(&mut harness, "Alpha");
     let dialog = floating_inside(&harness);
 
-    for field in ["Due Date", "Threshold"] {
-        harness
-            .get_by_role_and_label(Role::TextInput, field)
-            .click();
-        harness.run();
-        // The dialog and the calendar.
-        assert_eq!(floating_inside(&harness), dialog + 1, "{field}");
-        harness.key_press(Key::Escape);
-        harness.run();
-        assert_eq!(floating_inside(&harness), dialog, "{field}");
-    }
+    harness
+        .get_by_role_and_label(Role::TextInput, field)
+        .click();
+    harness.run();
+    // The dialog and the calendar.
+    assert_eq!(floating_inside(&harness), dialog + 1);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(floating_inside(&harness), dialog);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[apply(each_interface)]
+fn the_priority_list_fits_a_narrow_window(mobile: bool) {
+    let dir = temp_dir("ui-narrow-priority");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    set_mobile(&mut harness, mobile);
+    edit_row(&mut harness, "Alpha");
+    let dialog = floating_inside(&harness);
+
     harness
         .get_by_role_and_label(Role::ComboBox, "Priority")
         .click();
