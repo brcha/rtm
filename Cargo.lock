@@ -3595,6 +3595,7 @@ dependencies = [
  "env_logger",
  "icu_calendar",
  "icu_locale_core",
+ "jni",
  "log",
  "pollster",
  "rfd",

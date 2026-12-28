@@ -109,6 +109,9 @@ fn the_page_and_the_title_bar_are_large_enough_for_a_finger(size: egui::Vec2) {
 fn menus_and_lists_are_large_enough_for_a_finger(size: egui::Vec2) {
     let dir = temp_dir("ui-touch-menus");
     over_page(&dir, size, "menu", |h| h.get_by_label("Menu").click());
+    over_page(&dir, size, "field menu", |h| {
+        h.get_by_role(Role::TextInput).click_secondary()
+    });
     over_page(&dir, size, "row menu", |h| {
         let mut texts = h.query_all_by_label_contains("Parent");
         let row = texts.find(|n| n.accesskit_node().role() == Role::Label);

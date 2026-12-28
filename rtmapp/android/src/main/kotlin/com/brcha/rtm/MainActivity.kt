@@ -1,9 +1,13 @@
 package com.brcha.rtm
 
 import android.app.NativeActivity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Process
 import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.view.WindowManager.LayoutParams
 
 class MainActivity : NativeActivity() {
@@ -25,6 +29,13 @@ class MainActivity : NativeActivity() {
         )
     }
 
+    // `uiMode` is in the manifest's `configChanges`, so a change of the night mode arrives here.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val night = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        SystemTheme.set(night == Configuration.UI_MODE_NIGHT_YES)
+    }
+
     // winit never ends its event loop and cannot build a second one, so a process that outlives the
     // activity fails the next start. Ending the process here makes every start a new one; it dies
     // before this returns, so `super.onDestroy()` is not called.
@@ -33,9 +44,30 @@ class MainActivity : NativeActivity() {
         Process.killProcess(Process.myPid())
     }
 
+    /** The clipboard's first item as text, empty when there is none. Called by the library. */
+    fun clipboardText(): String {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip
+        if (clip == null || clip.itemCount == 0) return ""
+        return clip.getItemAt(0).coerceToText(this).toString()
+    }
+
+    /** Called by the library with what the app has copied. */
+    fun setClipboardText(text: String) {
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText(null, text))
+    }
+
+    /** Called by the library with the theme the app shows, for the navigation bar's buttons. */
+    fun setBars(dark: Boolean) {
+        runOnUiThread {
+            val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        }
+    }
+
     companion object {
         init {
-            // Before the activity starts, so the native function of `Insets` resolves by name.
+            // Before the activity starts, so the native functions resolve by name.
             System.loadLibrary("rtmapp")
         }
     }

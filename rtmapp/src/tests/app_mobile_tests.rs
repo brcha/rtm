@@ -87,3 +87,37 @@ fn a_date_field_asks_for_no_keyboard_on_a_phone_only(mobile: bool) {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[apply(each_interface)]
+fn an_idle_app_repaints_for_the_disk_check_on_the_desktop_only(mobile: bool) {
+    let dir = temp_dir(&format!("ui-mobile-idle-{mobile}"));
+    let mut harness = harness(&dir, "Alpha\n", |_| {});
+    harness.state_mut().mobile = mobile;
+    harness.run();
+    harness.step();
+
+    let delay = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(delay > DISK_CHECK, mobile, "{delay:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn on_a_phone_a_change_from_outside_shows_when_the_window_regains_the_focus() {
+    let dir = temp_dir("ui-mobile-outside");
+    let mut harness = mobile_harness(&dir, |_| {});
+    std::fs::write(dir.join("todo.txt"), "Alpha\nFrom outside\n").unwrap();
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .watch_files(&ctx, Instant::now() + DISK_CHECK);
+    harness.run();
+    assert_eq!(rows(&harness), ["Alpha"]);
+
+    for focused in [false, true] {
+        harness.input_mut().focused = focused;
+        harness.run();
+    }
+    assert_eq!(rows(&harness), ["Alpha", "From outside"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

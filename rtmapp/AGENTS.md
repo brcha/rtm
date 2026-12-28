@@ -16,6 +16,8 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - UI tests (`egui_kittest`, headless): every visible input needs an accessible name; temp directories need unique names (`ui-` prefix), as tests share a process.
 - UI tests use `step` or `run_steps`, never `run()`, while a spinner shows or a dragged row is held at the list's edge: both repaint every frame.
 - UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`; rows are dragged with `drag_row`, never with `drop_at` (it removes the pointer before the drop is seen).
+- Every text field is built with `theme::text_input` or calls `theme::field_menu`, which keeps its field focused while its menu is open; a paste is asked for only through `clipboard::request_paste`.
+- The app calls the activity only from `android.rs`; a native function called from Kotlin stores a value, asks for a repaint and returns.
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.
@@ -39,6 +41,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - The window's size alone picks the layout, never the platform: the width decides the sidebar and the tabs (`NARROW_WIDTH`), the height the tabs (`LOW_HEIGHT`); everything must work at 360 px by 130 px, and a new dialog or row gets a check in `app_narrow_tests.rs`.
 - A narrow or low window draws no tab strip: whatever a tab offers must also be reachable from the chooser (`App::chooser_dialog`), and UI tests under 600 px or 240 px high reach files through it.
 - Touch sizes come from the style's `interact_size`, which `App::ui` sets from `mobile`: widgets read `theme::touch`, and a new control gets a check in `app_touch_tests.rs`.
+- Where `mobile` is on, no short timer repaints an idle app: the open files are checked only when the window gains the focus.
 - `--features force-mobile` runs the desktop build with the phone interface, for trying it without a device; never enable it in tests or packages.
 - Dialogs are built with `theme::dialog`, which fits them to the window and scrolls them; only the exit overlay and the open sidebar use `Modal` directly.
 - Links open only `http`, `https` and `mailto` (never `file://`); the update notice opens only `https` release pages.
