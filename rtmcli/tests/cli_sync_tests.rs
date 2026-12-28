@@ -1,6 +1,7 @@
 //! rtmcli syncing a todo.txt through a git repository: scratch bare remotes and clones on local
 //! paths, no network.
 
+use rstest::rstest;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -29,7 +30,11 @@ fn rtmcli(file: &Path, args: &[&str]) -> Output {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmcli sync test {} {name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmcli sync test {pid} {call} {name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("no hooks")).unwrap();
     dir
@@ -161,20 +166,17 @@ fn move_follows_its_items_when_the_pull_renumbers() {
     assert_eq!(last_subject(&dir.join("remote")), "rtm: move Charlie");
 }
 
-#[test]
-fn move_is_rejected_when_the_pull_changed_its_item_or_its_parent() {
-    for (name, pulled) in [
-        ("move item changed", "Alpha\nBravo, renamed\n"),
-        ("move parent changed", "Alpha, renamed\nBravo\n"),
-    ] {
-        let dir = remote_and_clones(name, "Alpha\nBravo\n");
-        push_from_b(&dir, pulled);
-        let output = rtmcli(&dir.join("a/todo.txt"), &["move", "2", "-p", "1"]);
-        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
-        let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
-        assert!(!text.contains("sub:") && !text.contains("uuid:"), "{text}");
-        assert_eq!(last_subject(&dir.join("remote")), "from b", "{name}");
-    }
+#[rstest]
+#[case::item_changed("Alpha\nBravo, renamed\n")]
+#[case::parent_changed("Alpha, renamed\nBravo\n")]
+fn move_is_rejected_when_the_pull_changed_its_item_or_its_parent(#[case] pulled: &str) {
+    let dir = remote_and_clones("move changed", "Alpha\nBravo\n");
+    push_from_b(&dir, pulled);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["move", "2", "-p", "1"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
+    assert!(!text.contains("sub:") && !text.contains("uuid:"), "{text}");
+    assert_eq!(last_subject(&dir.join("remote")), "from b");
 }
 
 #[test]
@@ -478,21 +480,17 @@ fn the_complete_subject_leaves_link_tags_out() {
     assert_eq!(last_subject(&dir.join("remote")), "rtm: complete Bravo");
 }
 
-#[test]
-fn the_complete_subject_names_one_tree_and_counts_the_items_of_several() {
-    for (name, lines, subject) in [
-        ("one tree", LINKED.to_owned(), "rtm: complete Alpha"),
-        (
-            "two trees",
-            format!("{LINKED}Charlie\n"),
-            "rtm: complete 3 items",
-        ),
-    ] {
-        let dir = remote_and_clones(name, &lines);
-        let output = rtmcli(&dir.join("a/todo.txt"), &["complete", "all"]);
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(last_subject(&dir.join("remote")), subject);
-    }
+#[rstest]
+#[case::one_tree(LINKED.to_owned(), "rtm: complete Alpha")]
+#[case::two_trees(format!("{LINKED}Charlie\n"), "rtm: complete 3 items")]
+fn the_complete_subject_names_one_tree_and_counts_the_items_of_several(
+    #[case] lines: String,
+    #[case] subject: &str,
+) {
+    let dir = remote_and_clones("tree subject", &lines);
+    let output = rtmcli(&dir.join("a/todo.txt"), &["complete", "all"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(last_subject(&dir.join("remote")), subject);
 }
 
 #[test]

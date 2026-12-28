@@ -1,4 +1,6 @@
 use chrono::Local;
+use rstest::rstest;
+use rstest_reuse::{apply, template};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,6 +8,22 @@ use std::process::{Command, Output, Stdio};
 
 const U1: &str = "00000000-0000-0000-0000-000000000001";
 const U2: &str = "00000000-0000-0000-0000-000000000002";
+const U3: &str = "00000000-0000-0000-0000-000000000003";
+
+/// A done sub-item with a uuid of its own, in place of the tree's last line.
+const SWEEP: &str = "x 2026-12-01 Sweep uuid:00000000-0000-0000-0000-000000000003 \
+    sub:00000000-0000-0000-0000-000000000001";
+
+const OWN_TREE: &str = "an item cannot be moved under itself or an item below it";
+const DONE_ITEM: &str = "the parent of a done item cannot be changed";
+
+#[template]
+#[rstest]
+#[case::past_the_end("9")]
+#[case::zero("0")]
+#[case::unknown_uuid("00000000-0000-0000-0000-0000000000ff")]
+#[case::text("Clean")]
+fn each_unknown_id(#[case] id: &str) {}
 
 /// A sub-item written before its parent, and an unrelated item inside the tree's lines, so that
 /// tree order and file order differ at every row but the last.
@@ -21,7 +39,11 @@ fn tree() -> String {
 }
 
 fn todo_file(name: &str, content: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmcli-tree-{}-{name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmcli-tree-{pid}-{call}-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("todo.txt");
@@ -242,8 +264,14 @@ fn delete_takes_the_number_list_prints() {
     cleanup(&file);
 }
 
-#[test]
-fn delete_prints_the_items_it_takes_as_a_tree() {
+#[rstest]
+#[case::with_yes(&["delete", "2", "--yes"], "", "")]
+#[case::answered_y(&["delete", "2"], "y\n", "Delete? [y/N] ")]
+fn delete_prints_the_items_it_takes_as_a_tree(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] prompt: &str,
+) {
     let fixture: Vec<&str> = include_str!("../../todotxt/tests/fixtures/item_tree.txt")
         .lines()
         .collect();
@@ -273,34 +301,24 @@ fn delete_prints_the_items_it_takes_as_a_tree() {
         .map(|(row, (depth, i))| format!("{:>2}. {}{}", row + 1, "  ".repeat(*depth), fixture[*i]))
         .collect();
 
-    for answer in [None, Some("y\n")] {
-        let file = todo_file("delete-shared-tree", &fixture.join("\n"));
-        let name = file.display();
-        assert_eq!(
-            rows(&rtmcli(&file, &["list"]))[1],
-            format!(" 2.   {}", fixture[4])
-        );
-        let output = match answer {
-            None => rtmcli(&file, &["delete", "2", "--yes"]),
-            Some(input) => rtmcli_with_input(&file, &["delete", "2"], input),
-        };
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let mut expected = vec![format!("Deleting from '{name}':"), fixture[4].to_string()];
-        for (depth, i) in [(1, 3), (1, 6), (2, 0), (2, 7), (1, 8)] {
-            expected.push(format!("{}{}", "  ".repeat(depth), fixture[i]));
-        }
-        let last = format!("Deleted 6 item(s) from '{name}'");
-        expected.push(if answer.is_some() {
-            format!("Delete? [y/N] {last}")
-        } else {
-            last
-        });
-        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
-        assert_eq!(file_lines(&file), left);
-        assert_eq!(rows(&rtmcli(&file, &["list"])), listed);
-        cleanup(&file);
+    let file = todo_file("delete-shared-tree", &fixture.join("\n"));
+    let name = file.display();
+    assert_eq!(
+        rows(&rtmcli(&file, &["list"]))[1],
+        format!(" 2.   {}", fixture[4])
+    );
+    let output = rtmcli_with_input(&file, args, input);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut expected = vec![format!("Deleting from '{name}':"), fixture[4].to_string()];
+    for (depth, i) in [(1, 3), (1, 6), (2, 0), (2, 7), (1, 8)] {
+        expected.push(format!("{}{}", "  ".repeat(depth), fixture[i]));
     }
+    expected.push(format!("{prompt}Deleted 6 item(s) from '{name}'"));
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(file_lines(&file), left);
+    assert_eq!(rows(&rtmcli(&file, &["list"])), listed);
+    cleanup(&file);
 }
 
 /// The uuid a line carries.
@@ -378,15 +396,13 @@ fn add_parent_refuses_a_done_parent() {
     cleanup(&file);
 }
 
-#[test]
-fn add_parent_refuses_an_unknown_parent() {
+#[apply(each_unknown_id)]
+fn add_parent_refuses_an_unknown_parent(id: &str) {
     let file = todo_file("add-unknown", &tree());
-    for id in ["9", "0", "00000000-0000-0000-0000-0000000000ff", "Clean"] {
-        let (code, stderr) = failure(&rtmcli(&file, &["add", "--parent", id, "Mop"]));
-        assert_eq!(code, Some(1), "{id}: {stderr}");
-        assert!(stderr.starts_with("Error: "), "{id}: {stderr}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{id}");
-    }
+    let (code, stderr) = failure(&rtmcli(&file, &["add", "--parent", id, "Mop"]));
+    assert_eq!(code, Some(1), "{id}: {stderr}");
+    assert!(stderr.starts_with("Error: "), "{id}: {stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{id}");
     cleanup(&file);
 }
 
@@ -401,15 +417,15 @@ fn add_parent_does_not_create_a_missing_file() {
     cleanup(&file);
 }
 
-#[test]
-fn add_parent_refuses_a_typed_link() {
+#[rstest]
+#[case::uuid(format!("Mop uuid:{U1}"))]
+#[case::sub(format!("Mop sub:{U1}"))]
+fn add_parent_refuses_a_typed_link(#[case] line: String) {
     let file = todo_file("add-typed", &tree());
-    for line in [format!("Mop uuid:{U1}"), format!("Mop sub:{U1}")] {
-        let (code, stderr) = failure(&rtmcli(&file, &["add", "--parent", "1", &line]));
-        assert_eq!(code, Some(1), "{line}: {stderr}");
-        assert!(stderr.starts_with("Error: "), "{line}: {stderr}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{line}");
-    }
+    let (code, stderr) = failure(&rtmcli(&file, &["add", "--parent", "1", &line]));
+    assert_eq!(code, Some(1), "{line}: {stderr}");
+    assert!(stderr.starts_with("Error: "), "{line}: {stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{line}");
     cleanup(&file);
 }
 
@@ -502,60 +518,66 @@ fn move_to_the_top_level_keeps_the_sub_items_with_the_item() {
     cleanup(&file);
 }
 
-#[test]
-fn move_to_where_the_item_is_writes_nothing() {
+#[rstest]
+#[case::under_its_parent(&["move", "4", "--parent", "1"])]
+#[case::at_the_top_level(&["move", "5", "--top"])]
+fn move_to_where_the_item_is_writes_nothing(#[case] args: &[&str]) {
     let content = tree().replace('\n', "\r\n");
     let file = todo_file("move-there", &content);
-    for args in [&["move", "4", "--parent", "1"][..], &["move", "5", "--top"]] {
-        let output = rtmcli(&file, args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!(
-                "Nothing to move in '{}': the item is already there\n",
-                file.display()
-            ),
-            "{args:?}"
-        );
-        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
-    }
+    let output = rtmcli(&file, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "Nothing to move in '{}': the item is already there\n",
+            file.display()
+        ),
+        "{args:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
     cleanup(&file);
 }
 
-#[test]
-fn move_refuses_what_the_library_refuses() {
-    const U3: &str = "00000000-0000-0000-0000-000000000003";
-    let sweep = format!("x 2026-12-01 Sweep uuid:{U3} sub:{U1}");
-    let content = tree().replace(&format!("x 2026-12-01 Sweep sub:{U1}"), &sweep);
+#[rstest]
+#[case::under_itself(&["move", "2", "-p", "2"], format!("Vacuum uuid:{U2} sub:{U1}"), OWN_TREE)]
+#[case::under_itself_by_uuid(
+    &["move", "2", "-p", U2],
+    format!("Vacuum uuid:{U2} sub:{U1}"),
+    OWN_TREE
+)]
+#[case::under_its_sub_item(
+    &["move", "1", "-p", "3"],
+    format!("Clean the house uuid:{U1}"),
+    OWN_TREE
+)]
+#[case::a_done_item_under_a_parent(&["move", U3, "-p", "5"], SWEEP.to_owned(), DONE_ITEM)]
+#[case::a_done_item_to_the_top_level(&["move", U3, "--top"], SWEEP.to_owned(), DONE_ITEM)]
+#[case::a_done_item_already_under_the_parent(
+    &["move", U3, "-p", "1"],
+    SWEEP.to_owned(),
+    DONE_ITEM
+)]
+#[case::a_done_item_under_itself(&["move", U3, "-p", U3], SWEEP.to_owned(), DONE_ITEM)]
+#[case::under_a_done_item(
+    &["move", "5", "-p", U3],
+    SWEEP.to_owned(),
+    "a done item cannot get a sub-item"
+)]
+fn move_refuses_what_the_library_refuses(
+    #[case] args: &[&str],
+    #[case] line: String,
+    #[case] reason: &str,
+) {
+    let content = tree().replace(&format!("x 2026-12-01 Sweep sub:{U1}"), SWEEP);
     let file = todo_file("move-refuse", &content);
-    let own_tree = "an item cannot be moved under itself or an item below it";
-    let done_item = "the parent of a done item cannot be changed";
-    let vacuum = format!("Vacuum uuid:{U2} sub:{U1}");
-    let clean = format!("Clean the house uuid:{U1}");
-    let cases: [(&[&str], String, &str); 8] = [
-        (&["move", "2", "-p", "2"], vacuum.clone(), own_tree),
-        (&["move", "2", "-p", U2], vacuum, own_tree),
-        (&["move", "1", "-p", "3"], clean, own_tree),
-        (&["move", U3, "-p", "5"], sweep.clone(), done_item),
-        (&["move", U3, "--top"], sweep.clone(), done_item),
-        (&["move", U3, "-p", "1"], sweep.clone(), done_item),
-        (&["move", U3, "-p", U3], sweep.clone(), done_item),
-        (
-            &["move", "5", "-p", U3],
-            sweep,
-            "a done item cannot get a sub-item",
-        ),
-    ];
-    for (args, line, reason) in cases {
-        let (code, stderr) = failure(&rtmcli(&file, args));
-        assert_eq!(code, Some(1), "{args:?}: {stderr}");
-        assert_eq!(
-            stderr,
-            format!("Error: {reason}: {line}\nNothing was changed.\n"),
-            "{args:?}"
-        );
-        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
-    }
+    let (code, stderr) = failure(&rtmcli(&file, args));
+    assert_eq!(code, Some(1), "{args:?}: {stderr}");
+    assert_eq!(
+        stderr,
+        format!("Error: {reason}: {line}\nNothing was changed.\n"),
+        "{args:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), content, "{args:?}");
     cleanup(&file);
 }
 
@@ -579,31 +601,30 @@ fn move_tells_two_identical_lines_apart_only_when_asked_for_the_same_one() {
     cleanup(&file);
 }
 
-#[test]
-fn move_refuses_an_unknown_id() {
+#[apply(each_unknown_id)]
+fn move_refuses_an_unknown_id(
+    id: &str,
+    #[values(&["move", "ID", "--top"], &["move", "4", "-p", "ID"])] command: &[&str],
+) {
     let file = todo_file("move-unknown", &tree());
-    for id in ["9", "0", "00000000-0000-0000-0000-0000000000ff", "Clean"] {
-        for args in [["move", id, "--top"], ["move", "4", id]] {
-            let mut args = args.to_vec();
-            if args[2] == id {
-                args.insert(2, "-p");
-            }
-            let (code, stderr) = failure(&rtmcli(&file, &args));
-            assert_eq!(code, Some(1), "{args:?}: {stderr}");
-            assert!(stderr.starts_with("Error: "), "{args:?}: {stderr}");
-            assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
-        }
-    }
+    let args: Vec<&str> = command
+        .iter()
+        .map(|&arg| if arg == "ID" { id } else { arg })
+        .collect();
+    let (code, stderr) = failure(&rtmcli(&file, &args));
+    assert_eq!(code, Some(1), "{args:?}: {stderr}");
+    assert!(stderr.starts_with("Error: "), "{args:?}: {stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
     cleanup(&file);
 }
 
-#[test]
-fn move_needs_exactly_one_of_parent_and_top() {
+#[rstest]
+#[case::neither(&["move", "4"])]
+#[case::both(&["move", "4", "--parent", "1", "--top"])]
+fn move_needs_exactly_one_of_parent_and_top(#[case] args: &[&str]) {
     let file = todo_file("move-usage", &tree());
-    for args in [&["move", "4"][..], &["move", "4", "--parent", "1", "--top"]] {
-        let (code, stderr) = failure(&rtmcli(&file, args));
-        assert_eq!(code, Some(2), "{args:?}: {stderr}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
-    }
+    let (code, stderr) = failure(&rtmcli(&file, args));
+    assert_eq!(code, Some(2), "{args:?}: {stderr}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), tree(), "{args:?}");
     cleanup(&file);
 }

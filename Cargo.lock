@@ -3618,6 +3618,8 @@ version = "27.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "rstest",
+ "rstest_reuse",
  "rtmmcp",
  "rtmsync",
  "rtmupdate",

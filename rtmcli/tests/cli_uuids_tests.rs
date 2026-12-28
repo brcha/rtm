@@ -1,14 +1,27 @@
 //! `uuid:` and `sub:` tags in rtmcli, on scratch files outside any repository.
 
 use chrono::Local;
+use rstest::rstest;
+use rstest_reuse::{apply, template};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-const TYPED: [&str; 2] = [
-    "Buy bread uuid:00000000-0000-0000-0000-000000000001",
-    "Buy bread sub:00000000-0000-0000-0000-000000000001",
-];
+#[template]
+#[rstest]
+#[case::uuid("Buy bread uuid:00000000-0000-0000-0000-000000000001")]
+#[case::sub("Buy bread sub:00000000-0000-0000-0000-000000000001")]
+fn each_typed_line(#[case] line: &str) {}
+
+#[template]
+#[rstest]
+#[case::add(&["add", "Buy milk"])]
+#[case::add_sub_item(&["add", "--parent", "1", "Buy soap"])]
+#[case::move_to_the_top(&["move", "1", "--top"])]
+#[case::complete(&["complete", "1"])]
+#[case::delete(&["delete", "1", "--yes"])]
+#[case::archive(&["archive"])]
+fn each_write_command(#[case] args: &[&str]) {}
 
 const REFUSAL: &str = "Error: uuid: and sub: tags are set by linking items and cannot be typed";
 
@@ -33,7 +46,11 @@ fn rtmcli(file: &Path, args: &[&str]) -> Output {
 
 /// The `todo.txt` of a fresh scratch directory, not yet created.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rtmcli uuids test {} {name}", std::process::id()));
+    // Its own directory per call: the cases of one test run side by side.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("rtmcli uuids test {pid} {call} {name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("todo.txt")
@@ -45,23 +62,19 @@ fn assert_refused(output: &Output) {
     assert!(stderr.contains(REFUSAL), "{stderr}");
 }
 
-#[test]
-fn add_refuses_a_typed_link_tag() {
+#[apply(each_typed_line)]
+fn add_refuses_a_typed_link_tag(line: &str) {
     let file = scratch("typed tag");
     std::fs::write(&file, "Buy milk\n").unwrap();
-    for line in TYPED {
-        assert_refused(&rtmcli(&file, &["add", line]));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Buy milk\n");
-    }
+    assert_refused(&rtmcli(&file, &["add", line]));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Buy milk\n");
 }
 
-#[test]
-fn add_refusing_a_typed_link_tag_creates_no_file() {
+#[apply(each_typed_line)]
+fn add_refusing_a_typed_link_tag_creates_no_file(line: &str) {
     let file = scratch("typed tag, no file");
-    for line in TYPED {
-        assert_refused(&rtmcli(&file, &["add", line]));
-        assert!(!file.exists());
-    }
+    assert_refused(&rtmcli(&file, &["add", line]));
+    assert!(!file.exists());
 }
 
 /// Two items with one uuid above a sub-item, and a done item `archive` would move.
@@ -87,44 +100,32 @@ fn assert_names_the_items(stderr: &str) {
     }
 }
 
-#[test]
-fn write_commands_refuse_a_repeated_uuid() {
+#[apply(each_write_command)]
+fn write_commands_refuse_a_repeated_uuid(args: &[&str]) {
     let file = repeated("write");
-    for args in [
-        &["add", "Buy milk"][..],
-        &["add", "--parent", "1", "Buy soap"],
-        &["move", "1", "--top"],
-        &["complete", "1"],
-        &["delete", "1", "--yes"],
-        &["archive"],
-    ] {
-        let output = rtmcli(&file, args);
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Error: items in "), "{stderr}");
-        assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
-        assert_names_the_items(&stderr);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), REPEATED);
-        assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
-    }
+    let output = rtmcli(&file, args);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error: items in "), "{stderr}");
+    assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
+    assert_names_the_items(&stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), REPEATED);
+    assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
 }
 
-#[test]
-fn read_commands_warn_about_a_repeated_uuid() {
+#[rstest]
+#[case::list("list", "Clean the house")]
+#[case::projects("projects", "+home (1)")]
+#[case::contexts("contexts", "No contexts found.")]
+fn read_commands_warn_about_a_repeated_uuid(#[case] command: &str, #[case] shown: &str) {
     let file = repeated("read");
-    for (command, shown) in [
-        ("list", "Clean the house"),
-        ("projects", "+home (1)"),
-        ("contexts", "No contexts found."),
-    ] {
-        let output = rtmcli(&file, &[command]);
-        assert!(output.status.success(), "{command}: {output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains(shown), "{command}: {stdout}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Warning: items in "), "{stderr}");
-        assert_names_the_items(&stderr);
-    }
+    let output = rtmcli(&file, &[command]);
+    assert!(output.status.success(), "{command}: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(shown), "{command}: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Warning: items in "), "{stderr}");
+    assert_names_the_items(&stderr);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), REPEATED);
 }
 
@@ -280,44 +281,32 @@ fn assert_names_the_cycle(stderr: &str) {
     assert!(!stderr.contains("Buy paper"), "{stderr}");
 }
 
-#[test]
-fn write_commands_refuse_a_link_cycle() {
+#[apply(each_write_command)]
+fn write_commands_refuse_a_link_cycle(args: &[&str]) {
     let file = cycle("refused write");
-    for args in [
-        &["add", "Buy milk"][..],
-        &["add", "--parent", "1", "Buy soap"],
-        &["move", "1", "--top"],
-        &["complete", "1"],
-        &["delete", "1", "--yes"],
-        &["archive"],
-    ] {
-        let output = rtmcli(&file, args);
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Error: sub: links in "), "{stderr}");
-        assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
-        assert_names_the_cycle(&stderr);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), CYCLE);
-        assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
-    }
+    let output = rtmcli(&file, args);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error: sub: links in "), "{stderr}");
+    assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
+    assert_names_the_cycle(&stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CYCLE);
+    assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
 }
 
-#[test]
-fn read_commands_warn_about_a_link_cycle() {
+#[rstest]
+#[case::list("list", "Buy paper")]
+#[case::projects("projects", "+home (1)")]
+#[case::contexts("contexts", "No contexts found.")]
+fn read_commands_warn_about_a_link_cycle(#[case] command: &str, #[case] shown: &str) {
     let file = cycle("warned read");
-    for (command, shown) in [
-        ("list", "Buy paper"),
-        ("projects", "+home (1)"),
-        ("contexts", "No contexts found."),
-    ] {
-        let output = rtmcli(&file, &[command]);
-        assert!(output.status.success(), "{command}: {output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains(shown), "{command}: {stdout}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Warning: sub: links in "), "{stderr}");
-        assert_names_the_cycle(&stderr);
-    }
+    let output = rtmcli(&file, &[command]);
+    assert!(output.status.success(), "{command}: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(shown), "{command}: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Warning: sub: links in "), "{stderr}");
+    assert_names_the_cycle(&stderr);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), CYCLE);
 }
 
@@ -408,44 +397,32 @@ fn assert_names_the_missing_parent(stderr: &str) {
     }
 }
 
-#[test]
-fn write_commands_refuse_a_missing_parent() {
+#[apply(each_write_command)]
+fn write_commands_refuse_a_missing_parent(args: &[&str]) {
     let file = missing("missing write");
-    for args in [
-        &["add", "Buy milk"][..],
-        &["add", "--parent", "1", "Buy soap"],
-        &["move", "1", "--top"],
-        &["complete", "1"],
-        &["delete", "1", "--yes"],
-        &["archive"],
-    ] {
-        let output = rtmcli(&file, args);
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Error: sub: in "), "{stderr}");
-        assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
-        assert_names_the_missing_parent(&stderr);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), MISSING);
-        assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
-    }
+    let output = rtmcli(&file, args);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Error: sub: in "), "{stderr}");
+    assert!(stderr.ends_with("Nothing was changed.\n"), "{stderr}");
+    assert_names_the_missing_parent(&stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), MISSING);
+    assert!(!file.with_file_name("done.txt").exists(), "{args:?}");
 }
 
-#[test]
-fn read_commands_warn_about_a_missing_parent() {
+#[rstest]
+#[case::list("list", "Lost")]
+#[case::projects("projects", "+home (2)")]
+#[case::contexts("contexts", "No contexts found.")]
+fn read_commands_warn_about_a_missing_parent(#[case] command: &str, #[case] shown: &str) {
     let file = missing("missing read");
-    for (command, shown) in [
-        ("list", "Lost"),
-        ("projects", "+home (2)"),
-        ("contexts", "No contexts found."),
-    ] {
-        let output = rtmcli(&file, &[command]);
-        assert!(output.status.success(), "{command}: {output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains(shown), "{command}: {stdout}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Warning: sub: in "), "{stderr}");
-        assert_names_the_missing_parent(&stderr);
-    }
+    let output = rtmcli(&file, &[command]);
+    assert!(output.status.success(), "{command}: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(shown), "{command}: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("Warning: sub: in "), "{stderr}");
+    assert_names_the_missing_parent(&stderr);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), MISSING);
 }
 
