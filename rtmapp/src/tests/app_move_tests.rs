@@ -75,14 +75,14 @@ fn an_item_moves_with_its_sub_items() {
 }
 
 #[rstest]
-#[case::item("item", PARENT)]
-#[case::sub_item("sub-item", CHILD)]
-fn a_target_holding_a_moved_uuid_refuses_the_move(#[case] name: &str, #[case] held: &str) {
+#[case::item(PARENT)]
+#[case::sub_item(CHILD)]
+fn a_target_holding_a_moved_uuid_refuses_the_move(#[case] held: &str) {
     let todo = [
         format!("Plan the trip uuid:{PARENT}"),
         format!("Book the hotel uuid:{CHILD} sub:{PARENT}"),
     ];
-    let dir = temp_dir(&format!("move held {name}"));
+    let dir = temp_dir("move held");
     let report = format!("Report uuid:{held}");
     let (mut app, work) = two_files(
         &dir,
@@ -99,8 +99,7 @@ fn a_target_holding_a_moved_uuid_refuses_the_move(#[case] name: &str, #[case] he
         Some(
             "work.txt already holds an item with the uuid of one of these items; \
              nothing was moved."
-        ),
-        "{name}"
+        )
     );
     assert_eq!(file_lines(&dir), todo);
     assert_eq!(lines(&work), [report]);
@@ -254,14 +253,13 @@ fn tree() -> String {
 }
 
 #[rstest]
-#[case::as_it_was("as it was", None, "Book the hotel")]
-#[case::renamed("renamed", Some("Book a hotel"), "Book a hotel")]
+#[case::as_it_was(None, "Book the hotel")]
+#[case::renamed(Some("Book a hotel"), "Book a hotel")]
 fn a_moved_sub_item_arrives_as_a_top_level_item(
-    #[case] name: &str,
     #[case] renamed: Option<&str>,
     #[case] arrived: &str,
 ) {
-    let dir = temp_dir(&format!("move middle {name}"));
+    let dir = temp_dir("move middle");
     let (mut app, work) = two_files(&dir, &tree(), "Report\n");
 
     let form = open_editor(&mut app, 3);
@@ -272,8 +270,7 @@ fn a_moved_sub_item_arrives_as_a_top_level_item(
 
     assert_eq!(
         file_lines(&dir),
-        [format!("Plan the trip uuid:{PARENT}"), "Other".to_owned()],
-        "{name}"
+        [format!("Plan the trip uuid:{PARENT}"), "Other".to_owned()]
     );
     assert_eq!(
         lines(&work),
@@ -281,8 +278,7 @@ fn a_moved_sub_item_arrives_as_a_top_level_item(
             "Report".to_owned(),
             format!("Pay the deposit sub:{CHILD}"),
             format!("{arrived} uuid:{CHILD}"),
-        ],
-        "{name}"
+        ]
     );
     let _ = std::fs::remove_dir_all(dir);
 }

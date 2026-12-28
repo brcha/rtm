@@ -1,6 +1,5 @@
 use super::support_tests::*;
 use super::*;
-use crate::fixtures::NARROW;
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;

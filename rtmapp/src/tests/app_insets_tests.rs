@@ -3,7 +3,7 @@
 
 use super::support_tests::*;
 use super::*;
-use crate::fixtures::{LANDSCAPE, PORTRAIT, each_orientation};
+use crate::fixtures::{LANDSCAPE, PORTRAIT, each_keyboard_room, each_orientation};
 use egui::accesskit::Role;
 use egui::epaint::MarginF32;
 use egui_kittest::Harness;
@@ -112,206 +112,157 @@ fn edit_first(harness: &mut Harness<'_, App>) {
     harness.run();
 }
 
-/// What opens a dialog or a popup, and how many of the two are then on screen.
-struct Case {
-    name: &'static str,
-    layers: usize,
-    open: fn(&mut Harness<'_, App>),
+fn delete_question(harness: &mut Harness<'_, App>) {
+    edit_first(harness);
+    harness.state_mut().ask_delete();
 }
 
-fn check(size: egui::Vec2, cases: &[Case]) {
-    for case in cases {
-        let name = case.name;
-        let dir = temp_dir(&format!("ui-insets-{name}-{}", size.x));
-        let mut harness = inset_app(&dir, size);
-        (case.open)(&mut harness);
-        harness.run();
-        controls_across(&harness);
-        assert_eq!(floating_inside(&harness), case.layers, "{name} at {size:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
+fn move_question(harness: &mut Harness<'_, App>) {
+    edit_first(harness);
+    let target = harness.state().move_targets().remove(0);
+    harness.state_mut().ask_move(target);
 }
 
-/// The dialogs and popups of both layouts.
-const BOTH: &[Case] = &[
-    Case {
-        name: "edit",
-        layers: 1,
-        open: edit_first,
-    },
-    Case {
-        name: "delete-question",
-        layers: 1,
-        open: |harness| {
-            edit_first(harness);
-            harness.state_mut().ask_delete();
-        },
-    },
-    Case {
-        name: "move-question",
-        layers: 1,
-        open: |harness| {
-            edit_first(harness);
-            let target = harness.state().move_targets().remove(0);
-            harness.state_mut().ask_move(target);
-        },
-    },
-    Case {
-        name: "settings",
-        layers: 1,
-        open: open_settings,
-    },
-    Case {
-        name: "archive-settings",
-        layers: 1,
-        open: |harness| {
-            let path = active(harness);
-            harness.state_mut().open_archive_settings(&path);
-        },
-    },
-    Case {
-        name: "about",
-        layers: 1,
-        open: |harness| harness.state_mut().about = true,
-    },
-    Case {
-        name: "git-or-pijul",
-        layers: 1,
-        open: |harness| {
-            let file = harness.state_mut().file_mut().unwrap();
-            file.choose_vcs = Some(vec![rtmsync::Vcs::Git, rtmsync::Vcs::Pijul]);
-        },
-    },
-    Case {
-        name: "archive-question",
-        layers: 1,
-        open: |harness| harness.state_mut().file_mut().unwrap().archive_asking = true,
-    },
-    Case {
-        name: "completion-question",
-        layers: 1,
-        open: |harness| {
-            let app = harness.state_mut();
-            app.add_sub_item(0, "Beta".parse().unwrap());
-            app.toggle(0);
-        },
-    },
-    Case {
-        name: "close-question",
-        layers: 1,
-        open: |harness| {
-            let path = active(harness);
-            harness.state_mut().confirm_close = Some(path);
-        },
-    },
-    Case {
-        name: "files",
-        layers: 1,
-        open: |harness| {
-            harness.state_mut().mobile = true;
-            open_menu(harness);
-            entry(harness, "Files…").click();
-        },
-    },
-    Case {
-        name: "remove-question",
-        layers: 1,
-        open: |harness| {
-            let app = harness.state_mut();
-            app.mobile = true;
-            let files = app.files_dir();
-            std::fs::create_dir_all(&files).unwrap();
-            std::fs::write(files.join("old.txt"), "").unwrap();
-            open_menu(harness);
-            entry(harness, "Files…").click();
-            harness.run();
-            harness.get_by_label("Remove old.txt").click();
-        },
-    },
-    Case {
-        name: "menu",
-        layers: 1,
-        open: open_menu,
-    },
-    Case {
-        name: "row-menu",
-        layers: 1,
-        open: |harness| {
-            harness
-                .get_by_role_and_label(Role::Label, "Alpha")
-                .click_secondary();
-        },
-    },
-    Case {
-        name: "priority-list",
-        layers: 2,
-        open: |harness| {
-            edit_first(harness);
-            reach(harness, Role::ComboBox, "Priority");
-        },
-    },
-    Case {
-        name: "move-to",
-        layers: 2,
-        open: |harness| {
-            edit_first(harness);
-            reach(harness, Role::Button, "Move to…");
-        },
-    },
-    Case {
-        name: "calendar",
-        layers: 2,
-        open: |harness| {
-            edit_first(harness);
-            // The focus alone opens it.
-            harness
-                .get_by_role_and_label(Role::TextInput, "Due Date")
-                .focus();
-        },
-    },
-];
-
-#[test]
-fn every_dialog_and_popup_stays_inside_the_insets_in_portrait() {
-    check(PORTRAIT, BOTH);
-    check(
-        PORTRAIT,
-        &[
-            Case {
-                name: "open-files",
-                layers: 1,
-                open: open_chooser,
-            },
-            Case {
-                name: "open-files-menu",
-                layers: 2,
-                open: |harness| {
-                    open_chooser(harness);
-                    harness.get_by_label("Tab menu of todo.txt").click();
-                },
-            },
-        ],
-    );
+fn archive_settings(harness: &mut Harness<'_, App>) {
+    let path = active(harness);
+    harness.state_mut().open_archive_settings(&path);
 }
 
-#[test]
-fn every_dialog_and_popup_stays_inside_the_insets_in_landscape() {
-    check(LANDSCAPE, BOTH);
-    check(
-        LANDSCAPE,
-        &[
-            Case {
-                name: "tab-menu",
-                layers: 1,
-                open: |harness| support_tests::tab(harness, "todo.txt").click_secondary(),
-            },
-            Case {
-                name: "add-tab",
-                layers: 1,
-                open: |harness| harness.get_by_label("Open a file").click(),
-            },
-        ],
-    );
+fn about(harness: &mut Harness<'_, App>) {
+    harness.state_mut().about = true;
+}
+
+fn git_or_pijul(harness: &mut Harness<'_, App>) {
+    let file = harness.state_mut().file_mut().unwrap();
+    file.choose_vcs = Some(vec![rtmsync::Vcs::Git, rtmsync::Vcs::Pijul]);
+}
+
+fn archive_question(harness: &mut Harness<'_, App>) {
+    harness.state_mut().file_mut().unwrap().archive_asking = true;
+}
+
+fn completion_question(harness: &mut Harness<'_, App>) {
+    let app = harness.state_mut();
+    app.add_sub_item(0, "Beta".parse().unwrap());
+    app.toggle(0);
+}
+
+fn close_question(harness: &mut Harness<'_, App>) {
+    let path = active(harness);
+    harness.state_mut().confirm_close = Some(path);
+}
+
+fn files(harness: &mut Harness<'_, App>) {
+    harness.state_mut().mobile = true;
+    open_menu(harness);
+    entry(harness, "Files…").click();
+}
+
+fn remove_question(harness: &mut Harness<'_, App>) {
+    let app = harness.state_mut();
+    app.mobile = true;
+    let files = app.files_dir();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("old.txt"), "").unwrap();
+    open_menu(harness);
+    entry(harness, "Files…").click();
+    harness.run();
+    harness.get_by_label("Remove old.txt").click();
+}
+
+fn row_menu(harness: &mut Harness<'_, App>) {
+    harness
+        .get_by_role_and_label(Role::Label, "Alpha")
+        .click_secondary();
+}
+
+fn priority_list(harness: &mut Harness<'_, App>) {
+    edit_first(harness);
+    reach(harness, Role::ComboBox, "Priority");
+}
+
+fn move_to(harness: &mut Harness<'_, App>) {
+    edit_first(harness);
+    reach(harness, Role::Button, "Move to…");
+}
+
+fn calendar(harness: &mut Harness<'_, App>) {
+    edit_first(harness);
+    // The focus alone opens it.
+    harness
+        .get_by_role_and_label(Role::TextInput, "Due Date")
+        .focus();
+}
+
+fn open_files_menu(harness: &mut Harness<'_, App>) {
+    open_chooser(harness);
+    harness.get_by_label("Tab menu of todo.txt").click();
+}
+
+fn tab_menu(harness: &mut Harness<'_, App>) {
+    support_tests::tab(harness, "todo.txt").click_secondary();
+}
+
+fn add_tab(harness: &mut Harness<'_, App>) {
+    harness.get_by_label("Open a file").click();
+}
+
+/// What `open` puts on screen, `layers` dialogs and popups, stays inside the insets.
+fn stays_inside(size: egui::Vec2, layers: usize, open: fn(&mut Harness<'_, App>)) {
+    let dir = temp_dir("ui-insets-dialog");
+    let mut harness = inset_app(&dir, size);
+    open(&mut harness);
+    harness.run();
+    controls_across(&harness);
+    assert_eq!(floating_inside(&harness), layers, "{size:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// A template's cases do not multiply with further cases, so the orientations are values here.
+#[rstest]
+#[case::edit(1, edit_first)]
+#[case::delete_question(1, delete_question)]
+#[case::move_question(1, move_question)]
+#[case::settings(1, open_settings)]
+#[case::archive_settings(1, archive_settings)]
+#[case::about(1, about)]
+#[case::git_or_pijul(1, git_or_pijul)]
+#[case::archive_question(1, archive_question)]
+#[case::completion_question(1, completion_question)]
+#[case::close_question(1, close_question)]
+#[case::files(1, files)]
+#[case::remove_question(1, remove_question)]
+#[case::menu(1, open_menu)]
+#[case::row_menu(1, row_menu)]
+#[case::priority_list(2, priority_list)]
+#[case::move_to(2, move_to)]
+#[case::calendar(2, calendar)]
+fn a_dialog_or_popup_stays_inside_the_insets(
+    #[case] layers: usize,
+    #[case] open: fn(&mut Harness<'_, App>),
+    #[values(PORTRAIT, LANDSCAPE)] size: egui::Vec2,
+) {
+    stays_inside(size, layers, open);
+}
+
+#[rstest]
+#[case::open_files(1, open_chooser)]
+#[case::open_files_menu(2, open_files_menu)]
+fn the_open_files_stay_inside_the_insets_in_portrait(
+    #[case] layers: usize,
+    #[case] open: fn(&mut Harness<'_, App>),
+) {
+    stays_inside(PORTRAIT, layers, open);
+}
+
+#[rstest]
+#[case::tab_menu(1, tab_menu)]
+#[case::add_tab(1, add_tab)]
+fn a_popup_of_the_tab_strip_stays_inside_the_insets_in_landscape(
+    #[case] layers: usize,
+    #[case] open: fn(&mut Harness<'_, App>),
+) {
+    stays_inside(LANDSCAPE, layers, open);
 }
 
 #[apply(each_orientation)]
@@ -366,24 +317,20 @@ fn keyboard(harness: &mut Harness<'_, App>, room: f32) {
     harness.run();
 }
 
-/// What a phone leaves above the keyboard in portrait, and in landscape.
-const ROOMS: [f32; 2] = [300.0, 114.0];
-
 /// Opens the keyboard under the focused field `field` finds, and checks that it stays in sight.
 fn stays_above_the_keyboard(
     harness: &mut Harness<'_, App>,
+    room: f32,
     field: fn(&Harness<'_, App>) -> egui::Rect,
 ) {
-    for room in ROOMS {
-        keyboard(harness, room);
-        let rect = field(harness);
-        let content = harness.ctx.content_rect();
-        assert!(content.contains_rect(rect), "{rect:?} in {content:?}");
-    }
+    keyboard(harness, room);
+    let rect = field(harness);
+    let content = harness.ctx.content_rect();
+    assert!(content.contains_rect(rect), "{rect:?} in {content:?}");
 }
 
-#[test]
-fn a_focused_field_of_the_edit_dialog_stays_above_the_keyboard() {
+#[apply(each_keyboard_room)]
+fn a_focused_field_of_the_edit_dialog_stays_above_the_keyboard(room: f32) {
     let dir = temp_dir("ui-insets-keyboard-edit");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
     edit_first(&mut harness);
@@ -397,12 +344,12 @@ fn a_focused_field_of_the_edit_dialog_stays_above_the_keyboard() {
         .focus();
     harness.run();
 
-    stays_above_the_keyboard(&mut harness, last);
+    stays_above_the_keyboard(&mut harness, room, last);
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_focused_date_field_stays_in_sight_as_the_keyboard_takes_more_room() {
+#[apply(each_keyboard_room)]
+fn a_focused_date_field_stays_in_sight_as_the_keyboard_takes_more_room(room: f32) {
     let dir = temp_dir("ui-insets-keyboard-date");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
     edit_first(&mut harness);
@@ -412,7 +359,7 @@ fn a_focused_date_field_stays_in_sight_as_the_keyboard_takes_more_room() {
         .focus();
     harness.run();
 
-    stays_above_the_keyboard(&mut harness, |harness| {
+    stays_above_the_keyboard(&mut harness, room, |harness| {
         harness
             .get_by_role_and_label(Role::TextInput, "Due Date")
             .rect()
@@ -420,8 +367,8 @@ fn a_focused_date_field_stays_in_sight_as_the_keyboard_takes_more_room() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_focused_name_field_of_the_files_dialog_stays_above_the_keyboard() {
+#[apply(each_keyboard_room)]
+fn the_focused_name_field_of_the_files_dialog_stays_above_the_keyboard(room: f32) {
     let dir = temp_dir("ui-insets-keyboard-files");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), PORTRAIT, |_| {});
     harness.state_mut().mobile = true;
@@ -433,7 +380,7 @@ fn the_focused_name_field_of_the_files_dialog_stays_above_the_keyboard() {
         .focus();
     harness.run();
 
-    stays_above_the_keyboard(&mut harness, |harness| {
+    stays_above_the_keyboard(&mut harness, room, |harness| {
         harness
             .get_by_role_and_label(Role::TextInput, "File name")
             .rect()
@@ -441,14 +388,14 @@ fn the_focused_name_field_of_the_files_dialog_stays_above_the_keyboard() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_focused_rename_field_of_the_open_files_stays_above_the_keyboard() {
+#[apply(each_keyboard_room)]
+fn a_focused_rename_field_of_the_open_files_stays_above_the_keyboard(room: f32) {
     let dir = temp_dir("ui-insets-keyboard-rename");
     let mut harness = two_tabs_in(&dir, PORTRAIT, false);
     open_chooser(&mut harness);
     pick_from_row_menu(&mut harness, "Work", "Rename tab");
 
-    stays_above_the_keyboard(&mut harness, |harness| {
+    stays_above_the_keyboard(&mut harness, room, |harness| {
         let field = harness.get(by().role(Role::TextInput).value("Work"));
         assert!(field.is_focused());
         field.rect()

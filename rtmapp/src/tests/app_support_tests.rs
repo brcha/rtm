@@ -166,6 +166,9 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     dir
 }
 
+/// The narrowest window the app supports.
+pub(super) const NARROW: egui::Vec2 = crate::fixtures::PORTRAIT;
+
 /// `main`'s window size, 900 x 650.
 pub(super) const WIDE: egui::Vec2 = egui::vec2(900.0, 650.0);
 

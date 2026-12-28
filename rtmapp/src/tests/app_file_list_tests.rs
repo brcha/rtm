@@ -7,6 +7,7 @@ use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use rstest::rstest;
 
 /// The app with `Alpha` open, `names` written in `files`, and `mobile` on.
 fn files_harness(dir: &Path, names: &[&str]) -> Harness<'static, App> {
@@ -211,32 +212,30 @@ fn a_name_with_create_or_enter_makes_an_empty_file_in_a_new_directory_and_opens_
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_name_that_cannot_be_created_is_refused_in_the_dialog_and_nothing_is_written() {
+#[rstest]
+#[case::empty("", "Enter a name for the file.")]
+#[case::slash("a/b", "A file name cannot contain / or \\.")]
+#[case::leading_dot(".hidden", "A file name cannot start with a dot.")]
+#[case::archive_name(
+    "done",
+    "done.txt and names ending in .done.txt are kept for archives."
+)]
+#[case::taken_by_a_file("todo", "todo.txt already exists.")]
+#[case::taken_by_a_directory("dir", "dir.txt already exists.")]
+fn a_name_that_cannot_be_created_is_refused_in_the_dialog_and_nothing_is_written(
+    #[case] typed: &str,
+    #[case] message: &str,
+) {
     let dir = temp_dir("ui-files-refused");
     let mut harness = files_harness(&dir, &["todo.txt"]);
     write_file(&dir, "todo.txt", "Keep\n");
     std::fs::create_dir(dir.join("files").join("dir.txt")).unwrap();
 
     open_dialog(&mut harness);
-    for (typed, message) in [
-        ("", "Enter a name for the file."),
-        ("a/b", "A file name cannot contain / or \\."),
-        (".hidden", "A file name cannot start with a dot."),
-        (
-            "done",
-            "done.txt and names ending in .done.txt are kept for archives.",
-        ),
-        ("todo", "todo.txt already exists."),
-        ("dir", "dir.txt already exists."),
-    ] {
-        harness.state_mut().file_list.as_mut().unwrap().name.clear();
-        harness.run();
-        create(&mut harness, typed);
-        harness.get_by_label(message);
-        assert!(harness.state().file_list.is_some(), "{typed:?}");
-        assert_eq!(harness.state().files.len(), 1, "{typed:?}");
-    }
+    create(&mut harness, typed);
+    harness.get_by_label(message);
+    assert!(harness.state().file_list.is_some());
+    assert_eq!(harness.state().files.len(), 1);
     assert_eq!(
         std::fs::read_to_string(dir.join("files").join("todo.txt")).unwrap(),
         "Keep\n"

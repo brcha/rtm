@@ -125,23 +125,23 @@ fn two_moves_under_one_parent_without_a_uuid_redone_in_order_link_under_one_uuid
     assert_eq!(again.items[2].sub, Some(uuid));
 }
 
-#[test]
-fn a_move_is_not_redone_when_the_item_or_the_parent_changed_or_the_two_cannot_be_told_apart() {
+#[rstest]
+#[case::item_edited(["Plan", "One, edited"])]
+#[case::parent_edited(["Plan, edited", "One"])]
+#[case::parent_completed(["x 2026-01-02 2026-01-01 Plan", "One"])]
+#[case::item_completed(["Plan", "x 2026-01-02 2026-01-01 One"])]
+fn a_move_is_not_redone_when_the_item_or_the_parent_changed(#[case] lines: [&str; 2]) {
     let original = library(&["Plan", "One"]);
     let change = set_parent(&original, 1, Some((0, Uuid::new_v4())));
+    let mut changed = library(&lines);
+    let before = changed.clone();
 
-    for lines in [
-        ["Plan", "One, edited"],
-        ["Plan, edited", "One"],
-        ["x 2026-01-02 2026-01-01 Plan", "One"],
-        ["Plan", "x 2026-01-02 2026-01-01 One"],
-    ] {
-        let mut changed = library(&lines);
-        let before = changed.clone();
-        assert!(!change.redo(&mut changed), "{lines:?}");
-        assert_eq!(changed, before);
-    }
+    assert!(!change.redo(&mut changed));
+    assert_eq!(changed, before);
+}
 
+#[test]
+fn a_move_is_not_redone_when_it_would_put_the_item_under_itself() {
     // A list read again that has the parent below the item: the move is refused as the item's own
     // tree.
     let before = library(&[
@@ -193,15 +193,26 @@ fn on_disk(dir: &Path) -> String {
     file_lines(dir).join("\n") + "\n"
 }
 
-#[test]
-fn the_pick_mode_starts_on_an_open_item_only_and_ends_the_sub_item_mode() {
-    let dir = temp_dir("parent start");
+#[rstest]
+#[case::done(4)]
+#[case::missing(99)]
+fn neither_a_pick_nor_a_drag_starts_on_a_done_or_missing_item(
+    #[case] index: usize,
+    #[values(false, true)] drag: bool,
+) {
+    let dir = temp_dir("parent start refused");
     let mut app = app_with(&dir, &tree());
 
-    for index in [4, 99] {
-        app.start_move(index, false);
-        assert!(app.move_mode.is_none());
-    }
+    app.start_move(index, drag);
+
+    assert!(app.move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_pick_mode_ends_the_sub_item_mode_and_refuses_a_repeated_uuid() {
+    let dir = temp_dir("parent start");
+    let mut app = app_with(&dir, &tree());
     app.start_sub_items(0);
     app.start_move(1, false);
     assert_eq!(app.moved_item(), Some(1));
@@ -216,14 +227,9 @@ fn the_pick_mode_starts_on_an_open_item_only_and_ends_the_sub_item_mode() {
 }
 
 #[test]
-fn a_drag_starts_on_an_open_item_only_keeps_the_sub_item_mode_and_waits_for_a_free_mode() {
+fn a_drag_keeps_the_sub_item_mode_and_waits_for_a_free_mode() {
     let dir = temp_dir("parent drag start");
     let mut app = app_with(&dir, &tree());
-
-    for index in [4, 99] {
-        app.start_move(index, true);
-        assert!(app.move_mode.is_none());
-    }
     app.start_sub_items(0);
     app.start_move(1, true);
     assert_eq!(app.moved_item(), Some(1));

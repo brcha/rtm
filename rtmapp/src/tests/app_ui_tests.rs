@@ -2714,16 +2714,26 @@ fn the_sub_item_line_stays_during_a_drag_and_ends_with_a_drop_that_moves_an_item
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[rstest]
+fn a_drop_below_the_dragged_row_or_on_a_done_row_changes_nothing(
+    #[values("Sub step", "Done")] target: &str,
+) {
+    let dir = temp_dir("ui-drag-refused-row");
+    let mut harness = pick_harness(&dir);
+
+    drag_row(&mut harness, "Step", target);
+
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    assert!(!disabled(&harness, Role::Label, "Sub step"));
+    assert!(harness.state().move_mode.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
-fn a_drop_on_the_dragged_row_below_it_a_done_row_or_the_add_row_changes_nothing() {
+fn a_drop_on_the_dragged_row_or_the_add_row_changes_nothing() {
     let dir = temp_dir("ui-drag-refused");
     let mut harness = pick_harness(&dir);
 
-    for target in ["Sub step", "Done"] {
-        drag_row(&mut harness, "Step", target);
-        assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file(), "{target}");
-        assert!(!disabled(&harness, Role::Label, "Sub step"), "{target}");
-    }
     // Away from its row and back onto it.
     hold_row_over(&mut harness, "Step", "Other +work");
     let back = text_start(&harness, "Step");
@@ -2744,26 +2754,33 @@ fn a_drop_on_the_dragged_row_below_it_a_done_row_or_the_add_row_changes_nothing(
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_short_press_is_still_a_click_and_a_held_press_is_a_drag_that_does_nothing_on_its_row() {
+// Released in a later frame.
+#[rstest]
+#[case::without_moving(0.0)]
+#[case::after_a_move_of_3_points(3.0)]
+fn a_short_press_is_still_a_click(#[case] slip: f32) {
     let dir = temp_dir("ui-drag-click");
     let mut harness = pick_harness(&dir);
 
-    // Released in a later frame without moving, and after a move of 3 points.
-    for slip in [0.0, 3.0] {
-        let start = text_start(&harness, "Other +work");
-        harness.event(egui::Event::PointerMoved(start));
-        primary_button(&harness, start, true);
-        harness.step();
-        let end = start + egui::vec2(slip, 0.0);
-        harness.event(egui::Event::PointerMoved(end));
-        harness.step();
-        primary_button(&harness, end, false);
-        harness.run();
-        harness.get_by_label("Save");
-        harness.get_by_label("Cancel").click();
-        harness.run();
-    }
+    let start = text_start(&harness, "Other +work");
+    harness.event(egui::Event::PointerMoved(start));
+    primary_button(&harness, start, true);
+    harness.step();
+    let end = start + egui::vec2(slip, 0.0);
+    harness.event(egui::Event::PointerMoved(end));
+    harness.step();
+    primary_button(&harness, end, false);
+    harness.run();
+
+    harness.get_by_label("Save");
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_held_press_is_a_drag_that_does_nothing_on_its_row() {
+    let dir = temp_dir("ui-drag-held");
+    let mut harness = pick_harness(&dir);
 
     // Held for over 0.8 s without moving: the drag starts in the fifth step, the look follows in
     // the sixth, and the release on its own row does nothing.
@@ -2960,17 +2977,28 @@ fn a_click_on_a_tag_or_a_checkbox_of_a_row_that_can_be_picked_picks_the_row() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_moved_item_an_item_below_it_and_a_done_item_cannot_be_picked_and_no_row_has_a_menu() {
+#[rstest]
+fn the_moved_item_an_item_below_it_and_a_done_item_cannot_be_picked(
+    #[values("Step", "Sub step", "Done")] text: &str,
+) {
     let dir = temp_dir("ui-pick-refused");
     let mut harness = pick_harness(&dir);
     start_picking(&mut harness);
 
-    for text in ["Step", "Sub step", "Done"] {
-        click_row(&harness, text, Side::Start);
-        harness.run();
-        harness.get_by_label(LINE);
-    }
+    click_row(&harness, text, Side::Start);
+    harness.run();
+
+    harness.get_by_label(LINE);
+    assert_eq!(file_lines(&dir).join("\n") + "\n", pick_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn no_row_has_a_menu_in_the_pick_mode() {
+    let dir = temp_dir("ui-pick-menu");
+    let mut harness = pick_harness(&dir);
+    start_picking(&mut harness);
+
     harness
         .get_by_role_and_label(Role::Label, "Other +work")
         .click_secondary();
@@ -3076,16 +3104,16 @@ fn tab_and_enter_pick_a_row_by_keyboard() {
 }
 
 #[rstest]
-#[case::over_blank("blank", 20.0)]
-#[case::over_text("text", 26.0)]
+#[case::over_blank(20.0, false)]
+#[case::over_text(26.0, true)]
 fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothing(
-    #[case] name: &str,
     #[case] down: f32,
+    #[case] over_text: bool,
 ) {
     let contents = "Alpha\nBeta with a description long enough to lie under the menu\nGamma\n";
     // Low in the first row, so the entry lies over the second once the line shifts the list down:
     // over its blank part in one case, over its text in the other.
-    let dir = temp_dir(&format!("ui-pick-double-{name}"));
+    let dir = temp_dir("ui-pick-double");
     // Frames 20 ms apart, so two clicks a few frames apart are a double-click.
     let mut harness = harness_stepping(&dir, contents, closed_url(), WIDE, 0.02, |_| {});
     let alpha = harness.get_by_role_and_label(Role::Label, "Alpha").rect();
@@ -3109,9 +3137,9 @@ fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothin
     harness.step();
     let beta = harness.get_by_role_and_label(Role::Label, contents.lines().nth(1).unwrap());
     let row = beta.rect().expand2(egui::vec2(0.0, 10.0));
-    assert!(row.contains(entry.center()), "{name}: {row:?} {entry:?}");
-    if name == "text" {
-        assert!(beta.rect().contains(entry.center()), "{name}");
+    assert!(row.contains(entry.center()), "{row:?} {entry:?}");
+    if over_text {
+        assert!(beta.rect().contains(entry.center()));
     }
     click_at(&harness, entry.center());
     harness.step();
@@ -3121,11 +3149,7 @@ fn a_double_or_triple_click_on_make_sub_item_of_starts_the_mode_and_picks_nothin
     harness.run();
 
     harness.get_by_label("Click the new parent of Alpha");
-    assert_eq!(
-        file_lines(&dir),
-        contents.lines().collect::<Vec<_>>(),
-        "{name}"
-    );
+    assert_eq!(file_lines(&dir), contents.lines().collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(dir);
 }
 
