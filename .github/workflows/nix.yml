@@ -18,13 +18,14 @@ permissions:
   contents: read
 
 jobs:
-  # Whether the pull request changes anything the Nix packages are built from. Runs on
-  # every event and never under an `if:`: the build jobs need it, and on other events it always
-  # reports code.
+  # Whether the pull request changes anything the Nix packages are built from, and which systems
+  # to build them on. Runs on every event and never under an `if:`: the build jobs need it, and on
+  # other events it always reports code and both systems.
   changes:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      os: ${{ steps.diff.outputs.os }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: github.event_name == 'pull_request'
@@ -33,20 +34,31 @@ jobs:
     - id: diff
       shell: bash
       run: |
+        both='["ubuntu-latest", "macos-latest"]'
         if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
           echo code=true >> "$GITHUB_OUTPUT"
+          echo "os=$both" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         # HEAD is the pull request's merge commit, HEAD^1 the base it merges into. --no-renames
         # lists both paths of a rename, so renaming a source file to .md still counts as code.
         files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-        inputs='^(rtmapp|rtmcli|rtmmcp|rtmsync|rtmupdate|todotxt)/|^(Cargo\.toml|Cargo\.lock|flake\.nix|flake\.lock|default\.nix|\.github/workflows/nix\.yml)$'
+        inputs='^(rtmapp|rtmcli|rtmmcp|rtmsync|rtmupdate|todotxt)/|^(Cargo\.toml|Cargo\.lock|flake\.nix|flake\.lock|default\.nix|shell\.nix|\.github/workflows/nix\.yml)$'
         # No -q at the end: grep -q exits early, and pipefail would read the first grep's
         # SIGPIPE as "no code".
         if grep -E "$inputs" <<< "$files" | grep -v '\.md$' > /dev/null; then
           echo code=true >> "$GITHUB_OUTPUT"
         else
           echo code=false >> "$GITHUB_OUTPUT"
+        fi
+        # A pull request against main waits for a macOS runner only when it changes the
+        # dependencies or the Nix files: rust.yml already tests the sources on macOS, and the
+        # Nix run on main reports the rest.
+        macos='^((rtmapp|rtmcli|rtmmcp|rtmsync|rtmupdate|todotxt)/)?Cargo\.toml$|^(Cargo\.lock|flake\.nix|flake\.lock|default\.nix|shell\.nix|\.github/workflows/nix\.yml)$'
+        if [ "$GITHUB_BASE_REF" != main ] || grep -E "$macos" <<< "$files" > /dev/null; then
+          echo "os=$both" >> "$GITHUB_OUTPUT"
+        else
+          echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
         fi
 
   build:
@@ -56,7 +68,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
 
     runs-on: ${{ matrix.os }}
 

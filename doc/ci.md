@@ -36,14 +36,20 @@
     skips the build jobs when none of the workflow's inputs changed, Markdown always excluded
     (RTM-82):
     - Rust: the crates, `Cargo.toml`/`Cargo.lock`, the workflow.
-    - Nix: the crates, `Cargo.toml`/`Cargo.lock`, `flake.nix`, `flake.lock`, `default.nix`, the
-      workflow. Not `shell.nix`: CI does not build the dev shell.
+    - Nix: the crates, `Cargo.toml`/`Cargo.lock`, `flake.nix`, `flake.lock`, `default.nix`,
+      `shell.nix` (`nix flake check` evaluates the dev shells), the workflow. A pull request
+      against `main` builds on macOS too only when it changes a `Cargo.toml`, `Cargo.lock`, a
+      Nix file or `nix.yml`; pushes to `main` and pull requests against a release branch always
+      build on both systems.
     - Release: its list of package inputs (the crates, `Cargo.toml`/`Cargo.lock`, `LICENSE`, the
       build and check scripts and the workflow's PowerShell helpers, the workflow).
 
     Keep each list in step with what its build reads (a tracked `rust-toolchain*` or `.cargo/`
-    would go into Rust's and Nix's). The website (`site/`, `scripts/site/`, `site.yml`,
-    `vercel.json`; RTM-79) is in none of them.
+    would go into Rust's and Nix's), and a new crate or Nix file goes into both of `nix.yml`'s
+    lists. The website (`site/`, `scripts/site/`, `site.yml`, `vercel.json`; RTM-79) is in none
+    of them.
+  - What the narrower macOS rule costs: a change to crate sources alone that breaks only the
+    macOS Nix build shows in the Nix run on `main`, after the merge.
   - Pushes to `main` start Rust and Nix unless every changed file is Markdown or part of the
     website (RTM-87): `site/**`, `scripts/site/**`, `.github/workflows/site.yml`, `vercel.json`
     (`paths-ignore`; no checks are required there). Release also runs by manual dispatch, always
