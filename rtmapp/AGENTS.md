@@ -17,6 +17,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - UI tests use `step` or `run_steps`, never `run()`, while a spinner shows or a dragged row is held at the list's edge: both repaint every frame.
 - UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`; rows are dragged with `drag_row`, never with `drop_at` (it removes the pointer before the drop is seen).
 - Every text field is built with `theme::text_input` or calls `theme::field_menu`, which keeps its field focused while its menu is open; a paste is asked for only through `clipboard::request_paste`.
+- The app calls the activity only from `android.rs`; a native function called from Kotlin stores a value, asks for a repaint and returns.
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.

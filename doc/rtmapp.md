@@ -232,7 +232,10 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Left out of the Android build:** the file dialogs (the Files dialog stands in for them), the
   MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul. The UI differences go through
   `App::mobile`.
-- **Typing** is ASCII only on NativeActivity; pasting comes later.
+- **Typing:** only ASCII comes from the keyboard on NativeActivity; a paste brings any text.
+- **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
+  activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
+  its own. Android shows its own notice when the app pastes.
 - **Keyboard:** NativeActivity has no view that edits text, and a keyboard then shows the rows it
   keeps for unknown input, such as a number row. `KeyboardTarget` holds the focus and declares a
   text field. It hands what the keyboard composes or commits on as key events, one character at a

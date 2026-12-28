@@ -15,6 +15,7 @@ use todotxt::{LockDir, TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, Wr
 
 use crate::about;
 use crate::archive::{self, ArchiveForm};
+use crate::clipboard::Pasted;
 use crate::config::{self, AppConfig};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
@@ -131,6 +132,8 @@ pub struct App {
     mobile: bool,
     /// How much of the window lies under system bars or the keyboard; zero until reported.
     insets: Arc<Insets>,
+    /// A paste the platform delivers itself, waiting for the next frame.
+    pasted: Arc<Pasted>,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -342,15 +345,17 @@ impl App {
             locks,
             mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
+            pasted: Arc::default(),
         };
         app.connect_all();
         app
     }
 
-    /// The app on `insets`, which the platform's thread keeps up to date.
+    /// The app on what the platform writes to: `insets`, kept up to date, and `pasted`.
     #[cfg(target_os = "android")]
-    pub fn with_insets(mut self, insets: Arc<Insets>) -> Self {
+    pub fn with_platform(mut self, insets: Arc<Insets>, pasted: Arc<Pasted>) -> Self {
         self.insets = insets;
+        self.pasted = pasted;
         self
     }
 
@@ -3554,9 +3559,43 @@ impl eframe::App for App {
             .tick(Instant::now(), self.config.beta(), &self.ctx);
     }
 
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.draw(ui, frame);
+        keep_keyboard(ui.ctx());
+        #[cfg(target_os = "android")]
+        crate::android::frame_done(ui.ctx());
+    }
+
+    /// Adds a waiting paste to the frame's events, and hands the platform's insets to egui as the
+    /// safe area, in points. Before the first report the safe area is left alone; after it every
+    /// frame carries them, zeros included, because egui keeps the last safe area it was given.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(text) = self.pasted.take() {
+            raw_input.events.push(egui::Event::Paste(text));
+        }
+        let Some([left, top, right, bottom]) = self.insets.get() else {
+            return;
+        };
+        // The window's own scale: `ctx.pixels_per_point()` is the last frame's, which is 1 in the
+        // first one.
+        let scale = raw_input.viewport().native_pixels_per_point.map_or_else(
+            || ctx.pixels_per_point(),
+            |native| native * ctx.zoom_factor(),
+        );
+        let points = |pixels: i32| pixels as f32 / scale;
+        raw_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: points(left),
+            right: points(right),
+            top: points(top),
+            bottom: points(bottom),
+        }));
+    }
+}
+
+impl App {
     /// The page, inside the part of the window the system bars and the keyboard leave. The strips
     /// around it take the colors of the bars they continue, and the page's color elsewhere.
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn draw(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Set before anything is drawn; the root `ui` has copied the style already.
         let size = if self.mobile {
@@ -3571,7 +3610,6 @@ impl eframe::App for App {
         let content = ctx.content_rect();
         if content == ctx.viewport_rect() {
             self.show(ui, frame);
-            keep_keyboard(&ctx);
             return;
         }
         let p = theme::palette(ui);
@@ -3620,33 +3658,8 @@ impl eframe::App for App {
                 shade.rect_filled(strip, 0.0, theme::BACKDROP);
             }
         }
-        keep_keyboard(&ctx);
     }
 
-    /// Hands the platform's insets to egui as the safe area, in points. Before the first report
-    /// the input is left alone; after it every frame carries them, zeros included, because egui
-    /// keeps the last safe area it was given.
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        let Some([left, top, right, bottom]) = self.insets.get() else {
-            return;
-        };
-        // The window's own scale: `ctx.pixels_per_point()` is the last frame's, which is 1 in the
-        // first one.
-        let scale = raw_input.viewport().native_pixels_per_point.map_or_else(
-            || ctx.pixels_per_point(),
-            |native| native * ctx.zoom_factor(),
-        );
-        let points = |pixels: i32| pixels as f32 / scale;
-        raw_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
-            left: points(left),
-            right: points(right),
-            top: points(top),
-            bottom: points(bottom),
-        }));
-    }
-}
-
-impl App {
     /// The header, the sidebar and the page, in the area `ui` covers.
     fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Bars {
         let p = theme::palette(ui);

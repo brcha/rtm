@@ -45,6 +45,8 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 # The entry point's `AndroidApp`; the version eframe's winit uses.
 android-activity = "0.6"
 android_logger = "0.15"
+# The calls from the app to the activity; the version android-activity uses.
+jni = "0.22"
 
 # The taskbar ID (AppUserModelID); 0.52 is the version winit already pulls in.
 [target.'cfg(windows)'.dependencies]

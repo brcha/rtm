@@ -1,14 +1,21 @@
-//! The Android entry: `android_main`, which android-activity calls on its own thread once the
-//! activity is up. The app's directory (`config.toml`, `locks/`) is the one Android reports.
+//! The Android entry and both ways between the activity and the app: `android_main`, which
+//! android-activity calls on its own thread once the activity is up, the reports the activity
+//! makes and the calls into it. The app's directory (`config.toml`, `locks/`) is the one Android
+//! reports.
 
 use std::ffi::c_void;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use eframe::egui;
+use jni::objects::{JObject, JString, JValue};
+use jni::sys::jobject;
+use jni::vm::JavaVM;
+use jni::{Env, jni_sig, jni_str};
 use todotxt::LockDir;
 
+use crate::clipboard::Pasted;
 use crate::insets::Insets;
 use crate::{app::App, update};
 
@@ -18,6 +25,12 @@ static INSETS: LazyLock<Arc<Insets>> = LazyLock::new(Arc::default);
 
 /// The running app's context, for the repaint a report asks for. Each creator replaces it.
 static CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+/// The process's handle on the activity, for the calls into it.
+static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+/// A text read from Android's clipboard, until the app takes it.
+static PASTED: LazyLock<Arc<Pasted>> = LazyLock::new(Arc::default);
 
 /// `Insets.set` of the Kotlin package `com.brcha.rtm`: the window's insets in pixels. Called on
 /// Android's main thread, so it returns at once.
@@ -37,6 +50,70 @@ pub extern "system" fn Java_com_brcha_rtm_Insets_set(
     }
 }
 
+/// Runs `call` on the activity, from the app's thread, which android-activity has attached to the
+/// VM. A failure is logged and gives `None`.
+fn on_activity<T>(call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+    let app = APP.get()?;
+    JavaVM::singleton()
+        .and_then(|vm| {
+            vm.attach_current_thread(|env| {
+                // SAFETY: the activity's reference stays valid while the app runs, and this wrapper
+                // does not release it.
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as jobject) };
+                let result = call(env, &activity);
+                if result.is_err() {
+                    env.exception_clear();
+                }
+                result
+            })
+        })
+        .inspect_err(|e| log::error!("a call to the activity failed: {e}"))
+        .ok()
+}
+
+/// Reads Android's clipboard for the next frame to paste.
+pub fn paste(ctx: &egui::Context) {
+    let text = on_activity(|env, activity| {
+        let text = env
+            .call_method(
+                activity,
+                jni_str!("clipboardText"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        env.cast_local::<JString>(text)?.try_to_string(env)
+    });
+    if let Some(text) = text {
+        PASTED.set(text);
+        ctx.request_repaint();
+    }
+}
+
+/// Carries what the frame copied to Android's clipboard.
+pub fn frame_done(ctx: &egui::Context) {
+    let copied: Vec<String> = ctx.output(|o| {
+        (o.commands.iter())
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    for text in copied {
+        on_activity(|env, activity| {
+            let text = env.new_string(&text)?;
+            env.call_method(
+                activity,
+                jni_str!("setClipboardText"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&text)],
+            )?;
+            Ok(())
+        });
+    }
+}
+
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
     android_logger::init_once(
@@ -52,6 +129,8 @@ pub fn android_main(app: AndroidApp) {
     };
     log::info!("app directory: {}", dir.display());
     let dark = app.config().ui_mode_night() == UiModeNight::Yes;
+    // Set once: the process ends with its activity.
+    let _ = APP.set(app.clone());
     let options = eframe::NativeOptions {
         android_app: Some(app),
         ..Default::default()
@@ -77,7 +156,7 @@ pub fn android_main(app: AndroidApp) {
                     update::url(),
                     LockDir::Supplied(dir.join("locks")),
                 )
-                .with_insets(INSETS.clone()),
+                .with_platform(INSETS.clone(), PASTED.clone()),
             ))
         }),
     );

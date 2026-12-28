@@ -340,3 +340,29 @@ fn escape_closes_the_menu_only(field: Field) {
     assert_eq!(text(&harness, field), "ab cd");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The next frame, with what the input hook adds; the harness does not call the hook.
+fn hooked_frame(harness: &mut Harness<'_, App>) {
+    let mut input = egui::RawInput::default();
+    let ctx = harness.ctx.clone();
+    eframe::App::raw_input_hook(harness.state_mut(), &ctx, &mut input);
+    harness.input_mut().events.extend(input.events);
+    harness.step();
+}
+
+#[rstest]
+#[case::text("čćšžđ", "čćšžđ cd")]
+#[case::empty("", "ab cd")]
+fn a_waiting_paste_reaches_the_focused_field_once(#[case] pasted: &str, #[case] left: &str) {
+    let dir = temp_dir("ui-clipboard-waiting");
+    let mut harness = showing(&dir, Field::NewItem, WIDE);
+    select_first_word(&mut harness, Field::NewItem);
+
+    harness.state().pasted.set(pasted.to_owned());
+    hooked_frame(&mut harness);
+
+    assert_eq!(text(&harness, Field::NewItem), left);
+    hooked_frame(&mut harness);
+    assert_eq!(text(&harness, Field::NewItem), left);
+    let _ = std::fs::remove_dir_all(dir);
+}

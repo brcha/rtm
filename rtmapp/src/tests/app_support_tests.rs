@@ -66,6 +66,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         locks: LockDir::Shared,
         mobile: false,
         insets: Arc::default(),
+        pasted: Arc::default(),
     }
 }
 

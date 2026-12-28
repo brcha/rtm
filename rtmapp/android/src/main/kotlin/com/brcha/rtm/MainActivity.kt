@@ -1,6 +1,8 @@
 package com.brcha.rtm
 
 import android.app.NativeActivity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Process
 import android.view.ViewGroup
@@ -31,6 +33,19 @@ class MainActivity : NativeActivity() {
     // shortcut: a running sync is cut; finish it here before exiting once the Android build syncs.
     override fun onDestroy() {
         Process.killProcess(Process.myPid())
+    }
+
+    /** The clipboard's first item as text, empty when there is none. Called by the library. */
+    fun clipboardText(): String {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip
+        if (clip == null || clip.itemCount == 0) return ""
+        return clip.getItemAt(0).coerceToText(this).toString()
+    }
+
+    /** Called by the library with what the app has copied. */
+    fun setClipboardText(text: String) {
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText(null, text))
     }
 
     companion object {
