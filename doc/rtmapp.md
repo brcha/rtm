@@ -253,6 +253,8 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Theme:** the activity reports a change of the night mode through the native function
   `Java_com_brcha_rtm_SystemTheme_set`, and the app tells the activity which theme it shows
   (`setBars`), so that the navigation bar's buttons contrast with it.
+- **Outside changes:** where `mobile` is on, the open files are checked when the app regains the
+  focus and not every 2 s as on the desktop, so the check draws no frames while the app idles.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.

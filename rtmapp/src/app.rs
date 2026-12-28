@@ -980,8 +980,9 @@ impl App {
         }
     }
 
-    /// Checks the open files for outside changes every `DISK_CHECK` while the window shows, and at
-    /// once when it gains the focus.
+    /// Checks the open files for outside changes when the window gains the focus and, where
+    /// `mobile` is off, every `DISK_CHECK` while it shows. A phone's files are its app's own, and
+    /// the timer would draw frames while the app idles.
     fn watch_files(&mut self, ctx: &egui::Context, now: Instant) {
         let (focused, hidden) = ctx.input(|i| {
             let viewport = i.viewport();
@@ -995,11 +996,11 @@ impl App {
         if hidden {
             return;
         }
-        if gained || now >= self.next_disk_check {
+        if gained || (!self.mobile && now >= self.next_disk_check) {
             self.reload_changed();
             self.next_disk_check = now + DISK_CHECK;
         }
-        if self.files.iter().any(|file| file.library.is_some()) {
+        if !self.mobile && self.files.iter().any(|file| file.library.is_some()) {
             ctx.request_repaint_after(self.next_disk_check.saturating_duration_since(now));
         }
     }
