@@ -230,10 +230,6 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   never created as todo files. A file that is open has a Close button, which only closes its tab; a
   file with no tab has a Remove button, which asks first and then deletes the file and its archive
   for good.
-- **Left out of the Android build:** the file dialogs (the Files dialog stands in for them), the
-  MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul. The UI differences go through
-  `App::mobile`.
-- **Typing:** only ASCII comes from the keyboard on NativeActivity; a paste brings any text.
 - **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
   activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
   its own. Android shows its own notice when the app pastes.
@@ -252,12 +248,26 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
 - **Theme:** the activity reports a change of the night mode through the native function
   `Java_com_brcha_rtm_SystemTheme_set`, and the app tells the activity which theme it shows
-  (`setBars`), so that the navigation bar's buttons contrast with it.
+  (`setBars`), so that the navigation bar's buttons contrast with it. Under a dialog in the light
+  theme they can be faint on the shaded bar.
 - **Outside changes:** where `mobile` is on, the open files are checked when the app regains the
   focus and not every 2 s as on the desktop, so the check draws no frames while the app idles.
+- **Update notice:** as on the desktop; Download opens the release's page in the browser.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.
+- **Not supported** (where the UI differs from the desktop's, it goes through `App::mobile`):
+  - Typing non-ASCII characters: only ASCII comes from the keyboard on NativeActivity. A paste
+    brings any text.
+  - Word suggestions and autocorrect: the keyboard is not given the field's text, and is asked for
+    no suggestions.
+  - Selection handles: a double tap selects a word.
+  - Setting up sync: the app cannot clone a repository or sign in yet, so its files stay on the
+    phone.
+  - Todo files outside the app's directory and the file dialogs: the Files dialog stands in.
+  - The MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul.
+  - Staying open when Android recreates the activity, as after a change of the navigation mode:
+    the app ends and the next start is a new one.
 
 To put an existing todo file on a phone with a debug build (`run-as` needs a debuggable app), stop
 the app and copy the file into `files/` of the app's directory, then start the app and open the
