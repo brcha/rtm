@@ -65,8 +65,9 @@
   change the dependencies or the Nix files. The builds share the Cachix cache `rtm` (see "Nix
   cache" in [CI](ci.md)), so a run compiles only what no earlier run has built. It does not build
   the installed packages themselves: they differ from the checks only in the cargo profile, and
-  `release.yml` covers the LTO link of both binaries on every pull request that changes the
-  crates.
+  `release.yml` covers the LTO link of both binaries whenever it builds: on pull requests
+  against a release branch that change one of its inputs, on pull requests against `main` that
+  change a packaging file, and in the dry run before a release branch is cut.
   CI builds `default.nix` only through the flake, with its pin; it never runs `nix-build`, which
   takes the caller's `<nixpkgs>`.
 - **Rust toolchain:** rust-overlay's latest stable (`stable.latest.default`) at the revision locked

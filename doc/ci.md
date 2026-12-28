@@ -41,15 +41,20 @@
       against `main` builds on macOS too only when it changes a `Cargo.toml`, `Cargo.lock`, a
       Nix file or `nix.yml`; pushes to `main` and pull requests against a release branch always
       build on both systems.
-    - Release: its list of package inputs (the crates, `Cargo.toml`/`Cargo.lock`, `LICENSE`, the
-      build and check scripts and the workflow's PowerShell helpers, the workflow).
+    - Release: against `main`, only what the packages alone read (`rtmapp/wix/`,
+      `rtmapp/assets/`, `rtmapp/build.rs`, `LICENSE`, the build and check scripts and the
+      workflow's PowerShell helpers, the workflow); against a release branch, also the crates and
+      `Cargo.toml`/`Cargo.lock`.
 
     Keep each list in step with what its build reads (a tracked `rust-toolchain*` or `.cargo/`
     would go into Rust's and Nix's), and a new crate or Nix file goes into both of `nix.yml`'s
-    lists. The website (`site/`, `scripts/site/`, `site.yml`, `vercel.json`; RTM-79) is in none
-    of them.
-  - What the narrower macOS rule costs: a change to crate sources alone that breaks only the
-    macOS Nix build shows in the Nix run on `main`, after the merge.
+    lists. Release's list for `main` leaves the crates out on purpose; a new file that only the
+    packages read goes into it. The website (`site/`, `scripts/site/`, `site.yml`,
+    `vercel.json`; RTM-79) is in none of them.
+  - What the narrower rules cost: a change to crate sources alone that breaks only the macOS Nix
+    build shows in the Nix run on `main`, after the merge. A crate change that breaks only a
+    package shows in the next Release run, so the release process dry-runs Release on `main`
+    before a branch is cut (see [Release Process](release-process.md)).
   - Pushes to `main` start Rust and Nix unless every changed file is Markdown or part of the
     website (RTM-87): `site/**`, `scripts/site/**`, `.github/workflows/site.yml`, `vercel.json`
     (`paths-ignore`; no checks are required there). Release also runs by manual dispatch, always

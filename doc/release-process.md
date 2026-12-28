@@ -9,32 +9,35 @@
     as a task; the epic's component is Packaging:
     - it depends on the epics whose features it ships (for a patch, the fixes' issues); the
       changelog summary is written from them;
-    - its sub-issues are the release steps: cutting the branch and setting the next version (a
-      minor release only), the changelog and the release run, and the website post with the
-      announcement; each step's PR carries that sub-issue's key;
+    - its sub-issues are the release steps: cutting the branch after the dry run and setting the
+      next version (a minor release only), the changelog and the release run, and the website
+      post with the announcement; each step's PR carries that sub-issue's key;
     - when the release is done (published and announced), mark its Jira version (the fix version
       `X.Y.Z` of the issues it ships) released, dated the day the release was published, once
       none of its issues is open;
     - then create the next release's epic, so the epics finished in the meantime can be linked
       to it as they land.
   - **Minor release `YY.M.0`:**
-    1. Cut `releases/vYY.M` from `main` (already at `YY.M.0`) and push it. The ruleset allows
+    1. Dry-run Release on `main` (`gh workflow run Release --ref main`), since PRs against `main`
+       build the packages only when they change a packaging file; fix what it finds by PRs against
+       `main`.
+    2. Cut `releases/vYY.M` from `main` (already at `YY.M.0`) and push it. The ruleset allows
        creating it without checks (`do_not_enforce_on_create`): `releases/v26.1` was pushed with
        the ruleset unchanged (RTM-98).
-    2. On `main`, a PR `build(release): set version to <next> -- RTM-NN`
+    3. On `main`, a PR `build(release): set version to <next> -- RTM-NN`
        (`scripts/set-version.sh`, then `cargo update --workspace` to refresh `Cargo.lock`): the
        next minor, `YY.(M+1).0`, or the next year's first version (`27.1.0`) when no further
        minor release is wanted this year.
-    3. On the branch, a PR `docs(release): changelog for YY.M.0 -- RTM-NN` with the `CHANGELOG.md`
+    4. On the branch, a PR `docs(release): changelog for YY.M.0 -- RTM-NN` with the `CHANGELOG.md`
        written by `scripts/changelog.sh YY.M.0`, its TODO line replaced by the summary (see
        "`CHANGELOG.md`" below).
-    4. Run the Release workflow on `releases/vYY.M`.
-    5. Once the release is published, open the website post PR (see "Website post" below); once
+    5. Run the Release workflow on `releases/vYY.M`.
+    6. Once the release is published, open the website post PR (see "Website post" below); once
        the post is live, announce the release (see "Announcement" below).
   - **Minor release with betas, `YY.M.0-beta.N` then `YY.M.0` (RTM-139):** betas exist only for
     minor releases, on their release branch, before the release.
-    1. Cut `releases/vYY.M` from `main` and move `main` to the next version, as steps 1 and 2 of
-       a minor release.
+    1. Dry-run Release on `main`, cut `releases/vYY.M` from `main` and move `main` to the next
+       version, as steps 1 to 3 of a minor release.
     2. On the branch, a PR `build(release): set version to YY.M.0-beta.1 -- RTM-NN`:
        `set-version`, `cargo update --workspace` and `scripts/changelog.sh YY.M.0-beta.1` (a new
        `CHANGELOG.md` since the cut), with the summary in place of the TODO line.
@@ -149,12 +152,13 @@
 - **Workflow:** `.github/workflows/release.yml` (named `Release`) — triggers on manual
   `workflow_dispatch` (on a `releases/**` branch a release, see "Making a release"; on any other
   branch a dry run: builds and uploads to the Actions run, publishes nothing) and pull requests
-  against `main` or `releases/**` (`pr-title.yml` checks those too); on those it builds and tests the packages (publishes nothing)
-  only when they touch the crates (`rtmsync` included since RTM-21, `rtmupdate` since RTM-136, `rtmmcp` since RTM-115), `Cargo.toml`/`Cargo.lock`,
-  `LICENSE`, `scripts/build-appimage.sh`, `scripts/build-macos.sh`,
-  `scripts/check-linux-install.sh`, `scripts/check-macos-quit.sh`, `scripts/check-mcp.sh`,
-  `scripts/release-helpers.ps1` or the workflow, Markdown
-  excluded (its `changes` job, see "Which changes start which build" in [CI](ci.md)). It has no
+  against `main` or `releases/**` (`pr-title.yml` checks those too); on those it builds and tests
+  the packages (publishes nothing) only when they touch a packaging file (`rtmapp/wix/`,
+  `rtmapp/assets/`, `rtmapp/build.rs`, `LICENSE`, `scripts/build-appimage.sh`,
+  `scripts/build-macos.sh`, `scripts/check-linux-install.sh`, `scripts/check-macos-quit.sh`,
+  `scripts/check-mcp.sh`, `scripts/release-helpers.ps1` or the workflow) or, against
+  `releases/**` only, the crates or `Cargo.toml`/`Cargo.lock`, Markdown excluded (its `changes`
+  job, see "Which changes start which build" in [CI](ci.md)). It has no
   `v*` tag trigger (RTM-102): publishing a draft creates its tag, and a run started by that tag
   would rebuild the packages and publish them over the release, which could turn it back into a
   draft;
