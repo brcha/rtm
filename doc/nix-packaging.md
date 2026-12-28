@@ -58,13 +58,16 @@
   run time both packages use `git`/`pijul` from the user's `PATH`; they are not wrapped.
 - **CI:** `.github/workflows/nix.yml` runs `nix flake check`, which builds the checks (both
   packages with the CI build profile, tests included) and evaluates the packages, apps and dev
-  shell, on Linux and macOS for pushes to `main` that change more than Markdown and pull requests against `main` or
+  shell, for pushes to `main` that change more than Markdown and pull requests against `main` or
   `releases/**` (RTM-78) that change one of its inputs (RTM-76, RTM-82; see "Which changes start
-  which build" in [CI](ci.md)). The builds share the Cachix cache `rtm` (see "Nix cache" in
-  [CI](ci.md)), so a run compiles only what no earlier run has built. It does not build the
-  installed packages themselves: they differ from the checks only in the cargo profile, and
-  `release.yml` covers the LTO link of both binaries on every pull request that changes the
-  crates.
+  which build" in [CI](ci.md)). Pushes to `main` and pull requests against a release branch build
+  on Linux and macOS; pull requests against `main` build on Linux, and on macOS too when they
+  change the dependencies or the Nix files. The builds share the Cachix cache `rtm` (see "Nix
+  cache" in [CI](ci.md)), so a run compiles only what no earlier run has built. It does not build
+  the installed packages themselves: they differ from the checks only in the cargo profile, and
+  `release.yml` covers the LTO link of both binaries whenever it builds: on pull requests
+  against a release branch that change one of its inputs, on pull requests against `main` that
+  change a packaging file, and in the dry run before a release branch is cut.
   CI builds `default.nix` only through the flake, with its pin; it never runs `nix-build`, which
   takes the caller's `<nixpkgs>`.
 - **Rust toolchain:** rust-overlay's latest stable (`stable.latest.default`) at the revision locked
