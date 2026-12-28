@@ -2,7 +2,7 @@
 
 use super::support_tests::*;
 use super::*;
-use crate::fixtures::NARROW;
+use crate::fixtures::PORTRAIT;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, OutputCommand, PointerButton, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -254,7 +254,7 @@ fn long_press(harness: &mut Harness<'_, App>, field: Field) {
 #[test]
 fn a_long_press_opens_the_menu_and_the_keyboard_stays() {
     let dir = temp_dir("ui-clipboard-touch");
-    let mut harness = showing(&dir, Field::NewItem, NARROW);
+    let mut harness = showing(&dir, Field::NewItem, PORTRAIT);
     harness.state_mut().mobile = true;
     harness.run();
 
@@ -269,7 +269,7 @@ fn a_long_press_opens_the_menu_and_the_keyboard_stays() {
 #[test]
 fn a_long_press_takes_the_focus_from_another_field() {
     let dir = temp_dir("ui-clipboard-touch-other");
-    let mut harness = showing(&dir, Field::Line, NARROW);
+    let mut harness = showing(&dir, Field::Line, PORTRAIT);
     harness.state_mut().mobile = true;
     harness.run();
     // Below the pressed field, so drawn after it.
@@ -303,11 +303,11 @@ fn a_click_on_another_field_closes_the_menu_and_moves_there() {
 #[case::date(Field::Date)]
 fn a_dialog_fields_menu_lies_above_the_dialog_inside_a_narrow_window(#[case] field: Field) {
     let dir = temp_dir("ui-clipboard-dialog");
-    let mut harness = showing(&dir, field, NARROW);
+    let mut harness = showing(&dir, field, PORTRAIT);
 
     right_click(&mut harness, field);
 
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, NARROW);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, PORTRAIT);
     for name in ENTRIES {
         let rect = entry(&harness, name).rect();
         assert!(window.contains_rect(rect), "{name} {rect:?}");
