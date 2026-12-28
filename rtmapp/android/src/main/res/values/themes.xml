@@ -2,7 +2,8 @@
 <resources>
     <!-- The app draws everything itself, under transparent system bars. The header is dark in
          both themes, so the status bar's icons are always light; the navigation bar sits on the
-         page, which is light by day. -->
+         page, which is light by day. Its buttons' color set here holds until the app draws,
+         which then sets it for the theme it shows. -->
     <style name="Theme.Rtm" parent="android:Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>

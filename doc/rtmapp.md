@@ -10,7 +10,8 @@ themes. The theme is the Settings dialog's Theme choice, stored as `theme` in
 `config.toml` (`system`, `dark` or `light`; anything else counts as `system`). Follow system uses
 the system's theme: winit reports it on Windows and macOS. On Linux, where winit reports none,
 rtmapp reads `org.freedesktop.appearance` `color-scheme` from the XDG Settings portal and follows
-its changes: dark when it is 1, light otherwise and when no portal answers.
+its changes: dark when it is 1, light otherwise and when no portal answers. On Android the
+system's setting is read at start and followed while the app runs.
 
 - **Sizes:** header 50 px, sidebar 220 px, text input 37 px, list rows 46 px, dialog 500 px wide at
   most. The sidebar and dialog widths are set directly; the others follow from the paddings and
@@ -249,6 +250,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Window insets:** the activity reports the system bars, the display cutout and the open
   keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
   and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
+- **Theme:** the activity reports a change of the night mode through the native function
+  `Java_com_brcha_rtm_SystemTheme_set`, and the app tells the activity which theme it shows
+  (`setBars`), so that the navigation bar's buttons contrast with it.
 - **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.

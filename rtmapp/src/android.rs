@@ -10,7 +10,7 @@ use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use eframe::egui;
 use jni::objects::{JObject, JString, JValue};
-use jni::sys::jobject;
+use jni::sys::{jboolean, jobject};
 use jni::vm::JavaVM;
 use jni::{Env, jni_sig, jni_str};
 use todotxt::LockDir;
@@ -25,6 +25,9 @@ static INSETS: LazyLock<Arc<Insets>> = LazyLock::new(Arc::default);
 
 /// The running app's context, for the repaint a report asks for. Each creator replaces it.
 static CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+/// The theme the activity was last told the app shows.
+static SHOWN: Mutex<Option<egui::Theme>> = Mutex::new(None);
 
 /// The process's handle on the activity, for the calls into it.
 static APP: OnceLock<AndroidApp> = OnceLock::new();
@@ -46,6 +49,31 @@ pub extern "system" fn Java_com_brcha_rtm_Insets_set(
 ) {
     INSETS.set(left, top, right, bottom);
     if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        ctx.request_repaint();
+    }
+}
+
+/// winit reports no system theme on Android, so this is what Follow system resolves to.
+fn set_system_theme(ctx: &egui::Context, dark: bool) {
+    let theme = if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.options_mut(|o| o.fallback_theme = theme);
+}
+
+/// `SystemTheme.set` of the Kotlin package: the system's setting after a change. Called on
+/// Android's main thread, so it returns at once.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_SystemTheme_set(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    dark: jboolean,
+) {
+    if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        set_system_theme(ctx, dark);
         ctx.request_repaint();
     }
 }
@@ -90,8 +118,17 @@ pub fn paste(ctx: &egui::Context) {
     }
 }
 
-/// Carries what the frame copied to Android's clipboard.
+/// Tells the activity what the frame changed: the theme shown, for the navigation bar's buttons,
+/// and what was copied, for Android's clipboard.
 pub fn frame_done(ctx: &egui::Context) {
+    let theme = ctx.theme();
+    if SHOWN.lock().unwrap().replace(theme) != Some(theme) {
+        on_activity(|env, activity| {
+            let dark = JValue::Bool(theme == egui::Theme::Dark);
+            env.call_method(activity, jni_str!("setBars"), jni_sig!("(Z)V"), &[dark])?;
+            Ok(())
+        });
+    }
     let copied: Vec<String> = ctx.output(|o| {
         (o.commands.iter())
             .filter_map(|command| match command {
@@ -139,16 +176,8 @@ pub fn android_main(app: AndroidApp) {
         "rtmapp",
         options,
         Box::new(move |cc| {
-            // winit reports no system theme on Android, so this is what Follow system resolves
-            // to. Read once, at start.
             *CONTEXT.lock().unwrap() = Some(cc.egui_ctx.clone());
-            cc.egui_ctx.options_mut(|o| {
-                o.fallback_theme = if dark {
-                    egui::Theme::Dark
-                } else {
-                    egui::Theme::Light
-                }
-            });
+            set_system_theme(&cc.egui_ctx, dark);
             Ok(Box::new(
                 App::with_config(
                     cc,
