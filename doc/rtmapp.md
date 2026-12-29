@@ -246,8 +246,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   as after a restore, shows "Not on this phone" and "Set up again".
 - **Removing a repository:** "Remove repository" is offered while no file of the clone has a tab.
   The question says that the clone is deleted from this device and that the remote is not touched,
-  and warns when the clone holds commits that were never pushed. The removal runs under the write
-  lock on the clone and then takes the entry out of `config.toml`.
+  and warns when the clone holds commits that were never pushed, or when that could not be checked.
+  The removal runs under the write lock on the clone and then takes the entry out of
+  `config.toml`.
 - **Commit identity:** the default name and email are Git configuration, never in `config.toml`.
   On Android the app keeps it in `.gitconfig` in its directory, the only Git configuration it
   reads outside a clone; the first setup asks for the name and email and writes them there, and
@@ -264,9 +265,10 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends
-  the process, so every start is a new one. A write that is still running is cut; a save is
-  atomic, so the file is the old or the new one. Once the Android build syncs, a running sync
-  must finish first.
+  the process, so every start is a new one. A save, a commit or a sync that is still running is
+  cut. A save is atomic, so the file is the old or the new one; a change saved but not committed
+  is asked about when the file is next opened; and the next Git operation on a clone removes the
+  lock files left behind and finishes a sync stopped between its writes.
 - **Window insets:** the activity reports the system bars, the display cutout and the open
   keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
   and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
