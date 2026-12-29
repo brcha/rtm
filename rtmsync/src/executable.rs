@@ -19,7 +19,19 @@ fn not_supported<T>() -> Result<T, Error> {
     Err(Error::Unavailable(Box::new(NotSupported)))
 }
 
-pub(crate) fn clone(_: &str, _: &Path, _: &Identity) -> Result<(), Error> {
+pub(crate) fn set_config_home(_: &Path) -> Result<(), Error> {
+    not_supported()
+}
+
+pub(crate) fn default_identity() -> Result<Option<Identity>, Error> {
+    not_supported()
+}
+
+pub(crate) fn set_default_identity(_: &Identity) -> Result<(), Error> {
+    not_supported()
+}
+
+pub(crate) fn clone(_: &str, _: &Path, _: Option<&Identity>) -> Result<(), Error> {
     not_supported()
 }
 

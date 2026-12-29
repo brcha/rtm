@@ -215,7 +215,7 @@ fn a_sync_into_an_unborn_branch_is_finished_after_a_stop() {
         name: "rtm test".into(),
         email: "rtm@example.com".into(),
     };
-    clone(remote.to_str().unwrap(), &c, &identity).unwrap();
+    clone(remote.to_str().unwrap(), &c, Some(&identity)).unwrap();
     isolate(&c, &dir);
 
     // Another clone gives the remote its first commit.

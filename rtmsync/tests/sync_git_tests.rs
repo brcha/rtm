@@ -794,7 +794,7 @@ fn a_clone_holds_the_remotes_file_and_syncs_back() {
     let dir = remote_and_clones("clone");
     let remote = dir.join("remote");
     let clone = dir.join("c");
-    rtmsync::clone(remote.to_str().unwrap(), &clone, &identity()).unwrap();
+    rtmsync::clone(remote.to_str().unwrap(), &clone, Some(&identity())).unwrap();
     let file = clone.join("sub/todo.txt");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
     assert_eq!(
@@ -824,7 +824,7 @@ fn a_failed_clone_leaves_no_directory() {
     let dir = scratch("failed clone");
     let clone = dir.join("c");
     let missing = dir.join("no such remote");
-    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, &identity());
+    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, Some(&identity()));
     assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
     assert!(!clone.exists());
 }
@@ -838,12 +838,12 @@ fn a_clone_that_would_be_refused_creates_nothing() {
 
     let existing = dir.join("existing");
     std::fs::create_dir(&existing).unwrap();
-    assert!(rtmsync::clone(remote, &existing, &identity()).is_err());
+    assert!(rtmsync::clone(remote, &existing, Some(&identity())).is_err());
     assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0);
 
     let with_password = dir.join("with password");
     let address = "https://user:hunter2-secret@example.com/repo.git";
-    let Err(e) = rtmsync::clone(address, &with_password, &identity()) else {
+    let Err(e) = rtmsync::clone(address, &with_password, Some(&identity())) else {
         panic!("an address with a password is refused");
     };
     assert!(!e.to_string().contains("hunter2"), "{e}");
@@ -854,6 +854,8 @@ fn a_clone_that_would_be_refused_creates_nothing() {
 #[rstest]
 #[case::without_a_name("", "phone@example.com")]
 #[case::without_an_email("Phone User", "")]
+#[case::with_a_blank_name("  ", "phone@example.com")]
+#[case::with_angle_brackets("Phone User <phone@example.com>", "phone@example.com")]
 fn a_clone_without_a_full_identity_creates_nothing(#[case] name: &str, #[case] email: &str) {
     let dir = remote_and_clones("nameless clone");
     let remote = dir.join("remote");
@@ -862,7 +864,7 @@ fn a_clone_without_a_full_identity_creates_nothing(#[case] name: &str, #[case] e
         name: name.into(),
         email: email.into(),
     };
-    assert!(rtmsync::clone(remote.to_str().unwrap(), &nameless, &identity).is_err());
+    assert!(rtmsync::clone(remote.to_str().unwrap(), &nameless, Some(&identity)).is_err());
     assert!(!nameless.exists());
 }
 
@@ -873,7 +875,7 @@ fn empty_remote_and_clone(name: &str) -> PathBuf {
     git(&dir, &["init", "--quiet", "--bare", "remote"]);
     isolate(&dir.join("remote"), &dir);
     let remote = dir.join("remote");
-    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), &identity()).unwrap();
+    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), Some(&identity())).unwrap();
     harden(&dir.join("c"), &dir);
     dir
 }
@@ -1167,11 +1169,14 @@ fn has_unpushed_follows_the_branch_and_its_upstream() {
 #[cfg(not(feature = "linked"))]
 fn the_executable_backend_does_not_clone_or_exit() {
     let dir = scratch("no clone");
-    let result = rtmsync::clone("/nowhere", &dir.join("c"), &identity());
+    let result = rtmsync::clone("/nowhere", &dir.join("c"), Some(&identity()));
     assert!(matches!(result, Err(Error::Unavailable(_))), "{result:?}");
     assert!(!dir.join("c").exists());
     let file = dir.join("todo.txt");
     let results = [
+        rtmsync::set_config_home(&dir).err(),
+        rtmsync::default_identity().err(),
+        rtmsync::set_default_identity(&identity()).err(),
         Vcs::Git.set_aside(&file, "side").err(),
         Vcs::Git.discard(&file).err(),
         Vcs::Git.has_unpushed(&file).err(),
