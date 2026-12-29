@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
-use rtmsync::{Identity, Vcs};
+use rtmsync::{Change, Identity, Vcs};
 use todotxt::LockDir;
+
+use crate::app::try_lock_briefly;
+use crate::files;
 
 /// The setup form, from its opening until its clone succeeded or it is cancelled.
 #[derive(Debug, Default)]
@@ -133,6 +136,12 @@ pub enum Task {
         name: String,
         dir: PathBuf,
     },
+    /// Removes the file `file` of the clone in `dir`, and its archive.
+    RemoveFile {
+        name: String,
+        dir: PathBuf,
+        file: String,
+    },
 }
 
 pub enum Answer {
@@ -152,6 +161,12 @@ pub enum Answer {
     Removed {
         name: String,
         result: Result<(), String>,
+    },
+    FileRemoved {
+        name: String,
+        file: String,
+        /// `Ok` when the files are gone, with why the sync after that failed, if it did.
+        result: Result<Option<String>, String>,
     },
 }
 
@@ -223,6 +238,10 @@ fn run(task: Task, locks: &LockDir, answers: &Sender<Answer>) {
             name,
             result: remove_clone(locks, &dir),
         },
+        Task::RemoveFile { name, dir, file } => {
+            let result = remove_file(locks, &dir, &file);
+            Answer::FileRemoved { name, file, result }
+        }
     };
     let _ = answers.send(answer);
 }
@@ -254,6 +273,28 @@ fn remove_clone(locks: &LockDir, dir: &Path) -> Result<(), String> {
         todotxt::refuse_symlink(dir).map_err(|e| e.to_string())?;
         std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
     })
+}
+
+/// Removes the file `file` of the clone in `dir`, and its archive, and syncs the clone once. The
+/// removal is committed before the files are deleted, so a failure in between never leaves a
+/// deletion that is not committed. The paths are built from the names, never from a resolved path.
+fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<String>, String> {
+    let (path, archive) = (dir.join(file), files::archive_of(dir, file));
+    todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
+    // Held until after the push.
+    let _lock = match try_lock_briefly(locks, &rtmsync::lock_target(&path)) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Err(format!("{file} is in use by another rtm program.")),
+        Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
+    };
+    Vcs::Git
+        .commit_removal(&[&path, &archive], &Change::Remove(path.clone()))
+        .map_err(|e| format!("Could not remove {file}: {e}"))?;
+    files::delete(dir, file)?;
+    let synced = Vcs::Git
+        .has_remote(&path)
+        .and_then(|remote| if remote { Vcs::Git.sync(&path) } else { Ok(()) });
+    Ok(synced.err().map(|e| e.to_string()))
 }
 
 fn read_identity() -> Answer {

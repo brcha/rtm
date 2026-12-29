@@ -357,6 +357,114 @@ fn a_removed_repository_leaves_the_remote_as_it_was() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Removes `name` from the repository set up from `remote` and waits for the answer.
+fn remove_its_file(harness: &mut Harness<'_, App>, name: &str) {
+    click(harness, &format!("Remove {name} in remote"));
+    harness.run_steps(2);
+    click(harness, "Remove");
+    wait_until(harness, |app| app.removing_files.is_empty());
+    settle(harness);
+}
+
+fn dialog_error<'h>(harness: &'h Harness<'_, App>) -> Option<&'h str> {
+    harness.state().file_list.as_ref()?.error.as_deref()
+}
+
+/// A remote holding `todo.txt`, its archive and `other.txt`.
+fn remote_with_two_files(name: &str) -> PathBuf {
+    let dir = remote_and_clones(name, "Alpha\n");
+    let seed = dir.join("a");
+    std::fs::write(seed.join("done.txt"), "x Done\n").unwrap();
+    std::fs::write(seed.join("other.txt"), "Other\n").unwrap();
+    git(&seed, &["add", "done.txt", "other.txt"]);
+    git(&seed, &["commit", "--quiet", "-m", "more"]);
+    git(&seed, &["push", "--quiet"]);
+    dir
+}
+
+#[test]
+fn a_removed_file_and_its_archive_leave_the_clone_and_the_remote() {
+    let _home = config_home();
+    let dir = remote_with_two_files("ui-clone-file-removed");
+    let mut harness = phone(&dir, |_| {});
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    open(&mut harness, "other.txt");
+    open_dialog(&mut harness);
+
+    remove_its_file(&mut harness, "todo.txt");
+
+    let clone = harness.state().repos_dir().join("remote");
+    assert!(!clone.join("todo.txt").exists());
+    assert!(!clone.join("done.txt").exists());
+    assert_eq!(dialog_error(&harness), None);
+    let remote = dir.join("remote");
+    let files = git(&remote, &["ls-tree", "--name-only", "HEAD"]);
+    assert_eq!(files, "other.txt");
+    let message = git(&remote, &["log", "-1", "--format=%s"]);
+    assert_eq!(message, "rtm: remove todo.txt");
+
+    // The clone's other file, open in a tab, still syncs.
+    harness.state_mut().file_list = None;
+    add_and_sync(&mut harness, "Beta");
+    assert!(git(&remote, &["show", "HEAD:other.txt"]).contains("Beta"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_that_was_never_committed_is_removed_without_a_commit() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-file-untracked", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    let new = harness.state().repos_dir().join("remote").join("new.txt");
+    std::fs::write(&new, "").unwrap();
+    harness.state_mut().read_files();
+    harness.run_steps(2);
+    let commits = || git(&dir.join("remote"), &["rev-list", "--count", "HEAD"]);
+    let before = commits();
+
+    remove_its_file(&mut harness, "new.txt");
+
+    assert!(!new.exists());
+    assert_eq!(dialog_error(&harness), None);
+    assert_eq!(commits(), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_removal_that_cannot_sync_says_so_and_the_repository_then_warns() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-file-unsynced", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    std::fs::rename(dir.join("remote"), dir.join("moved away")).unwrap();
+
+    remove_its_file(&mut harness, "todo.txt");
+
+    let clone = harness.state().repos_dir().join("remote");
+    assert!(!clone.join("todo.txt").exists());
+    let error = dialog_error(&harness).unwrap();
+    let said = "todo.txt was removed from remote, but not synced: ";
+    assert!(error.starts_with(said), "{error}");
+
+    click(&mut harness, "Remove repository remote");
+    let warning = "It holds commits that were never pushed. They are lost with it.";
+    wait_until(&mut harness, |app| {
+        app.file_list.as_ref().is_some_and(|form| {
+            matches!(
+                form.removing,
+                Some(files::Removal::Repository {
+                    unpushed: Some(_),
+                    ..
+                })
+            )
+        })
+    });
+    harness.run_steps(2);
+    harness.get_by_label(warning);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
     let _home = config_home();

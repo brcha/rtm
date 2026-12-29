@@ -48,6 +48,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         setup: None,
         background: None,
         removing_repo: None,
+        removing_files: Vec::new(),
         identity: None,
         own_identity: false,
         low: false,

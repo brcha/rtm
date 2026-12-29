@@ -235,7 +235,10 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   `repos/<name>/`. Once there is one, the files above stand under "On this phone", and each
   repository follows under its name and address with the `.txt` files of its clone's top
   directory, by the same rules; a file is created there too. Such a file syncs as any file in a
-  repository does. It has a Close button while it is open and cannot be removed by itself.
+  repository does. It has a Close button while it is open; without a tab, a Remove button asks
+  first and then removes the file and its archive from the clone in one commit, which the sync
+  that follows takes to the repository and every device that syncs with it. The repository keeps
+  their history. A sync that fails leaves the removal committed for the next one.
 - **Setting a repository up:** "Add repository…" in the Files dialog asks for an address and a
   name, which the address suggests, and clones in the background; closing the dialog does not stop
   the clone. A failed clone leaves nothing behind, and the form says why. The entry is written

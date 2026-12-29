@@ -97,6 +97,8 @@ pub struct App {
     background: Option<Background>,
     /// The repository whose removal is under way.
     removing_repo: Option<String>,
+    /// The repositories in which the removal of a file is under way.
+    removing_files: Vec<String>,
     /// The default identity of the commits as last read; `None` until the first answer.
     identity: Option<Option<Identity>>,
     /// The app keeps the Git configuration the default identity is in.
@@ -339,6 +341,7 @@ impl App {
             setup: None,
             background: None,
             removing_repo: None,
+            removing_files: Vec::new(),
             identity: None,
             own_identity: false,
             low: false,
@@ -1521,6 +1524,8 @@ impl App {
                     name: repo.name.clone(),
                     url: repo.url.clone(),
                     rows: dir.is_dir().then(|| self.rows_of(&dir)),
+                    removing: self.removing_files.contains(&repo.name)
+                        || self.removing_repo.as_ref() == Some(&repo.name),
                 }
             })
             .collect();
@@ -1573,17 +1578,28 @@ impl App {
                     form.error = error;
                 }
             }
-            files::Outcome::AskRemove(name) => {
-                let archive = files::archive_of(&self.files_dir(), &name);
+            files::Outcome::AskRemove { repo, name } => {
+                let archive = files::archive_of(&self.listed_dir(repo.as_deref()), &name);
                 let archive = archive.exists().then(|| file_name_of(&archive));
                 if let Some(form) = &mut self.file_list {
-                    form.removing = Some(files::Removal::File { name, archive });
+                    form.removing = Some(files::Removal::File {
+                        repo,
+                        name,
+                        archive,
+                    });
                 }
             }
             files::Outcome::AskRemoveRepository(name) => self.ask_remove_repository(name),
             files::Outcome::Remove => {
                 match (self.file_list.as_mut()).and_then(|form| form.removing.take()) {
-                    Some(files::Removal::File { name, .. }) => self.remove_file(&name),
+                    Some(files::Removal::File {
+                        repo: None, name, ..
+                    }) => self.remove_file(&name),
+                    Some(files::Removal::File {
+                        repo: Some(repo),
+                        name,
+                        ..
+                    }) => self.remove_repository_file(repo, name),
                     Some(files::Removal::Repository { name, .. }) => self.remove_repository(name),
                     None => {}
                 }
@@ -1715,14 +1731,31 @@ impl App {
                         }
                         Err(e) => Some(format!("Could not remove {name}: {e}")),
                     };
-                    self.read_files();
-                    match &mut self.file_list {
-                        Some(form) => form.error = error,
-                        // With the dialog closed the app line says it.
-                        None => self.error = error.or(self.error.take()),
-                    }
+                    self.removal_done(error);
+                }
+                Answer::FileRemoved { name, file, result } => {
+                    self.removing_files.retain(|repo| *repo != name);
+                    self.removal_done(match result {
+                        Ok(None) => None,
+                        Ok(Some(e)) => Some(format!(
+                            "{file} was removed from {name}, but not synced: {e}"
+                        )),
+                        Err(e) => Some(e),
+                    });
+                    // The sync may have changed open files of the clone.
+                    self.reload_changed();
                 }
             }
+        }
+    }
+
+    /// Lists the files again after a removal on the thread of `repos`, and shows why it, or the
+    /// sync after it, failed: in the dialog, or on the app line once that is closed.
+    fn removal_done(&mut self, error: Option<String>) {
+        self.read_files();
+        match &mut self.file_list {
+            Some(form) => form.error = error,
+            None => self.error = error.or(self.error.take()),
         }
     }
 
@@ -1739,9 +1772,11 @@ impl App {
     }
 
     /// Whether the repository `name` can be removed now: its tabs are closed, no closed file's
-    /// repository has a job outstanding and no other removal is under way.
+    /// repository has a job outstanding, no other repository's removal is under way and none of its
+    /// files is being removed.
     fn can_remove_repository(&self, name: &str) -> bool {
         self.removing_repo.is_none()
+            && !self.removing_files.iter().any(|repo| repo == name)
             && !self.closing.iter().any(Worker::busy)
             && !self.has_tab_in(name)
     }
@@ -1782,6 +1817,25 @@ impl App {
         self.queue(Task::Remove { name, dir });
     }
 
+    /// Queues the removal of the file `file` of the repository `name`, and its archive.
+    fn remove_repository_file(&mut self, name: String, file: String) {
+        let dir = self.listed_dir(Some(&name));
+        if self.has_tab(&dir.join(&file)) {
+            if let Some(form) = &mut self.file_list {
+                form.error = Some(format!("{file} is open; close its tab first."));
+            }
+            return;
+        }
+        self.removing_files.push(name.clone());
+        self.queue(Task::RemoveFile { name, dir, file });
+        self.read_files();
+    }
+
+    /// Whether the file at `path` has a tab.
+    fn has_tab(&self, path: &Path) -> bool {
+        resolve(path).is_ok_and(|path| self.files.iter().any(|file| file.resolves_to(&path)))
+    }
+
     /// Removes the file `name` the Files dialog asked about, and its archive. Either way the list is
     /// read again and a failure is shown in the dialog.
     fn remove_file(&mut self, name: &str) {
@@ -1792,15 +1846,11 @@ impl App {
         }
     }
 
-    /// Deletes the file `name` of the Files dialog's directory under the write lock, its archive
-    /// first, so a failure between the two never leaves an archive nobody can reach. Both paths are
-    /// built from the directory and the names, never from a resolved path: a row replaced by a link
-    /// since the list was read must not lead out of the directory.
+    /// Deletes the file `name` of this phone and its archive under the write lock.
     fn delete_listed(&self, name: &str) -> Result<(), String> {
         let dir = self.files_dir();
         let path = dir.join(name);
-        let open = resolve(&path).is_ok_and(|path| self.files.iter().any(|f| f.resolves_to(&path)));
-        if open {
+        if self.has_tab(&path) {
             return Err(format!("{name} is open; close its tab first."));
         }
         todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
@@ -1809,14 +1859,7 @@ impl App {
             Ok(None) => return Err(format!("{name} is in use by another rtm program.")),
             Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
         };
-        let archive = files::archive_of(&dir, name);
-        match std::fs::remove_file(&archive) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{}: {e}", archive.display()));
-            }
-            _ => {}
-        }
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        files::delete(&dir, name)
     }
 
     /// Opens `path` for the Files dialog, which closes. A failure stays in the dialog's line: the
@@ -4518,7 +4561,7 @@ fn open_session(config: &mut AppConfig) -> (Vec<OpenFile>, Option<PathBuf>) {
 /// while another rtm process holds it. A lock just released can look held for a moment, while a
 /// process another thread is starting (git, for a worker) still has the lock file open until it
 /// runs its program, so a few quick attempts are made.
-fn try_lock_briefly(locks: &LockDir, target: &Path) -> std::io::Result<Option<WriteLock>> {
+pub fn try_lock_briefly(locks: &LockDir, target: &Path) -> std::io::Result<Option<WriteLock>> {
     for _ in 0..10 {
         if let Some(lock) = locks.try_acquire(target)? {
             return Ok(Some(lock));

@@ -1,6 +1,6 @@
 //! The Files dialog of a platform without file dialogs: it lists the todo files on this phone and
 //! those of each repository's clone, opens one, creates one by name, closes the tab of an open one
-//! and removes one on this phone that is not open. It holds the form that sets a repository up and
+//! and removes one that is not open. It holds the form that sets a repository up and
 //! the questions before a file or a repository is removed. Also the rules for the names of the
 //! files.
 
@@ -32,7 +32,10 @@ pub enum Outcome {
     /// Close the tab at this path; the file stays.
     CloseTab(PathBuf),
     /// Ask before removing the file of this name.
-    AskRemove(String),
+    AskRemove {
+        repo: Option<String>,
+        name: String,
+    },
     /// Ask before removing the repository of this name.
     AskRemoveRepository(String),
     /// Remove what the question names.
@@ -69,8 +72,9 @@ pub struct Row {
 
 /// What a removal is being confirmed for.
 pub enum Removal {
-    /// A file on this phone.
     File {
+        /// The repository it is in; `None` for a file on this phone.
+        repo: Option<String>,
         name: String,
         /// The name of its archive, when the archive exists.
         archive: Option<String>,
@@ -90,6 +94,8 @@ pub struct Section {
     pub url: String,
     /// `None` when the clone's directory is missing.
     pub rows: Option<Vec<Row>>,
+    /// A removal of one of its files is under way.
+    pub removing: bool,
 }
 
 /// The dialog's state: the files as last listed, the names typed so far, the line that says why its
@@ -178,6 +184,21 @@ pub fn create(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Deletes the file `name` in `dir` and its archive, the archive first, so a failure between the
+/// two never leaves an archive nobody can reach. Both paths are built from the directory and the
+/// names, never from a resolved path: a row replaced by a link since the list was read must not lead
+/// out of the directory.
+pub fn delete(dir: &Path, name: &str) -> Result<(), String> {
+    let (path, archive) = (dir.join(name), archive_of(dir, name));
+    match std::fs::remove_file(&archive) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", archive.display()));
+        }
+        _ => {}
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The path of the archive of the todo file `name` in `dir`, as `TodoLibrary::archive_path` names
 /// it.
 pub fn archive_of(dir: &Path, name: &str) -> PathBuf {
@@ -216,23 +237,35 @@ pub fn show(
 /// The question about a removal, in place of the list.
 fn question_ui(ui: &mut Ui, p: &Palette, removal: &Removal) -> Option<Outcome> {
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-    let (Removal::File { name, .. } | Removal::Repository { name, .. }) = removal;
-    ui.label(
-        RichText::new(format!("Remove {name}?"))
-            .font(theme::bold(17.5))
-            .color(p.text),
-    );
+    let title = match removal {
+        Removal::File {
+            repo: Some(repo),
+            name,
+            ..
+        } => format!("Remove {name} from {repo}?"),
+        Removal::File { name, .. } | Removal::Repository { name, .. } => format!("Remove {name}?"),
+    };
+    ui.label(RichText::new(title).font(theme::bold(17.5)).color(p.text));
     let muted = |text: &str| RichText::new(text).size(13.3).color(p.muted);
     // A removal of a repository waits for the check of what would be lost with it.
     let mut checked = true;
     match removal {
-        Removal::File { archive, .. } => {
-            let text = match archive {
-                Some(archive) => format!(
-                    "The file and its archive, {archive}, are deleted from this device. This cannot \
-                     be undone."
+        Removal::File { repo, archive, .. } => {
+            let (files, are, their) = match archive {
+                Some(archive) => (
+                    format!("The file and its archive, {archive},"),
+                    "are",
+                    "their",
                 ),
-                None => "The file is deleted from this device. This cannot be undone.".to_owned(),
+                None => ("The file".to_owned(), "is", "its"),
+            };
+            let text = match repo {
+                Some(_) => format!(
+                    "{files} {are} deleted from this device and, with the next sync, from the \
+                     repository and from every device that syncs with it. The repository keeps \
+                     {their} history."
+                ),
+                None => format!("{files} {are} deleted from this device. This cannot be undone."),
             };
             ui.label(muted(&text));
         }
@@ -313,7 +346,7 @@ fn form_ui(
     if form.rows.is_empty() {
         ui.label(RichText::new("No files yet.").color(p.muted));
     }
-    outcome = rows_ui(ui, &form.rows, None, closable).or(outcome);
+    outcome = rows_ui(ui, &form.rows, None, closable, true).or(outcome);
     for section in &form.sections {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -351,7 +384,8 @@ fn form_ui(
                 if rows.is_empty() {
                     ui.label(RichText::new("No todo files yet.").color(p.muted));
                 }
-                outcome = rows_ui(ui, rows, Some(repo), closable).or(outcome);
+                let removable = !section.removing;
+                outcome = rows_ui(ui, rows, Some(repo), closable, removable).or(outcome);
             }
         }
         let name = format!("Remove repository {}", section.name);
@@ -487,35 +521,42 @@ fn name_field(ui: &mut Ui, p: &Palette, text: &mut String, field: &str, button: 
 }
 
 /// The files of one place, `repo` being the repository's name, each with its Close or Remove button.
-fn rows_ui(ui: &mut Ui, rows: &[Row], repo: Option<&str>, closable: &[PathBuf]) -> Option<Outcome> {
+/// `removable` says whether a Remove can be asked for now.
+fn rows_ui(
+    ui: &mut Ui,
+    rows: &[Row],
+    repo: Option<&str>,
+    closable: &[PathBuf],
+    removable: bool,
+) -> Option<Outcome> {
     let mut outcome = None;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         for row in rows {
             let size = egui::vec2(ui.available_width(), 32.0);
             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let action = match &row.tab {
-                    Some(tab) => Some(("Close", closable.contains(tab))),
-                    // A repository's file cannot be removed here.
-                    None => repo.is_none().then_some(("Remove", true)),
+                let (label, enabled) = match &row.tab {
+                    Some(tab) => ("Close", closable.contains(tab)),
+                    None => ("Remove", removable),
                 };
-                if let Some((label, enabled)) = action {
-                    let button = ui.add_enabled(enabled, egui::Button::new(label));
-                    // The name tells the rows apart to a screen reader.
-                    button.widget_info(|| {
-                        let place = repo.map(|repo| format!(" in {repo}")).unwrap_or_default();
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            enabled,
-                            format!("{label} {}{place}", row.name),
-                        )
+                let button = ui.add_enabled(enabled, egui::Button::new(label));
+                // The name tells the rows apart to a screen reader.
+                button.widget_info(|| {
+                    let place = repo.map(|repo| format!(" in {repo}")).unwrap_or_default();
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        enabled,
+                        format!("{label} {}{place}", row.name),
+                    )
+                });
+                if button.clicked() {
+                    outcome = Some(match &row.tab {
+                        Some(tab) => Outcome::CloseTab(tab.clone()),
+                        None => Outcome::AskRemove {
+                            repo: repo.map(str::to_owned),
+                            name: row.name.clone(),
+                        },
                     });
-                    if button.clicked() {
-                        outcome = Some(match &row.tab {
-                            Some(tab) => Outcome::CloseTab(tab.clone()),
-                            None => Outcome::AskRemove(row.name.clone()),
-                        });
-                    }
                 }
                 let name = egui::Button::new(&row.name)
                     .truncate()

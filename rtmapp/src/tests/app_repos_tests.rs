@@ -84,7 +84,7 @@ fn a_file_of_a_repository_opens_in_a_tab_and_its_row_then_closes_it() {
     let dir = temp_dir("ui-repos-open");
     let path = write_clone_file(&dir, "work", "b.txt", "Report\n");
     let mut harness = repos_harness(&dir, &["work"]);
-    assert!(harness.query_by_label_contains("b.txt in work").is_none());
+    harness.get_by_role_and_label(Role::Button, "Remove b.txt in work");
 
     harness.get_by_role_and_label(Role::Button, "b.txt").click();
     harness.run();
@@ -498,5 +498,94 @@ fn a_repository_cannot_be_removed_before_it_has_been_checked() {
     harness.get_by_label("Checking…");
     let remove = harness.get_by_role_and_label(Role::Button, "Remove");
     assert!(remove.accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Asks to remove `shared.txt` of the repository `work`.
+fn ask_to_remove_its_file(harness: &mut Harness<'_, App>) {
+    click(harness, "Remove shared.txt in work");
+    harness.run();
+}
+
+#[test]
+fn the_question_names_the_file_its_repository_and_its_archive() {
+    let dir = temp_dir("ui-repos-file-question");
+    let clone = clone_by_hand(&dir, "work");
+    std::fs::write(clone.join("shared.done.txt"), "x Done\n").unwrap();
+    let mut harness = repos_harness(&dir, &["work"]);
+
+    ask_to_remove_its_file(&mut harness);
+
+    harness.get_by_label("Remove shared.txt from work?");
+    harness.get_by_label(
+        "The file and its archive, shared.done.txt, are deleted from this device and, with the \
+         next sync, from the repository and from every device that syncs with it. The repository \
+         keeps their history.",
+    );
+    click(&mut harness, "Cancel");
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Remove shared.txt in work");
+    assert!(clone.join("shared.txt").exists());
+    assert!(clone.join("shared.done.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_of_a_repository_with_a_tab_has_close_instead_of_remove() {
+    let dir = temp_dir("ui-repos-file-open");
+    clone_by_hand(&dir, "work");
+    let mut harness = repos_harness(&dir, &["work"]);
+    click(&mut harness, "shared.txt");
+
+    open_dialog(&mut harness);
+
+    harness.get_by_role_and_label(Role::Button, "Close shared.txt in work");
+    assert!(
+        harness
+            .query_by_label("Remove shared.txt in work")
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The desktop's backend cannot commit a removal.
+#[cfg(not(feature = "linked"))]
+#[test]
+fn a_file_whose_removal_cannot_be_committed_stays() {
+    let dir = temp_dir("ui-repos-file-unavailable");
+    let clone = clone_by_hand(&dir, "work");
+    let mut harness = repos_harness(&dir, &["work"]);
+
+    ask_to_remove_its_file(&mut harness);
+    click(&mut harness, "Remove");
+    wait_until(&mut harness, |app| app.removing_files.is_empty());
+
+    let form = harness.state().file_list.as_ref().unwrap();
+    let error = form.error.as_deref().unwrap();
+    assert!(
+        error.starts_with("Could not remove shared.txt: "),
+        "{error}"
+    );
+    assert!(clone.join("shared.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_removal_of_a_file_holds_back_the_removals_of_its_clone_only() {
+    let dir = temp_dir("ui-repos-removal-under-way");
+    clone_by_hand(&dir, "work");
+    clone_by_hand(&dir, "home");
+    let mut harness = repos_harness(&dir, &["work", "home"]);
+
+    harness.state_mut().removing_files = vec!["work".to_owned()];
+    harness.state_mut().read_files();
+    harness.run();
+
+    for (repo, free) in [("work", false), ("home", true)] {
+        let name = format!("Remove shared.txt in {repo}");
+        let file = harness.get_by_role_and_label(Role::Button, &name);
+        assert_eq!(!file.accesskit_node().is_disabled(), free, "{repo}");
+        assert_eq!(removable(&harness, repo), free, "{repo}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

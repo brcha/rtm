@@ -440,6 +440,20 @@ fn a_repositorys_section_fits_a_narrow_window() {
         assert!(inside(&harness, label), "{label}");
     }
 
+    // The question about a removal of a file, with long names.
+    let form = harness.state_mut().file_list.as_mut().unwrap();
+    form.removing = Some(crate::files::Removal::File {
+        repo: Some(repo.clone()),
+        name: long.clone(),
+        archive: Some(long.clone()),
+    });
+    harness.run();
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in ["Cancel", "Remove"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+
     // The question about a removal, with its longest warning.
     let form = harness.state_mut().file_list.as_mut().unwrap();
     form.removing = Some(crate::files::Removal::Repository {
