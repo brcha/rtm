@@ -312,3 +312,24 @@ fn a_clone_that_fails_stays_in_the_form_and_leaves_nothing_behind() {
     assert!(!dir.join("repos").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[rstest]
+#[case::filling(false, "Clone")]
+#[case::cloning(true, "Done")]
+fn the_setup_forms_buttons_follow_its_fields(#[case] cloning: bool, #[case] button: &str) {
+    let dir = temp_dir("ui-repos-height");
+    let mut harness = setup_harness(&dir, &[]);
+    click(&mut harness, "Add repository…");
+    harness.state_mut().setup.as_mut().unwrap().cloning = cloning;
+    // A spinner repaints every frame, so the dialog is given its frames to take its size.
+    harness.run_steps(4);
+
+    let field = harness.get_by_role_and_label(Role::TextInput, "Commit email");
+    let gap = harness
+        .get_by_role_and_label(Role::Button, button)
+        .rect()
+        .top()
+        - field.rect().bottom();
+    assert!((0.0..40.0).contains(&gap), "{gap} under the last field");
+    let _ = std::fs::remove_dir_all(dir);
+}

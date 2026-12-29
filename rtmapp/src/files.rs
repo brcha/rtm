@@ -366,22 +366,25 @@ fn setup_ui(
         ui.label(RichText::new(error).color(p.due));
     }
     let mut outcome = None;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if form.cloning {
-            // The clone goes on without the dialog.
-            if theme::secondary_button(ui, "Done").clicked() {
-                outcome = Some(Outcome::Cancel);
+    // The row first: a centred layout directly in the dialog takes all the height that is left.
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if form.cloning {
+                // The clone goes on without the dialog.
+                if theme::secondary_button(ui, "Done").clicked() {
+                    outcome = Some(Outcome::Cancel);
+                }
+                ui.label(RichText::new("Cloning…").color(p.muted));
+                theme::spinner(ui, 20.0, p.muted, "Cloning");
+            } else {
+                if theme::success_button(ui, "Clone").clicked() {
+                    outcome = Some(Outcome::Clone);
+                }
+                if theme::secondary_button(ui, "Cancel").clicked() {
+                    outcome = Some(Outcome::CancelSetup);
+                }
             }
-            ui.label(RichText::new("Cloning…").color(p.muted));
-            theme::spinner(ui, 20.0, p.muted, "Cloning");
-        } else {
-            if theme::success_button(ui, "Clone").clicked() {
-                outcome = Some(Outcome::Clone);
-            }
-            if theme::secondary_button(ui, "Cancel").clicked() {
-                outcome = Some(Outcome::CancelSetup);
-            }
-        }
+        });
     });
     outcome
 }
