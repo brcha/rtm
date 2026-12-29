@@ -2,12 +2,13 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::{Once, OnceLock};
 
 use git2::build::{CheckoutBuilder, RepoBuilder};
 use git2::{
-    Branch, CertificateCheckStatus, Cred, CredentialType, ErrorClass, ErrorCode, FetchOptions,
-    Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository, RepositoryState, Status,
-    Tree,
+    Branch, CertificateCheckStatus, Commit, Config, ConfigLevel, Cred, CredentialType, ErrorClass,
+    ErrorCode, FetchOptions, Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository,
+    RepositoryState, Signature, Status, Tree,
 };
 
 use crate::access::ACCESS;
@@ -19,17 +20,42 @@ use crate::{
 /// silence, not the whole call, and is lower than the desktop's 60 s for the whole of a pull.
 const NETWORK_TIMEOUT_MS: i32 = 20_000;
 
-/// The process-wide setup of libgit2, run once before the first repository is opened.
+/// The directory given to `set_config_home`, once the setup has applied it.
+static CONFIG_HOME: OnceLock<PathBuf> = OnceLock::new();
+
 fn setup() {
-    static SETUP: std::sync::Once = std::sync::Once::new();
+    // Without a directory the setup reports no failure.
+    let _ = setup_with(None);
+}
+
+/// The process-wide setup of libgit2, run once before the first repository is opened. Only the
+/// call that runs it applies its `config_home`.
+fn setup_with(config_home: Option<&Path>) -> Result<(), git2::Error> {
+    static SETUP: Once = Once::new();
+    let mut applied = Ok(());
     SETUP.call_once(|| {
         // SAFETY: every linked operation calls this before it touches libgit2, through
-        // `with_repository` or, for a clone, directly, so no other thread of the process is
-        // inside libgit2 while the `Once` runs.
+        // `with_repository` or, for a clone and the default identity, directly, so no other
+        // thread of the process is inside libgit2 while the `Once` runs.
         unsafe {
             // A setter that fails leaves libgit2's own defaults, which are longer.
             let _ = git2::opts::set_server_connect_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
             let _ = git2::opts::set_server_timeout_in_milliseconds(NETWORK_TIMEOUT_MS);
+            if let Some(dir) = config_home {
+                // An empty search path holds no file, so the global level is all that is left.
+                applied = git2::opts::set_search_path(ConfigLevel::Global, dir).and_then(|()| {
+                    [
+                        ConfigLevel::System,
+                        ConfigLevel::XDG,
+                        ConfigLevel::ProgramData,
+                    ]
+                    .into_iter()
+                    .try_for_each(|level| git2::opts::set_search_path(level, ""))
+                });
+                if applied.is_ok() {
+                    let _ = CONFIG_HOME.set(dir.to_path_buf());
+                }
+            }
         }
         // After the setters: they initialise libgit2, which adding a root needs.
         #[cfg(target_os = "android")]
@@ -39,6 +65,7 @@ fn setup() {
             crate::roots::add_android_roots();
         }
     });
+    applied
 }
 
 /// A failure of the linked backend: libgit2's, or a refusal of its own.
@@ -82,16 +109,71 @@ impl From<LinkedError> for Error {
     }
 }
 
-pub(crate) fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+pub(crate) fn set_config_home(dir: &Path) -> Result<(), Error> {
+    use_config_home(dir).map_err(Error::from)
+}
+
+fn use_config_home(dir: &Path) -> Result<(), LinkedError> {
+    setup_with(Some(dir))?;
+    if CONFIG_HOME.get().is_some_and(|home| home == dir) {
+        Ok(())
+    } else {
+        Err(refused(
+            "the configuration directory can only be set once, before the first Git operation",
+        ))
+    }
+}
+
+pub(crate) fn default_identity() -> Result<Option<Identity>, Error> {
+    read_default_identity().map_err(Error::from)
+}
+
+fn read_default_identity() -> Result<Option<Identity>, LinkedError> {
+    setup();
+    let config = Config::open_default()?;
+    let value = |key| match config.get_string(key) {
+        Ok(value) => Ok((!value.is_empty()).then_some(value)),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    Ok(match (value("user.name")?, value("user.email")?) {
+        (Some(name), Some(email)) => Some(Identity { name, email }),
+        _ => None,
+    })
+}
+
+pub(crate) fn set_default_identity(identity: &Identity) -> Result<(), Error> {
+    write_default_identity(identity).map_err(Error::from)
+}
+
+fn write_default_identity(identity: &Identity) -> Result<(), LinkedError> {
+    let Some(home) = CONFIG_HOME.get() else {
+        return Err(refused(
+            "the default name and email are written only to a configuration directory of rtm's own",
+        ));
+    };
+    // Waits for a setup that another thread is still running.
+    setup();
+    check_identity(identity)?;
+    // Only rtm writes here, so a lock file is one a stopped app left.
+    match std::fs::remove_file(home.join(".gitconfig.lock")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    write_identity(&mut Config::open(&home.join(".gitconfig"))?, identity)
+}
+
+/// Refuses what libgit2 would refuse on every commit: a blank name or email, or angle brackets.
+fn check_identity(identity: &Identity) -> Result<(), LinkedError> {
+    Signature::now(&identity.name, &identity.email)?;
+    Ok(())
+}
+
+pub(crate) fn clone(url: &str, dir: &Path, identity: Option<&Identity>) -> Result<(), Error> {
     clone_repository(url, dir, identity).map_err(Error::from)
 }
 
-fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), LinkedError> {
-    if identity.name.is_empty() || identity.email.is_empty() {
-        return Err(refused(
-            "the name and email of the commits must not be empty",
-        ));
-    }
+fn clone_repository(url: &str, dir: &Path, identity: Option<&Identity>) -> Result<(), LinkedError> {
     // The one string here that can hold a secret, so no message quotes it.
     if has_password(url) {
         return Err(refused(
@@ -105,6 +187,15 @@ fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), Li
         )));
     }
     setup();
+    match identity {
+        Some(identity) => check_identity(identity)?,
+        None if read_default_identity()?.is_none() => {
+            return Err(refused(
+                "there is no default name and email for the commits, so the clone needs its own",
+            ));
+        }
+        None => {}
+    }
     let asked = RefCell::new(Asked::default());
     let result = {
         let mut options = FetchOptions::new();
@@ -113,7 +204,15 @@ fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), Li
     };
     // libgit2 removes a directory it created when the clone fails.
     let repository = result.map_err(|e| failure(e, asked.into_inner()))?;
-    if let Err(e) = write_identity(&repository, identity) {
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    let written = repository
+        .config()
+        .and_then(|config| config.open_level(ConfigLevel::Local))
+        .map_err(LinkedError::from)
+        .and_then(|mut config| write_identity(&mut config, identity));
+    if let Err(e) = written {
         drop(repository);
         let _ = std::fs::remove_dir_all(dir);
         return Err(e);
@@ -121,8 +220,7 @@ fn clone_repository(url: &str, dir: &Path, identity: &Identity) -> Result<(), Li
     Ok(())
 }
 
-fn write_identity(repository: &Repository, identity: &Identity) -> Result<(), LinkedError> {
-    let mut config = repository.config()?.open_level(git2::ConfigLevel::Local)?;
+fn write_identity(config: &mut Config, identity: &Identity) -> Result<(), LinkedError> {
     config.set_str("user.name", &identity.name)?;
     config.set_str("user.email", &identity.email)?;
     Ok(())
@@ -291,11 +389,7 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
         index.write()?;
         // The commit's tree is HEAD's with these files replaced, built apart from the repository's
         // index so that other staged changes stay staged and uncommitted.
-        let parent = match repository.head() {
-            Ok(head) => Some(head.peel_to_commit()?),
-            Err(e) if e.code() == ErrorCode::UnbornBranch => None,
-            Err(e) => return Err(e.into()),
-        };
+        let parent = head_commit(repository)?;
         let mut replaced = Index::new()?;
         if let Some(parent) = &parent {
             replaced.read_tree(&parent.tree()?)?;
@@ -307,21 +401,68 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
             replaced.add(&entry)?;
         }
         let tree = replaced.write_tree_to(repository)?;
-        if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
-            return Ok(());
+        commit_tree(repository, parent.as_ref(), tree, message)
+    })
+}
+
+pub(crate) fn commit_removal(vcs: Vcs, files: &[&Path], message: &str) -> Result<(), Error> {
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    with_repository(vcs, first, |repository, _| {
+        let parent = head_commit(repository)?;
+        let mut index = repository.index()?;
+        // HEAD's tree without these files, built apart from the repository's index as for a commit
+        // of files.
+        let mut rest = Index::new()?;
+        if let Some(parent) = &parent {
+            rest.read_tree(&parent.tree()?)?;
         }
-        let signature = repository.signature()?;
-        let parents: Vec<_> = parent.iter().collect();
-        repository.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            &git2::message_prettify(message, None)?,
-            &repository.find_tree(tree)?,
-            &parents,
-        )?;
+        for file in files {
+            let path = relative(repository, file)?;
+            rest.remove_path(&path)?;
+            index.remove_path(&path)?;
+        }
+        if let Some(parent) = &parent {
+            let tree = rest.write_tree_to(repository)?;
+            commit_tree(repository, Some(parent), tree, message)?;
+        }
+        // After the commit, so that a commit that failed leaves the files tracked.
+        index.write()?;
         Ok(())
     })
+}
+
+/// The commit `HEAD` is at; `None` on a branch without one.
+fn head_commit(repository: &Repository) -> Result<Option<Commit<'_>>, LinkedError> {
+    match repository.head() {
+        Ok(head) => Ok(Some(head.peel_to_commit()?)),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Commits `tree` on `HEAD`, whose commit `parent` is, unless it is the parent's own tree.
+fn commit_tree(
+    repository: &Repository,
+    parent: Option<&Commit>,
+    tree: Oid,
+    message: &str,
+) -> Result<(), LinkedError> {
+    if parent.is_some_and(|parent| parent.tree_id() == tree) {
+        return Ok(());
+    }
+    let signature = repository.signature()?;
+    let parents: Vec<_> = parent.into_iter().collect();
+    repository.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        &git2::message_prettify(message, None)?,
+        &repository.find_tree(tree)?,
+        &parents,
+    )?;
+    Ok(())
 }
 
 pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {

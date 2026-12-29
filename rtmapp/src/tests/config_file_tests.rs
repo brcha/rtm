@@ -39,6 +39,10 @@ fn round_trip() {
             auto_archive: Some(false),
             archive_older_than_days: Some(14),
         }],
+        repos: vec![RepoEntry {
+            name: "todo".into(),
+            url: "https://example.com/todo.git".into(),
+        }],
     };
     config.save(&path).unwrap();
     assert_eq!(AppConfig::load(&path).unwrap(), config);
@@ -430,4 +434,27 @@ fn each_archive_key_falls_back_on_its_own() {
          archive_older_than_days = 2\n",
     );
     assert_eq!(config.archive_rule(Path::new("/tmp/a.txt")), (true, 2));
+}
+
+#[test]
+fn a_config_without_repositories_writes_none() {
+    let path = temp_path("no repositories");
+    let mut config = AppConfig::default();
+    config.add_file("/tmp/a.txt");
+    config.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("repos"), "{text}");
+    cleanup(&path);
+}
+
+#[test]
+fn a_repository_without_a_name_is_dropped() {
+    let config = load_text(
+        "unnamed repository",
+        "[[repos]]\nurl = \"/tmp/a.git\"\n\n[[repos]]\nname = \"b\"\nurl = \"/tmp/b.git\"\n",
+    );
+    let [entry] = config.repos.as_slice() else {
+        panic!("one entry: {:?}", config.repos)
+    };
+    assert_eq!(entry.name, "b");
 }

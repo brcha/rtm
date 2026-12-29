@@ -128,6 +128,14 @@ impl Vcs {
         backend::commit_files(self, files, &change.to_string())
     }
 
+    /// Commits the removal of `files` from their repository, in one commit worded by `change`, and
+    /// leaves the working directory alone. Files the repository does not track are left out, and
+    /// when none is tracked nothing is committed. Every file must be in the first one's repository.
+    /// Only the linked backend answers; on the executable backend it is `Unavailable`.
+    pub fn commit_removal(self, files: &[&Path], change: &Change) -> Result<(), Error> {
+        backend::commit_removal(self, files, &change.to_string())
+    }
+
     /// Syncs the repository holding `file` with its remote: pulls, then pushes if the pull applied
     /// cleanly. Git rebases local commits onto the remote. A pull that leaves conflicts is
     /// `Conflict`, and so is a rebase or merge already stopped, even with every path resolved; rtm
@@ -178,12 +186,36 @@ fn resolve(file: &Path) -> PathBuf {
     }
 }
 
-/// Clones the Git repository at `url` into `dir`, which must not exist, and writes `identity` into
-/// the clone's configuration as the name and email of its commits. A clone that fails leaves no
-/// directory behind. Takes no write lock. Asks the registered provider for credentials and host
-/// keys, and refuses an address that carries a password. Only the linked backend (Android and
-/// iOS) clones; on the executable backend it is `Unavailable`.
-pub fn clone(url: &str, dir: &Path, identity: &Identity) -> Result<(), Error> {
+/// Makes the `.gitconfig` in `dir` the only Git configuration read outside a clone, for the life
+/// of the process. Call it before the first linked operation: a later call, or one with another
+/// directory than an earlier call's, is refused. Only the linked backend (Android and iOS)
+/// answers; on the executable backend it is `Unavailable`.
+pub fn set_config_home(dir: &Path) -> Result<(), Error> {
+    backend::set_config_home(dir)
+}
+
+/// The name and email that Git's configuration gives outside any clone; `None` when either is
+/// missing or empty. Only the linked backend answers; on the executable backend it is
+/// `Unavailable`.
+pub fn default_identity() -> Result<Option<Identity>, Error> {
+    backend::default_identity()
+}
+
+/// Writes the name and email into the `.gitconfig` of the directory given to `set_config_home`.
+/// Refused without one, so that the user's own configuration is never written, and for a name or
+/// email that no commit can carry (blank, or with angle brackets). Only the linked backend
+/// answers; on the executable backend it is `Unavailable`.
+pub fn set_default_identity(identity: &Identity) -> Result<(), Error> {
+    backend::set_default_identity(identity)
+}
+
+/// Clones the Git repository at `url` into `dir`, which must not exist. `identity` is written into
+/// the clone's configuration as the name and email of its commits. Without one nothing is written,
+/// so the clone follows `default_identity`, and a clone is refused when there is no default. A
+/// clone that fails leaves no directory behind. Takes no write lock. Asks the registered provider
+/// for credentials and host keys, and refuses an address that carries a password. Only the linked
+/// backend (Android and iOS) clones; on the executable backend it is `Unavailable`.
+pub fn clone(url: &str, dir: &Path, identity: Option<&Identity>) -> Result<(), Error> {
     backend::clone(url, dir, identity)
 }
 

@@ -85,6 +85,10 @@
     and zlib is found on the system or built from its crate. A system library that this build
     starts to need goes into the apt step and the dev shell, as the native-dependency rule in
     `AGENTS.md` says.
+  - A second step runs `cargo test -p rtmapp --features linked clone_tests`, which sets
+    repositories up from local remotes through the app's dialog. It names the tests because the
+    app's other tests are not known to pass on this backend; a module under another name would
+    run nothing and still pass.
   - The first run on a runner compiles libgit2 before the build cache holds it.
 - **PR title and issue links (RTM-219):** `pr-title.yml` (job `validate`) runs when a pull request
   against `main` or `releases/**` is opened, edited, pushed to or reopened.

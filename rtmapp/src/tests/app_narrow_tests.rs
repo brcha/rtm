@@ -317,6 +317,9 @@ fn settings_and_the_archive_settings_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-settings-fit");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
     set_mobile(&mut harness, mobile);
+    // On a phone the dialog also holds the commit identity.
+    harness.state_mut().own_identity = mobile;
+    harness.state_mut().identity = Some(None);
 
     open_settings(&mut harness);
     controls_across(&harness);
@@ -399,6 +402,103 @@ fn the_files_dialog_fits_a_narrow_window() {
         assert!(inside(&harness, button), "{button}");
     }
     assert!(inside(&harness, &long));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_repositorys_section_fits_a_narrow_window() {
+    let dir = temp_dir("ui-narrow-repo");
+    let repo = "a long repository name ".repeat(4).trim().to_owned();
+    let url = format!("https://example.com/{}.git", "a-long-path/".repeat(8));
+    let long = format!("{}.txt", "a long file name ".repeat(6));
+    std::fs::create_dir_all(dir.join("repos").join(&repo)).unwrap();
+    std::fs::write(dir.join("repos").join(&repo).join(&long), "").unwrap();
+    let entry_of_repo = crate::config::RepoEntry {
+        name: repo.clone(),
+        url: url.clone(),
+    };
+    let mut missing = entry_of_repo.clone();
+    missing.name = "gone".to_owned();
+    missing.url = "https://example.com/gone.git".to_owned();
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
+        config.repos = vec![entry_of_repo, missing]
+    });
+    harness.state_mut().mobile = true;
+    open_menu(&mut harness);
+    entry(&harness, "Files…").click();
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in [&repo, &url, &long] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    // The dialog is taller than the window and scrolls to its end.
+    harness.get_by_label("Done").scroll_to_me();
+    harness.run();
+    for label in ["Remove repository gone", "Add repository…", "Done"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+
+    // The question about a removal of a file, with long names.
+    let form = harness.state_mut().file_list.as_mut().unwrap();
+    form.removing = Some(crate::files::Removal::File {
+        repo: Some(repo.clone()),
+        name: long.clone(),
+        archive: Some(long.clone()),
+    });
+    harness.run();
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in ["Cancel", "Remove"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+
+    // The question about a removal, with its longest warning.
+    let form = harness.state_mut().file_list.as_mut().unwrap();
+    form.removing = Some(crate::files::Removal::Repository {
+        name: repo.clone(),
+        url: url.clone(),
+        unpushed: Some(Err("a long reason ".repeat(8))),
+    });
+    harness.run();
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in [&url, "Cancel", "Remove"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::without_a_default(None)]
+#[case::with_a_long_default(Some("a long commit name "))]
+fn the_setup_form_fits_a_narrow_window(#[case] default: Option<&str>) {
+    let dir = temp_dir("ui-narrow-setup");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    let app = harness.state_mut();
+    app.mobile = true;
+    app.own_identity = true;
+    app.identity = Some(default.map(|name| rtmsync::Identity {
+        name: name.repeat(4),
+        email: format!("{}@example.com", "a-long-address.".repeat(6)),
+    }));
+    app.file_list = Some(FilesForm::default());
+    app.setup = Some(crate::repos::SetupForm {
+        address: format!("https://example.com/{}.git", "a-long-path/".repeat(8)),
+        name: "a long repository name ".repeat(4),
+        error: Some("a long reason why it failed ".repeat(6)),
+        ..Default::default()
+    });
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in ["Add repository", "Clone", "Cancel"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    let typed = harness.query_by_role_and_label(Role::TextInput, "Commit email");
+    assert_eq!(typed.is_some(), default.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

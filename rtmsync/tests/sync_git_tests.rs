@@ -13,6 +13,10 @@ fn add(text: &str) -> Change {
     Change::Add(item(text))
 }
 
+fn removal(file: &Path) -> Change {
+    Change::Remove(file.to_path_buf())
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(dir)
@@ -794,7 +798,7 @@ fn a_clone_holds_the_remotes_file_and_syncs_back() {
     let dir = remote_and_clones("clone");
     let remote = dir.join("remote");
     let clone = dir.join("c");
-    rtmsync::clone(remote.to_str().unwrap(), &clone, &identity()).unwrap();
+    rtmsync::clone(remote.to_str().unwrap(), &clone, Some(&identity())).unwrap();
     let file = clone.join("sub/todo.txt");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
     assert_eq!(
@@ -824,7 +828,7 @@ fn a_failed_clone_leaves_no_directory() {
     let dir = scratch("failed clone");
     let clone = dir.join("c");
     let missing = dir.join("no such remote");
-    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, &identity());
+    let result = rtmsync::clone(missing.to_str().unwrap(), &clone, Some(&identity()));
     assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
     assert!(!clone.exists());
 }
@@ -838,12 +842,12 @@ fn a_clone_that_would_be_refused_creates_nothing() {
 
     let existing = dir.join("existing");
     std::fs::create_dir(&existing).unwrap();
-    assert!(rtmsync::clone(remote, &existing, &identity()).is_err());
+    assert!(rtmsync::clone(remote, &existing, Some(&identity())).is_err());
     assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0);
 
     let with_password = dir.join("with password");
     let address = "https://user:hunter2-secret@example.com/repo.git";
-    let Err(e) = rtmsync::clone(address, &with_password, &identity()) else {
+    let Err(e) = rtmsync::clone(address, &with_password, Some(&identity())) else {
         panic!("an address with a password is refused");
     };
     assert!(!e.to_string().contains("hunter2"), "{e}");
@@ -854,6 +858,8 @@ fn a_clone_that_would_be_refused_creates_nothing() {
 #[rstest]
 #[case::without_a_name("", "phone@example.com")]
 #[case::without_an_email("Phone User", "")]
+#[case::with_a_blank_name("  ", "phone@example.com")]
+#[case::with_angle_brackets("Phone User <phone@example.com>", "phone@example.com")]
 fn a_clone_without_a_full_identity_creates_nothing(#[case] name: &str, #[case] email: &str) {
     let dir = remote_and_clones("nameless clone");
     let remote = dir.join("remote");
@@ -862,7 +868,7 @@ fn a_clone_without_a_full_identity_creates_nothing(#[case] name: &str, #[case] e
         name: name.into(),
         email: email.into(),
     };
-    assert!(rtmsync::clone(remote.to_str().unwrap(), &nameless, &identity).is_err());
+    assert!(rtmsync::clone(remote.to_str().unwrap(), &nameless, Some(&identity)).is_err());
     assert!(!nameless.exists());
 }
 
@@ -873,7 +879,7 @@ fn empty_remote_and_clone(name: &str) -> PathBuf {
     git(&dir, &["init", "--quiet", "--bare", "remote"]);
     isolate(&dir.join("remote"), &dir);
     let remote = dir.join("remote");
-    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), &identity()).unwrap();
+    rtmsync::clone(remote.to_str().unwrap(), &dir.join("c"), Some(&identity())).unwrap();
     harden(&dir.join("c"), &dir);
     dir
 }
@@ -1167,16 +1173,106 @@ fn has_unpushed_follows_the_branch_and_its_upstream() {
 #[cfg(not(feature = "linked"))]
 fn the_executable_backend_does_not_clone_or_exit() {
     let dir = scratch("no clone");
-    let result = rtmsync::clone("/nowhere", &dir.join("c"), &identity());
+    let result = rtmsync::clone("/nowhere", &dir.join("c"), Some(&identity()));
     assert!(matches!(result, Err(Error::Unavailable(_))), "{result:?}");
     assert!(!dir.join("c").exists());
     let file = dir.join("todo.txt");
     let results = [
+        rtmsync::set_config_home(&dir).err(),
+        rtmsync::default_identity().err(),
+        rtmsync::set_default_identity(&identity()).err(),
         Vcs::Git.set_aside(&file, "side").err(),
         Vcs::Git.discard(&file).err(),
         Vcs::Git.has_unpushed(&file).err(),
+        Vcs::Git.commit_removal(&[&file], &removal(&file)).err(),
     ];
     for result in results {
         assert!(matches!(result, Some(Error::Unavailable(_))), "{result:?}");
     }
+}
+
+/// The paths of the last commit, each with what happened to it.
+#[cfg(feature = "linked")]
+fn last_commit(dir: &Path) -> String {
+    git(dir, &["show", "--name-status", "--format=%s", "HEAD"])
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_removal_is_committed_and_the_file_stays_on_the_disk() {
+    let dir = repo("removal");
+    let todo = dir.join("sub/todo.txt");
+    Vcs::Git.commit(&todo, &add("first")).unwrap();
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+
+    assert_eq!(last_commit(&dir), "rtm: remove todo.txt\n\nD\tsub/todo.txt");
+    assert!(todo.exists());
+    assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Untracked);
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn two_files_are_removed_in_one_commit_and_a_staged_change_stays() {
+    let dir = repo("removal of two");
+    let (todo, done) = (dir.join("sub/todo.txt"), dir.join("sub/done.txt"));
+    std::fs::write(&done, "x Done\n").unwrap();
+    Vcs::Git
+        .commit_files(&[&todo, &done], &add("first"))
+        .unwrap();
+    std::fs::write(dir.join("other.txt"), "staged\n").unwrap();
+    git(&dir, &["add", "other.txt"]);
+    // A file that is gone from the disk already leaves the repository too.
+    std::fs::remove_file(&done).unwrap();
+
+    Vcs::Git
+        .commit_removal(&[&todo, &done], &removal(&todo))
+        .unwrap();
+
+    assert_eq!(
+        last_commit(&dir),
+        "rtm: remove todo.txt\n\nD\tsub/done.txt\nD\tsub/todo.txt"
+    );
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "other.txt");
+}
+
+#[rstest]
+#[case::with_commits(true)]
+#[case::without_one(false)]
+#[cfg(feature = "linked")]
+fn the_removal_of_an_untracked_file_commits_nothing(#[case] committed: bool) {
+    let dir = repo("removal untracked");
+    let todo = dir.join("sub/todo.txt");
+    if committed {
+        std::fs::write(dir.join("other.txt"), "first\n").unwrap();
+        Vcs::Git
+            .commit(&dir.join("other.txt"), &add("first"))
+            .unwrap();
+    }
+    let commits = || git(&dir, &["rev-list", "--count", "--all"]);
+    let before = commits();
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+
+    assert_eq!(commits(), before);
+    assert!(todo.exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_removal_reaches_the_remote_with_the_next_sync() {
+    let dir = remote_and_clones("removal synced");
+    let todo = dir.join("a/sub/todo.txt");
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+    Vcs::Git.sync(&todo).unwrap();
+
+    assert_eq!(
+        git(
+            &dir.join("remote"),
+            &["ls-tree", "-r", "--name-only", "HEAD"]
+        ),
+        ""
+    );
 }

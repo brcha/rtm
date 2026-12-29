@@ -26,6 +26,8 @@ default = ["update-check"]
 update-check = ["dep:rtmupdate"]
 # Runs the desktop build with `App::mobile` on, to try the phone's interface without a phone.
 force-mobile = []
+# Puts the phone's Git backend into a desktop build, for tests and trials; no package enables it.
+linked = ["rtmsync/linked"]
 
 # What Android does not build: the file dialogs, the MCP server, the stderr logger and the config
 # directory lookup.

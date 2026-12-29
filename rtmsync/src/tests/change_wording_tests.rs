@@ -132,6 +132,12 @@ fn track_names_the_file_without_its_directories() {
 }
 
 #[test]
+fn remove_names_the_file_without_its_directories() {
+    let change = Change::Remove(PathBuf::from("some/dir/todo.txt"));
+    assert_eq!(change.to_string(), "rtm: remove todo.txt");
+}
+
+#[test]
 fn an_item_prints_without_its_links_and_keeps_the_rest() {
     let line = format!("(B) 2026-12-01 Pay rent +home @bank due:2026-12-31 {UUID} {SUB}");
     assert_eq!(

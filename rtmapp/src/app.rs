@@ -21,13 +21,14 @@ use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
+use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
 use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
 use crate::update::{Notice, UpdateCheck};
-use rtmsync::State;
+use rtmsync::{Identity, State};
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
 /// push, 60 s each at most, and a little more.
@@ -89,6 +90,19 @@ pub struct App {
     archive_settings: Option<ArchiveForm>,
     /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
     file_list: Option<FilesForm>,
+    /// The repository setup under way, shown by the Files dialog in place of its list. It outlives
+    /// the dialog while its clone runs and after it failed.
+    setup: Option<SetupForm>,
+    /// The thread of `repos`, started with its first task.
+    background: Option<Background>,
+    /// The repository whose removal is under way.
+    removing_repo: Option<String>,
+    /// The repositories in which the removal of a file is under way.
+    removing_files: Vec<String>,
+    /// The default identity of the commits as last read; `None` until the first answer.
+    identity: Option<Option<Identity>>,
+    /// The app keeps the Git configuration the default identity is in.
+    own_identity: bool,
     /// The window is under `LOW_HEIGHT`, as of the last frame that acted on its height.
     low: bool,
     /// Whether the list of open files that stands in for the tab strip of a narrow window is open.
@@ -324,6 +338,12 @@ impl App {
             settings: None,
             archive_settings: None,
             file_list: None,
+            setup: None,
+            background: None,
+            removing_repo: None,
+            removing_files: Vec::new(),
+            identity: None,
+            own_identity: false,
             low: false,
             chooser: false,
             about: false,
@@ -356,6 +376,7 @@ impl App {
     pub fn with_platform(mut self, insets: Arc<Insets>, pasted: Arc<Pasted>) -> Self {
         self.insets = insets;
         self.pasted = pasted;
+        self.own_identity = true;
         self
     }
 
@@ -1466,10 +1487,22 @@ impl App {
         self.config_path.with_file_name("files")
     }
 
-    /// Lists the Files dialog's directory again, with the tab each file is open in.
-    fn read_files(&mut self) {
-        let dir = self.files_dir();
-        let rows = files::list(&dir)
+    /// Where the clones of the config's repositories live, one directory each.
+    fn repos_dir(&self) -> PathBuf {
+        self.config_path.with_file_name("repos")
+    }
+
+    /// The directory of one place in the Files dialog: a repository's clone, or `files`.
+    fn listed_dir(&self, repo: Option<&str>) -> PathBuf {
+        match repo {
+            Some(name) => self.repos_dir().join(name),
+            None => self.files_dir(),
+        }
+    }
+
+    /// The todo files in `dir`, each with the tab it is open in.
+    fn rows_of(&self, dir: &Path) -> Vec<files::Row> {
+        files::list(dir)
             .into_iter()
             .map(|name| {
                 let tab = resolve(&dir.join(&name)).ok().and_then(|path| {
@@ -1478,9 +1511,27 @@ impl App {
                 });
                 files::Row { name, tab }
             })
+            .collect()
+    }
+
+    /// Lists the Files dialog's directories again.
+    fn read_files(&mut self) {
+        let rows = self.rows_of(&self.files_dir());
+        let sections = (self.config.repos.iter())
+            .map(|repo| {
+                let dir = self.listed_dir(Some(&repo.name));
+                files::Section {
+                    name: repo.name.clone(),
+                    url: repo.url.clone(),
+                    rows: dir.is_dir().then(|| self.rows_of(&dir)),
+                    removing: self.removing_files.contains(&repo.name)
+                        || self.removing_repo.as_ref() == Some(&repo.name),
+                }
+            })
             .collect();
         if let Some(form) = &mut self.file_list {
             form.rows = rows;
+            form.sections = sections;
         }
     }
 
@@ -1490,22 +1541,21 @@ impl App {
         }
         match outcome {
             files::Outcome::Cancel => self.file_list = None,
-            files::Outcome::Open(name) => {
-                let path = self.files_dir().join(name);
+            files::Outcome::Open { repo, name } => {
+                let path = self.listed_dir(repo.as_deref()).join(name);
                 self.open_listed(&path);
             }
-            files::Outcome::Create => {
-                let Some(form) = &mut self.file_list else {
-                    return;
-                };
-                let name = match files::new_name(&form.name) {
+            files::Outcome::Create { repo, typed } => {
+                let name = match files::new_name(&typed) {
                     Ok(name) => name,
                     Err(e) => {
-                        form.error = Some(e);
+                        if let Some(form) = &mut self.file_list {
+                            form.error = Some(e);
+                        }
                         return;
                     }
                 };
-                let path = self.files_dir().join(name);
+                let path = self.listed_dir(repo.as_deref()).join(name);
                 match files::create(&path) {
                     Ok(()) => self.open_listed(&path),
                     Err(e) => {
@@ -1528,45 +1578,279 @@ impl App {
                     form.error = error;
                 }
             }
-            files::Outcome::AskRemove(name) => {
-                let archive = files::archive_of(&self.files_dir(), &name);
+            files::Outcome::AskRemove { repo, name } => {
+                let archive = files::archive_of(&self.listed_dir(repo.as_deref()), &name);
                 let archive = archive.exists().then(|| file_name_of(&archive));
                 if let Some(form) = &mut self.file_list {
-                    form.removing = Some(files::Removal { name, archive });
+                    form.removing = Some(files::Removal::File {
+                        repo,
+                        name,
+                        archive,
+                    });
                 }
             }
-            files::Outcome::Remove => self.remove_file(),
+            files::Outcome::AskRemoveRepository(name) => self.ask_remove_repository(name),
+            files::Outcome::Remove => {
+                match (self.file_list.as_mut()).and_then(|form| form.removing.take()) {
+                    Some(files::Removal::File {
+                        repo: None, name, ..
+                    }) => self.remove_file(&name),
+                    Some(files::Removal::File {
+                        repo: Some(repo),
+                        name,
+                        ..
+                    }) => self.remove_repository_file(repo, name),
+                    Some(files::Removal::Repository { name, .. }) => self.remove_repository(name),
+                    None => {}
+                }
+            }
             files::Outcome::CancelRemove => {
                 if let Some(form) = &mut self.file_list {
                     form.removing = None;
                 }
             }
+            files::Outcome::AddRepository => self.setup = Some(SetupForm::default()),
+            files::Outcome::SetUpAgain(name) => {
+                let listed = self.config.repos.iter().find(|repo| repo.name == name);
+                if let Some(url) = listed.map(|repo| repo.url.clone()) {
+                    self.setup = Some(SetupForm::again(name, url));
+                }
+            }
+            files::Outcome::Clone => self.start_clone(),
+            files::Outcome::CancelSetup => self.setup = None,
         }
     }
 
-    /// Removes the file the Files dialog asked about, and its archive. Either way the list is read
-    /// again and a failure is shown in the dialog.
-    fn remove_file(&mut self) {
-        let removal = (self.file_list.as_mut()).and_then(|form| form.removing.take());
-        let Some(removal) = removal else {
+    /// Queues a task for the thread of `repos`, started if this is the first.
+    fn queue(&mut self, task: Task) {
+        let ctx = self.ctx.clone();
+        self.background
+            .get_or_insert_with(|| Background::start(ctx, self.locks.clone()))
+            .queue(task);
+    }
+
+    /// Queues the clone the setup form asks for, or says in the form why there can be none.
+    fn start_clone(&mut self) {
+        let repos_dir = self.repos_dir();
+        let Some(form) = &mut self.setup else {
             return;
         };
-        let error = self.delete_listed(&removal.name).err();
+        let task = if self.config_error.is_some() {
+            Err("The config could not be read, so the repository could not be saved.".to_owned())
+        } else {
+            let taken: Vec<&str> = (self.config.repos.iter())
+                .map(|repo| repo.name.as_str())
+                .collect();
+            let has_default = self.identity.as_ref().is_some_and(Option::is_some);
+            form.task(&repos_dir, &taken, has_default, self.own_identity)
+        };
+        match task {
+            Ok(task) => {
+                form.error = None;
+                form.cloning = true;
+                self.queue(task);
+            }
+            Err(e) => form.error = Some(e),
+        }
+    }
+
+    /// Gives the open Settings dialog the default identity, once it is read, where the app keeps
+    /// it. Fields that are there already keep what was typed.
+    fn fill_settings_identity(&mut self) {
+        if self.own_identity
+            && let Some(form) = &mut self.settings
+            && form.identity.is_none()
+            && let Some(default) = &self.identity
+        {
+            form.identity = Some(default.clone().unwrap_or(Identity {
+                name: String::new(),
+                email: String::new(),
+            }));
+        }
+    }
+
+    /// Applies the answers of the thread of `repos`.
+    fn background_results(&mut self) {
+        let answers = self.background.as_ref().map(Background::poll);
+        for answer in answers.unwrap_or_default() {
+            match answer {
+                Answer::Identity(identity) => {
+                    self.identity = Some(identity);
+                    self.fill_settings_identity();
+                }
+                Answer::IdentityNotSaved(e) => {
+                    self.error = Some(format!("Could not save the name and email: {e}"));
+                }
+                Answer::Cloned {
+                    name,
+                    url,
+                    result: Ok(()),
+                } => {
+                    self.setup = None;
+                    self.config.add_repo(name, url);
+                    self.save_config();
+                    self.read_files();
+                    // Set only when the save failed; the dialog's backdrop covers the app line.
+                    if let Some(form) = &mut self.file_list {
+                        form.error = self.error.take();
+                    }
+                }
+                Answer::Cloned {
+                    name,
+                    result: Err(e),
+                    ..
+                } => {
+                    // With the dialog closed the app line says it; the form keeps it too.
+                    if self.file_list.is_none() {
+                        self.error = Some(format!("Could not set up {name}: {e}"));
+                    }
+                    if let Some(form) = &mut self.setup {
+                        form.cloning = false;
+                        form.error = Some(e);
+                    }
+                }
+                Answer::Unpushed { name, result } => {
+                    if let Some(files::Removal::Repository {
+                        name: asked,
+                        unpushed,
+                        ..
+                    }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
+                        && *asked == name
+                    {
+                        *unpushed = Some(result);
+                    }
+                }
+                Answer::Removed { name, result } => {
+                    self.removing_repo = None;
+                    let error = match result {
+                        Ok(()) => {
+                            self.config.remove_repo(&name);
+                            self.save_config();
+                            // Set only when the save failed.
+                            self.error.take()
+                        }
+                        Err(e) => Some(format!("Could not remove {name}: {e}")),
+                    };
+                    self.removal_done(error);
+                }
+                Answer::FileRemoved { name, file, result } => {
+                    self.removing_files.retain(|repo| *repo != name);
+                    self.removal_done(match result {
+                        Ok(None) => None,
+                        Ok(Some(e)) => Some(format!(
+                            "{file} was removed from {name}, but not synced: {e}"
+                        )),
+                        Err(e) => Some(e),
+                    });
+                    // The sync may have changed open files of the clone.
+                    self.reload_changed();
+                }
+            }
+        }
+    }
+
+    /// Lists the files again after a removal on the thread of `repos`, and shows why it, or the
+    /// sync after it, failed: in the dialog, or on the app line once that is closed.
+    fn removal_done(&mut self, error: Option<String>) {
+        self.read_files();
+        match &mut self.file_list {
+            Some(form) => form.error = error,
+            None => self.error = error.or(self.error.take()),
+        }
+    }
+
+    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
+    fn has_tab_in(&self, name: &str) -> bool {
+        let repos = self.repos_dir();
+        // The tabs hold resolved paths, and neither the clone nor `repos` need exist.
+        let resolved = repos.parent().and_then(|dir| resolve(dir).ok());
+        let resolved = resolved.map(|dir| dir.join("repos"));
+        [Some(repos), resolved].iter().flatten().any(|repos| {
+            let clone = repos.join(name);
+            self.files.iter().any(|file| file.path.starts_with(&clone))
+        })
+    }
+
+    /// Whether the repository `name` can be removed now: its tabs are closed, no closed file's
+    /// repository has a job outstanding, no other repository's removal is under way and none of its
+    /// files is being removed.
+    fn can_remove_repository(&self, name: &str) -> bool {
+        self.removing_repo.is_none()
+            && !self.removing_files.iter().any(|repo| repo == name)
+            && !self.closing.iter().any(Worker::busy)
+            && !self.has_tab_in(name)
+    }
+
+    /// Shows the question before a repository's removal and has its clone checked for commits that
+    /// would be lost. A clone that is not on the phone holds none.
+    fn ask_remove_repository(&mut self, name: String) {
+        let listed = self.config.repos.iter().find(|repo| repo.name == name);
+        let Some(url) = listed.map(|repo| repo.url.clone()) else {
+            return;
+        };
+        let dir = self.listed_dir(Some(&name));
+        let unpushed = (!dir.is_dir()).then_some(Ok(false));
+        if unpushed.is_none() {
+            self.queue(Task::CheckUnpushed {
+                name: name.clone(),
+                dir,
+            });
+        }
+        if let Some(form) = &mut self.file_list {
+            form.removing = Some(files::Removal::Repository {
+                name,
+                url,
+                unpushed,
+            });
+        }
+    }
+
+    /// Queues the deletion of the clone of the repository `name`; its entry leaves the config once
+    /// the clone is gone.
+    fn remove_repository(&mut self, name: String) {
+        // Again, as a tab may have come since the question was asked.
+        if !self.can_remove_repository(&name) {
+            return;
+        }
+        self.removing_repo = Some(name.clone());
+        let dir = self.listed_dir(Some(&name));
+        self.queue(Task::Remove { name, dir });
+    }
+
+    /// Queues the removal of the file `file` of the repository `name`, and its archive.
+    fn remove_repository_file(&mut self, name: String, file: String) {
+        let dir = self.listed_dir(Some(&name));
+        if self.has_tab(&dir.join(&file)) {
+            if let Some(form) = &mut self.file_list {
+                form.error = Some(format!("{file} is open; close its tab first."));
+            }
+            return;
+        }
+        self.removing_files.push(name.clone());
+        self.queue(Task::RemoveFile { name, dir, file });
+        self.read_files();
+    }
+
+    /// Whether the file at `path` has a tab.
+    fn has_tab(&self, path: &Path) -> bool {
+        resolve(path).is_ok_and(|path| self.files.iter().any(|file| file.resolves_to(&path)))
+    }
+
+    /// Removes the file `name` the Files dialog asked about, and its archive. Either way the list is
+    /// read again and a failure is shown in the dialog.
+    fn remove_file(&mut self, name: &str) {
+        let error = self.delete_listed(name).err();
         self.read_files();
         if let Some(form) = &mut self.file_list {
             form.error = error;
         }
     }
 
-    /// Deletes the file `name` of the Files dialog's directory under the write lock, its archive
-    /// first, so a failure between the two never leaves an archive nobody can reach. Both paths are
-    /// built from the directory and the names, never from a resolved path: a row replaced by a link
-    /// since the list was read must not lead out of the directory.
+    /// Deletes the file `name` of this phone and its archive under the write lock.
     fn delete_listed(&self, name: &str) -> Result<(), String> {
         let dir = self.files_dir();
         let path = dir.join(name);
-        let open = resolve(&path).is_ok_and(|path| self.files.iter().any(|f| f.resolves_to(&path)));
-        if open {
+        if self.has_tab(&path) {
             return Err(format!("{name} is open; close its tab first."));
         }
         todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
@@ -1575,14 +1859,7 @@ impl App {
             Ok(None) => return Err(format!("{name} is in use by another rtm program.")),
             Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
         };
-        let archive = files::archive_of(&dir, name);
-        match std::fs::remove_file(&archive) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{}: {e}", archive.display()));
-            }
-            _ => {}
-        }
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        files::delete(&dir, name)
     }
 
     /// Opens `path` for the Files dialog, which closes. A failure stays in the dialog's line: the
@@ -1880,6 +2157,14 @@ impl App {
         let rules = self.archive_rules();
         form.apply(&mut self.config);
         self.save_config();
+        if let Some(identity) = form.new_identity()
+            && self.identity.as_ref().and_then(Option::as_ref) != Some(&identity)
+        {
+            // Taken as written from now on, so a dialog opened meanwhile does not offer the old
+            // one; the thread answers with what is in force.
+            self.identity = Some(Some(identity.clone()));
+            self.queue(Task::WriteIdentity(identity));
+        }
         self.rearchive(&rules);
         if self.config.sync != sync {
             self.reconnect = true;
@@ -2006,13 +2291,22 @@ impl App {
             MenuAction::Files => {
                 self.file_list = Some(FilesForm::default());
                 self.read_files();
+                if self.identity.is_none() {
+                    self.queue(Task::ReadIdentity);
+                }
             }
             MenuAction::Archive => {
                 if let Some(path) = self.active.clone() {
                     self.archive(&path, Instant::now());
                 }
             }
-            MenuAction::Settings => self.settings = Some(SettingsForm::new(&self.config)),
+            MenuAction::Settings => {
+                self.settings = Some(SettingsForm::new(&self.config));
+                self.fill_settings_identity();
+                if self.own_identity && self.identity.is_none() {
+                    self.queue(Task::ReadIdentity);
+                }
+            }
             MenuAction::About => self.about = true,
             // Through the normal close, so the exit writes, commits and syncs.
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -3550,6 +3844,7 @@ impl eframe::App for App {
         }
         self.watch_files(ctx, Instant::now());
         self.sync_results();
+        self.background_results();
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -3888,14 +4183,21 @@ impl App {
                 None => {}
             }
         }
-        let closable: Vec<bool> = (self.file_list.iter().flat_map(|form| &form.rows))
-            .map(|row| {
-                let tab = row.tab.as_deref();
-                tab.is_some_and(|tab| self.files.iter().any(|f| f.is(tab) && self.can_close(f)))
-            })
+        let closable: Vec<PathBuf> = (self.files.iter())
+            .filter(|file| self.file_list.is_some() && self.can_close(file))
+            .map(|file| file.path.clone())
             .collect();
+        let removable: Vec<String> = (self.file_list.iter().flat_map(|form| &form.sections))
+            .filter(|section| self.can_remove_repository(&section.name))
+            .map(|section| section.name.clone())
+            .collect();
+        let setup = files::Setup {
+            form: self.setup.as_mut(),
+            default: self.identity.as_ref().map(Option::as_ref),
+            own_identity: self.own_identity,
+        };
         if let Some(form) = &mut self.file_list
-            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable)
+            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, &removable, setup)
         {
             self.files_outcome(outcome);
         }
@@ -4259,7 +4561,7 @@ fn open_session(config: &mut AppConfig) -> (Vec<OpenFile>, Option<PathBuf>) {
 /// while another rtm process holds it. A lock just released can look held for a moment, while a
 /// process another thread is starting (git, for a worker) still has the lock file open until it
 /// runs its program, so a few quick attempts are made.
-fn try_lock_briefly(locks: &LockDir, target: &Path) -> std::io::Result<Option<WriteLock>> {
+pub fn try_lock_briefly(locks: &LockDir, target: &Path) -> std::io::Result<Option<WriteLock>> {
     for _ in 0..10 {
         if let Some(lock) = locks.try_acquire(target)? {
             return Ok(Some(lock));
@@ -4544,7 +4846,8 @@ fn header(
                     }
                     match status {
                         Some(SyncStatus::Busy(name)) => {
-                            theme::spinner(ui, 16.0, name).on_hover_text(*name);
+                            theme::spinner(ui, 16.0, egui::Color32::WHITE, name)
+                                .on_hover_text(*name);
                         }
                         Some(SyncStatus::Text(status)) => {
                             // git's errors run to several lines; the first, cut to the room that
@@ -4577,7 +4880,7 @@ fn exit_overlay(ctx: &egui::Context) {
             ui.set_width(theme::fit_width(ctx, 420.0));
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.vertical_centered(|ui| {
-                theme::spinner(ui, 48.0, "Exiting");
+                theme::spinner(ui, 48.0, egui::Color32::WHITE, "Exiting");
                 ui.label(
                     RichText::new("Saving and syncing…")
                         .font(theme::bold(17.5))
@@ -5052,3 +5355,11 @@ mod touch_tests;
 #[cfg(test)]
 #[path = "tests/app_clipboard_tests.rs"]
 mod clipboard_tests;
+
+#[cfg(test)]
+#[path = "tests/app_repos_tests.rs"]
+mod repos_tests;
+
+#[cfg(all(test, feature = "linked"))]
+#[path = "tests/app_clone_tests.rs"]
+mod clone_tests;

@@ -1,7 +1,7 @@
 //! Colours, fonts and egui styling; see "Look" in `doc/rtmapp.md`.
 
 use eframe::egui::{
-    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, Theme, Ui,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke, Theme, Ui,
 };
 
 use egui::text::CCursorRange;
@@ -358,14 +358,11 @@ pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::
     response
 }
 
-/// A white spinner of `size` px, which suits the title bar: dark in both themes. Named `name` for
-/// assistive technology.
-pub fn spinner(ui: &mut Ui, size: f32, name: &str) -> egui::Response {
+/// A spinner of `size` px in `color`, named `name` for assistive technology.
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32, name: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, name));
-    egui::Spinner::new()
-        .color(Color32::WHITE)
-        .paint_at(ui, rect);
+    egui::Spinner::new().color(color).paint_at(ui, rect);
     response
 }
 
@@ -553,6 +550,29 @@ pub fn text_input(
         );
     }
     response
+}
+
+/// A text field under its title, which also names it to assistive technology.
+pub fn titled_input(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    text: &mut String,
+    hint: &str,
+) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(title).size(12.6).color(p.text));
+        let input = text_input(ui, p, text, hint, 10, p.focus);
+        let enabled = input.enabled();
+        input.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(enabled, "", text.as_str(), hint);
+            info.label = Some(title.to_owned());
+            info
+        });
+        input
+    })
+    .inner
 }
 
 /// Cut, Copy and Paste for the text field `response`, on a right click or a long press. Every text

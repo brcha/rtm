@@ -147,7 +147,12 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
         h.state_mut().ask_delete();
     });
     over_page(&dir, size, "settings", |h| {
-        h.state_mut().settings = Some(SettingsForm::new(&h.state().config))
+        let mut form = SettingsForm::new(&h.state().config);
+        form.identity = Some(rtmsync::Identity {
+            name: "Ann".to_owned(),
+            email: "ann@example.com".to_owned(),
+        });
+        h.state_mut().settings = Some(form);
     });
     over_page(&dir, size, "archive settings", |h| {
         let path = h.state().files[0].path.clone();
@@ -158,8 +163,39 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
         let listed = h.state().files_dir();
         std::fs::create_dir_all(&listed).unwrap();
         std::fs::write(listed.join("listed.txt"), "").unwrap();
+        let clone = h.state().repos_dir().join("work");
+        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::write(clone.join("cloned.txt"), "").unwrap();
+        h.state_mut().config.repos = ["work", "gone"]
+            .map(|name| crate::config::RepoEntry {
+                name: name.to_owned(),
+                url: format!("https://example.com/{name}.git"),
+            })
+            .to_vec();
+        h.state_mut().identity = Some(None);
         h.state_mut().file_list = Some(FilesForm::default());
         h.state_mut().read_files();
+    });
+    over_page(&dir, size, "repository removal question", |h| {
+        h.state_mut().file_list = Some(FilesForm {
+            removing: Some(crate::files::Removal::Repository {
+                name: "work".to_owned(),
+                url: "https://example.com/work.git".to_owned(),
+                unpushed: Some(Ok(true)),
+            }),
+            ..Default::default()
+        });
+    });
+    over_page(&dir, size, "setup form", |h| {
+        h.state_mut().identity = Some(Some(rtmsync::Identity {
+            name: "Ann".to_owned(),
+            email: "ann@example.com".to_owned(),
+        }));
+        h.state_mut().file_list = Some(FilesForm::default());
+        h.state_mut().setup = Some(crate::repos::SetupForm {
+            other_identity: true,
+            ..Default::default()
+        });
     });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,5 +1,6 @@
+use std::borrow::Cow;
 use std::fmt::{self, Display};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use todotxt::TodoItem;
 
@@ -33,11 +34,17 @@ pub enum Change {
     RemoveMissingParents,
     OutsideChanges,
     Track(PathBuf),
+    /// A todo file leaves the repository.
+    Remove(PathBuf),
 }
 
 /// The item's line, without the tags that link it to other items.
 fn line(item: &TodoItem) -> TodoItem {
     item.without_links()
+}
+
+fn name(file: &Path) -> Cow<'_, str> {
+    file.file_name().unwrap_or_default().to_string_lossy()
 }
 
 impl Display for Change {
@@ -60,11 +67,8 @@ impl Display for Change {
             Change::RemoveLinkCycles => f.write_str("rtm: remove link cycles"),
             Change::RemoveMissingParents => f.write_str("rtm: remove missing parents"),
             Change::OutsideChanges => f.write_str("rtm: commit outside changes"),
-            Change::Track(file) => write!(
-                f,
-                "rtm: track {}",
-                file.file_name().unwrap_or_default().to_string_lossy()
-            ),
+            Change::Track(file) => write!(f, "rtm: track {}", name(file)),
+            Change::Remove(file) => write!(f, "rtm: remove {}", name(file)),
         }
     }
 }
