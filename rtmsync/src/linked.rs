@@ -6,7 +6,7 @@ use std::sync::{Once, OnceLock};
 
 use git2::build::{CheckoutBuilder, RepoBuilder};
 use git2::{
-    Branch, CertificateCheckStatus, Config, ConfigLevel, Cred, CredentialType, ErrorClass,
+    Branch, CertificateCheckStatus, Commit, Config, ConfigLevel, Cred, CredentialType, ErrorClass,
     ErrorCode, FetchOptions, Index, Oid, PushOptions, RebaseOptions, RemoteCallbacks, Repository,
     RepositoryState, Signature, Status, Tree,
 };
@@ -389,11 +389,7 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
         index.write()?;
         // The commit's tree is HEAD's with these files replaced, built apart from the repository's
         // index so that other staged changes stay staged and uncommitted.
-        let parent = match repository.head() {
-            Ok(head) => Some(head.peel_to_commit()?),
-            Err(e) if e.code() == ErrorCode::UnbornBranch => None,
-            Err(e) => return Err(e.into()),
-        };
+        let parent = head_commit(repository)?;
         let mut replaced = Index::new()?;
         if let Some(parent) = &parent {
             replaced.read_tree(&parent.tree()?)?;
@@ -405,21 +401,68 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
             replaced.add(&entry)?;
         }
         let tree = replaced.write_tree_to(repository)?;
-        if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
-            return Ok(());
+        commit_tree(repository, parent.as_ref(), tree, message)
+    })
+}
+
+pub(crate) fn commit_removal(vcs: Vcs, files: &[&Path], message: &str) -> Result<(), Error> {
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    with_repository(vcs, first, |repository, _| {
+        let parent = head_commit(repository)?;
+        let mut index = repository.index()?;
+        // HEAD's tree without these files, built apart from the repository's index as for a commit
+        // of files.
+        let mut rest = Index::new()?;
+        if let Some(parent) = &parent {
+            rest.read_tree(&parent.tree()?)?;
         }
-        let signature = repository.signature()?;
-        let parents: Vec<_> = parent.iter().collect();
-        repository.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            &git2::message_prettify(message, None)?,
-            &repository.find_tree(tree)?,
-            &parents,
-        )?;
+        for file in files {
+            let path = relative(repository, file)?;
+            rest.remove_path(&path)?;
+            index.remove_path(&path)?;
+        }
+        if let Some(parent) = &parent {
+            let tree = rest.write_tree_to(repository)?;
+            commit_tree(repository, Some(parent), tree, message)?;
+        }
+        // After the commit, so that a commit that failed leaves the files tracked.
+        index.write()?;
         Ok(())
     })
+}
+
+/// The commit `HEAD` is at; `None` on a branch without one.
+fn head_commit(repository: &Repository) -> Result<Option<Commit<'_>>, LinkedError> {
+    match repository.head() {
+        Ok(head) => Ok(Some(head.peel_to_commit()?)),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Commits `tree` on `HEAD`, whose commit `parent` is, unless it is the parent's own tree.
+fn commit_tree(
+    repository: &Repository,
+    parent: Option<&Commit>,
+    tree: Oid,
+    message: &str,
+) -> Result<(), LinkedError> {
+    if parent.is_some_and(|parent| parent.tree_id() == tree) {
+        return Ok(());
+    }
+    let signature = repository.signature()?;
+    let parents: Vec<_> = parent.into_iter().collect();
+    repository.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        &git2::message_prettify(message, None)?,
+        &repository.find_tree(tree)?,
+        &parents,
+    )?;
+    Ok(())
 }
 
 pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {

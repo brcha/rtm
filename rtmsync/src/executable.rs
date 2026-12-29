@@ -47,6 +47,10 @@ pub(crate) fn has_unpushed(_: Vcs, _: &Path) -> Result<bool, Error> {
     not_supported()
 }
 
+pub(crate) fn commit_removal(_: Vcs, _: &[&Path], _: &str) -> Result<(), Error> {
+    not_supported()
+}
+
 /// A failure to run an executable, with the details only a started program has.
 #[derive(Debug, thiserror::Error)]
 enum RunError {

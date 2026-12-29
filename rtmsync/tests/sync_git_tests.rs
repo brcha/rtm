@@ -13,6 +13,10 @@ fn add(text: &str) -> Change {
     Change::Add(item(text))
 }
 
+fn removal(file: &Path) -> Change {
+    Change::Remove(file.to_path_buf())
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(dir)
@@ -1180,8 +1184,95 @@ fn the_executable_backend_does_not_clone_or_exit() {
         Vcs::Git.set_aside(&file, "side").err(),
         Vcs::Git.discard(&file).err(),
         Vcs::Git.has_unpushed(&file).err(),
+        Vcs::Git.commit_removal(&[&file], &removal(&file)).err(),
     ];
     for result in results {
         assert!(matches!(result, Some(Error::Unavailable(_))), "{result:?}");
     }
+}
+
+/// The paths of the last commit, each with what happened to it.
+#[cfg(feature = "linked")]
+fn last_commit(dir: &Path) -> String {
+    git(dir, &["show", "--name-status", "--format=%s", "HEAD"])
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_removal_is_committed_and_the_file_stays_on_the_disk() {
+    let dir = repo("removal");
+    let todo = dir.join("sub/todo.txt");
+    Vcs::Git.commit(&todo, &add("first")).unwrap();
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+
+    assert_eq!(last_commit(&dir), "rtm: remove todo.txt\n\nD\tsub/todo.txt");
+    assert!(todo.exists());
+    assert_eq!(Vcs::Git.state(&todo).unwrap(), State::Untracked);
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn two_files_are_removed_in_one_commit_and_a_staged_change_stays() {
+    let dir = repo("removal of two");
+    let (todo, done) = (dir.join("sub/todo.txt"), dir.join("sub/done.txt"));
+    std::fs::write(&done, "x Done\n").unwrap();
+    Vcs::Git
+        .commit_files(&[&todo, &done], &add("first"))
+        .unwrap();
+    std::fs::write(dir.join("other.txt"), "staged\n").unwrap();
+    git(&dir, &["add", "other.txt"]);
+    // A file that is gone from the disk already leaves the repository too.
+    std::fs::remove_file(&done).unwrap();
+
+    Vcs::Git
+        .commit_removal(&[&todo, &done], &removal(&todo))
+        .unwrap();
+
+    assert_eq!(
+        last_commit(&dir),
+        "rtm: remove todo.txt\n\nD\tsub/done.txt\nD\tsub/todo.txt"
+    );
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]), "other.txt");
+}
+
+#[rstest]
+#[case::with_commits(true)]
+#[case::without_one(false)]
+#[cfg(feature = "linked")]
+fn the_removal_of_an_untracked_file_commits_nothing(#[case] committed: bool) {
+    let dir = repo("removal untracked");
+    let todo = dir.join("sub/todo.txt");
+    if committed {
+        std::fs::write(dir.join("other.txt"), "first\n").unwrap();
+        Vcs::Git
+            .commit(&dir.join("other.txt"), &add("first"))
+            .unwrap();
+    }
+    let commits = || git(&dir, &["rev-list", "--count", "--all"]);
+    let before = commits();
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+
+    assert_eq!(commits(), before);
+    assert!(todo.exists());
+}
+
+#[test]
+#[cfg(feature = "linked")]
+fn a_removal_reaches_the_remote_with_the_next_sync() {
+    let dir = remote_and_clones("removal synced");
+    let todo = dir.join("a/sub/todo.txt");
+
+    Vcs::Git.commit_removal(&[&todo], &removal(&todo)).unwrap();
+    Vcs::Git.sync(&todo).unwrap();
+
+    assert_eq!(
+        git(
+            &dir.join("remote"),
+            &["ls-tree", "-r", "--name-only", "HEAD"]
+        ),
+        ""
+    );
 }

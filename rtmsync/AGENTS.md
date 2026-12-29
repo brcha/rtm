@@ -10,7 +10,7 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - Linked sync writes nothing on a conflict (histories with no common commit are one) or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
 - The `Access` provider answers for credentials and SSH host keys; `rtmsync` stores and logs neither, and `Credentials` never derives `Debug`.
 - A linked operation refuses the second credential request, answers a host key with accept or an error (never passthrough) and any other certificate with passthrough (never accept); the host-key callback is set for non-`http(s)://` remotes only, so that libgit2 reports a bad TLS certificate by its own code.
-- `set_config_home`, `default_identity`, `set_default_identity`, `clone`, `set_aside`, `discard` and `has_unpushed` work on the linked backend only, and the executable backend returns `Unavailable`; `clone` takes no lock, and refuses an address that carries a password and an existing directory.
+- `set_config_home`, `default_identity`, `set_default_identity`, `clone`, `set_aside`, `discard`, `has_unpushed` and `commit_removal` work on the linked backend only, and the executable backend returns `Unavailable`; `clone` takes no lock, and refuses an address that carries a password and an existing directory.
 - `set_config_home` makes one directory's `.gitconfig` the only Git configuration outside a clone and is called before the first linked operation; `set_default_identity` writes nowhere else.
 - The exits `set_aside` and `discard` never fetch: they reset to the upstream as the last sync fetched it, through the sync record, and `set_aside` resets only after the remote reported its side branch as accepted.
 - git2, libgit2-sys, libssh2-sys, openssl-sys and openssl-src have exact versions in `Cargo.toml`: bump them together, after reading their advisories.
@@ -22,7 +22,7 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - Parse only locale-independent output (porcelain v2, plain path lists); no `LC_ALL`.
 - The executable backend's pull and push run with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout, their stderr in a private temp file, not a pipe (ssh can outlive git and hold it open).
 - The executable backend retries a call failing on `index.lock` for about 3 s, never removes the lock and never aborts a stopped rebase.
-- A missing file's state is unreliable: callers skip the check, and rtm never commits a deletion.
+- A missing file's state is unreliable: callers skip the check, and only `commit_removal` commits a deletion.
 - Canonical Windows paths lose their `\\?\` prefix, which git refuses as a working directory.
 - `tests/sync_pijul_tests.rs` holds exactly one test, as it sets process-wide environment variables; it skips without `pijul` unless `RTM_REQUIRE_PIJUL` is set.
 - Pijul from 1.0.0-beta.15 signs only through an SSH agent, a stub on Windows, so it cannot record there; Windows CI uses the prebuilt beta.11 (pijul does not build under MSVC).

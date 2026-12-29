@@ -128,6 +128,14 @@ impl Vcs {
         backend::commit_files(self, files, &change.to_string())
     }
 
+    /// Commits the removal of `files` from their repository, in one commit worded by `change`, and
+    /// leaves the working directory alone. Files the repository does not track are left out, and
+    /// when none is tracked nothing is committed. Every file must be in the first one's repository.
+    /// Only the linked backend answers; on the executable backend it is `Unavailable`.
+    pub fn commit_removal(self, files: &[&Path], change: &Change) -> Result<(), Error> {
+        backend::commit_removal(self, files, &change.to_string())
+    }
+
     /// Syncs the repository holding `file` with its remote: pulls, then pushes if the pull applied
     /// cleanly. Git rebases local commits onto the remote. A pull that leaves conflicts is
     /// `Conflict`, and so is a rebase or merge already stopped, even with every path resolved; rtm
