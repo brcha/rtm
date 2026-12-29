@@ -176,6 +176,16 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
         h.state_mut().file_list = Some(FilesForm::default());
         h.state_mut().read_files();
     });
+    over_page(&dir, size, "repository removal question", |h| {
+        h.state_mut().file_list = Some(FilesForm {
+            removing: Some(crate::files::Removal::Repository {
+                name: "work".to_owned(),
+                url: "https://example.com/work.git".to_owned(),
+                unpushed: Some(Ok(true)),
+            }),
+            ..Default::default()
+        });
+    });
     over_page(&dir, size, "setup form", |h| {
         h.state_mut().identity = Some(Some(rtmsync::Identity {
             name: "Ann".to_owned(),

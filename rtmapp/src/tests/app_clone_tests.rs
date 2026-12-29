@@ -297,6 +297,66 @@ fn a_default_changed_in_settings_signs_the_next_commit_of_a_clone_that_uses_it()
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Sets the repository up, commits an item in its file and closes the tab, then asks to remove it.
+fn ask_after_a_commit(harness: &mut Harness<'_, App>, dir: &Path, pushed: bool) {
+    set_up(harness, &dir.join("remote"), Some(ANN));
+    open(harness, "todo.txt");
+    if !pushed {
+        std::fs::rename(dir.join("remote"), dir.join("moved away")).unwrap();
+    }
+    add_and_sync(harness, "Beta");
+    let path = harness.state().active.clone().unwrap();
+    harness.state_mut().close(&path);
+    settle(harness);
+    open_dialog(harness);
+    click(harness, "Remove repository remote");
+    wait_until(harness, |app| {
+        app.file_list.as_ref().is_some_and(|form| {
+            matches!(
+                form.removing,
+                Some(files::Removal::Repository {
+                    unpushed: Some(_),
+                    ..
+                })
+            )
+        })
+    });
+    harness.run_steps(2);
+}
+
+#[rstest]
+#[case::pushed(true)]
+#[case::never_pushed(false)]
+fn the_removal_warns_of_commits_never_pushed(#[case] pushed: bool) {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-unpushed", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+
+    ask_after_a_commit(&mut harness, &dir, pushed);
+
+    let warning = "It holds commits that were never pushed. They are lost with it.";
+    assert_eq!(harness.query_by_label(warning).is_none(), pushed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_removed_repository_leaves_the_remote_as_it_was() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-removed", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    ask_after_a_commit(&mut harness, &dir, true);
+    let remote_head = || git(&dir.join("remote"), &["rev-parse", "HEAD"]);
+    let before = remote_head();
+
+    click(&mut harness, "Remove");
+    wait_until(&mut harness, |app| app.removing_repo.is_none());
+
+    assert!(!harness.state().repos_dir().join("remote").exists());
+    assert!(harness.state().config.repos.is_empty());
+    assert_eq!(remote_head(), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
     let _home = config_home();

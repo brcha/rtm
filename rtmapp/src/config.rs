@@ -221,6 +221,10 @@ impl AppConfig {
         }
     }
 
+    pub fn remove_repo(&mut self, name: &str) {
+        self.repos.retain(|repo| repo.name != name);
+    }
+
     /// Adds `file` to the saved session, unless it is listed already.
     pub fn add_file(&mut self, file: &str) {
         if self.entry(Path::new(file)).is_none() {

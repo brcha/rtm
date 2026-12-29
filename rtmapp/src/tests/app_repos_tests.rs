@@ -333,3 +333,170 @@ fn the_setup_forms_buttons_follow_its_fields(#[case] cloning: bool, #[case] butt
     assert!((0.0..40.0).contains(&gap), "{gap} under the last field");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The clone of `name`, made by hand with one todo file.
+fn clone_by_hand(dir: &Path, name: &str) -> PathBuf {
+    let clone = dir.join("repos").join(name);
+    std::fs::create_dir_all(&clone).unwrap();
+    std::fs::write(clone.join("shared.txt"), "Alpha\n").unwrap();
+    clone
+}
+
+fn removable(harness: &Harness<'_, App>, repo: &str) -> bool {
+    let name = format!("Remove repository {repo}");
+    let button = harness.get_by_role_and_label(Role::Button, &name);
+    !button.accesskit_node().is_disabled()
+}
+
+/// Waits for the answer the question about a removal shows.
+fn wait_for_check(harness: &mut Harness<'_, App>) {
+    wait_until(harness, |app| {
+        app.file_list.as_ref().is_some_and(|form| {
+            !matches!(
+                form.removing,
+                Some(files::Removal::Repository { unpushed: None, .. })
+            )
+        })
+    });
+}
+
+fn wait_for_removal(harness: &mut Harness<'_, App>) {
+    wait_until(harness, |app| app.removing_repo.is_none());
+}
+
+#[rstest]
+#[case::of_a_clone(true)]
+#[case::of_a_missing_clone(false)]
+fn a_repository_with_a_file_in_a_tab_cannot_be_removed(#[case] cloned: bool) {
+    let dir = temp_dir("ui-repos-removable");
+    if cloned {
+        clone_by_hand(&dir, "work");
+    }
+    // A restored tab: of a missing clone it has no file to load.
+    let path = resolve(&dir).unwrap().join("repos/work/shared.txt");
+    let mut harness = harness(&dir, "Alpha\n", |config| {
+        config.repos = vec![entry_of("work"), entry_of("other")];
+        config.files.push(crate::config::FileEntry {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+    });
+    harness.state_mut().mobile = true;
+    harness.run();
+
+    open_dialog(&mut harness);
+
+    assert!(!removable(&harness, "work"));
+    assert!(removable(&harness, "other"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cancel_and_escape_keep_a_repository() {
+    let dir = temp_dir("ui-repos-remove-cancel");
+    let clone = clone_by_hand(&dir, "work");
+    let mut harness = repos_harness(&dir, &["work"]);
+
+    click(&mut harness, "Remove repository work");
+    harness.get_by_label("Remove work?");
+    harness.get_by_label("https://example.com/work.git");
+    harness.get_by_label(
+        "The clone is deleted from this device. The remote repository is not touched.",
+    );
+    wait_for_check(&mut harness);
+    click(&mut harness, "Cancel");
+    harness.run();
+    click(&mut harness, "Remove repository work");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    harness.get_by_role_and_label(Role::TextInput, "File name in work");
+    assert!(clone.join("shared.txt").exists());
+    assert_eq!(harness.state().config.repos.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::of_a_clone(true)]
+#[case::of_a_missing_clone(false)]
+fn remove_takes_the_clone_and_its_entry_away(#[case] cloned: bool) {
+    let dir = temp_dir("ui-repos-remove");
+    let clone = dir.join("repos").join("work");
+    if cloned {
+        clone_by_hand(&dir, "work");
+    }
+    let mut harness = repos_harness(&dir, &["work", "other"]);
+
+    click(&mut harness, "Remove repository work");
+    wait_for_check(&mut harness);
+    click(&mut harness, "Remove");
+    wait_for_removal(&mut harness);
+    harness.run();
+
+    assert!(!clone.exists());
+    assert_eq!(harness.state().config.repos, [entry_of("other")]);
+    let saved = AppConfig::load(&dir.join("config.toml")).unwrap();
+    assert_eq!(saved.repos, [entry_of("other")]);
+    assert!(harness.query_by_label("work").is_none());
+    assert!(harness.state().file_list.as_ref().unwrap().error.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_clone_is_not_followed() {
+    let dir = temp_dir("ui-repos-remove-link");
+    let target = dir.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("kept.txt"), "").unwrap();
+    std::fs::create_dir_all(dir.join("repos")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("repos").join("work")).unwrap();
+    let mut harness = repos_harness(&dir, &["work"]);
+
+    click(&mut harness, "Remove repository work");
+    wait_for_check(&mut harness);
+    click(&mut harness, "Remove");
+    wait_for_removal(&mut harness);
+
+    let form = harness.state().file_list.as_ref().unwrap();
+    let error = form.error.as_deref().unwrap();
+    assert!(error.starts_with("Could not remove work: "), "{error}");
+    assert!(target.join("kept.txt").exists());
+    assert_eq!(harness.state().config.repos.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The desktop's backend cannot tell whether commits were pushed.
+#[cfg(not(feature = "linked"))]
+#[test]
+fn a_repository_that_cannot_be_checked_says_so_before_its_removal() {
+    let dir = temp_dir("ui-repos-remove-unchecked");
+    clone_by_hand(&dir, "work");
+    let mut harness = repos_harness(&dir, &["work"]);
+
+    click(&mut harness, "Remove repository work");
+    wait_for_check(&mut harness);
+
+    harness.run_steps(2);
+    let warning = "It could not be checked for commits that were never pushed: ";
+    assert!(harness.query_by_label_contains(warning).is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_repository_cannot_be_removed_before_it_has_been_checked() {
+    let dir = temp_dir("ui-repos-remove-checking");
+    let mut harness = repos_harness(&dir, &["work"]);
+    let form = harness.state_mut().file_list.as_mut().unwrap();
+    form.removing = Some(files::Removal::Repository {
+        name: "work".to_owned(),
+        url: "https://example.com/work.git".to_owned(),
+        unpushed: None,
+    });
+    harness.run();
+
+    harness.get_by_label("Checking…");
+    let remove = harness.get_by_role_and_label(Role::Button, "Remove");
+    assert!(remove.accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -41,7 +41,7 @@ fn identities(task: Task) -> (Option<String>, Option<String>) {
             identity,
             ..
         } => (make_default.map(|i| i.name), identity.map(|i| i.name)),
-        Task::ReadIdentity | Task::WriteIdentity(_) => panic!("not a clone"),
+        _ => panic!("not a clone"),
     }
 }
 

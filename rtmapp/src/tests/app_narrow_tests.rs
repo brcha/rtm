@@ -430,7 +430,27 @@ fn a_repositorys_section_fits_a_narrow_window() {
 
     controls_across(&harness);
     floating_inside(&harness);
-    for label in [&repo, &url, &long, "Add repository…", "Done"] {
+    for label in [&repo, &url, &long] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    // The dialog is taller than the window and scrolls to its end.
+    harness.get_by_label("Done").scroll_to_me();
+    harness.run();
+    for label in ["Remove repository gone", "Add repository…", "Done"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+
+    // The question about a removal, with its longest warning.
+    let form = harness.state_mut().file_list.as_mut().unwrap();
+    form.removing = Some(crate::files::Removal::Repository {
+        name: repo.clone(),
+        url: url.clone(),
+        unpushed: Some(Err("a long reason ".repeat(8))),
+    });
+    harness.run();
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in [&url, "Cancel", "Remove"] {
         assert!(inside(&harness, label), "{label}");
     }
     let _ = std::fs::remove_dir_all(dir);

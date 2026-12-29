@@ -1,11 +1,13 @@
-//! Setting up a repository that the app clones itself: the setup form's state, the rules for a
-//! repository's name and the thread for the repository work that no open file's worker does.
+//! Setting up and removing a repository that the app clones itself: the setup form's state, the
+//! rules for a repository's name and the thread for the repository work that no open file's worker
+//! does.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
-use rtmsync::Identity;
+use rtmsync::{Identity, Vcs};
+use todotxt::LockDir;
 
 /// The setup form, from its opening until its clone succeeded or it is cancelled.
 #[derive(Debug, Default)]
@@ -121,6 +123,16 @@ pub enum Task {
         /// Written into the clone.
         identity: Option<Identity>,
     },
+    /// Asks whether the clone in `dir` holds commits that were never pushed.
+    CheckUnpushed {
+        name: String,
+        dir: PathBuf,
+    },
+    /// Deletes the clone in `dir`.
+    Remove {
+        name: String,
+        dir: PathBuf,
+    },
 }
 
 pub enum Answer {
@@ -131,6 +143,14 @@ pub enum Answer {
     Cloned {
         name: String,
         url: String,
+        result: Result<(), String>,
+    },
+    Unpushed {
+        name: String,
+        result: Result<bool, String>,
+    },
+    Removed {
+        name: String,
         result: Result<(), String>,
     },
 }
@@ -144,12 +164,12 @@ pub struct Background {
 impl Background {
     /// Starts the thread. It asks `ctx` to repaint after each task, so the app picks the answers
     /// up without waiting for input.
-    pub fn start(ctx: egui::Context) -> Background {
+    pub fn start(ctx: egui::Context, locks: LockDir) -> Background {
         let (tasks, task_rx) = mpsc::channel();
         let (answer_tx, answers) = mpsc::channel();
         std::thread::spawn(move || {
             for task in task_rx {
-                run(task, &answer_tx);
+                run(task, &locks, &answer_tx);
                 ctx.request_repaint();
             }
         });
@@ -166,7 +186,7 @@ impl Background {
     }
 }
 
-fn run(task: Task, answers: &Sender<Answer>) {
+fn run(task: Task, locks: &LockDir, answers: &Sender<Answer>) {
     let answer = match task {
         Task::ReadIdentity => read_identity(),
         Task::WriteIdentity(identity) => match rtmsync::set_default_identity(&identity) {
@@ -193,8 +213,47 @@ fn run(task: Task, answers: &Sender<Answer>) {
                 .map_err(|e: rtmsync::Error| e.to_string());
             Answer::Cloned { name, url, result }
         }
+        Task::CheckUnpushed { name, dir } => {
+            let result = locked(locks, &dir, || {
+                (Vcs::Git.has_unpushed(&dir.join(ANY_FILE))).map_err(|e| e.to_string())
+            });
+            Answer::Unpushed { name, result }
+        }
+        Task::Remove { name, dir } => Answer::Removed {
+            name,
+            result: remove_clone(locks, &dir),
+        },
     };
     let _ = answers.send(answer);
+}
+
+/// A path in a clone, which need not exist: the library finds a repository by one of its files.
+const ANY_FILE: &str = "todo.txt";
+
+/// Runs `work` under the write lock on the clone in `dir`, which every writer of its files takes.
+fn locked<T>(
+    locks: &LockDir,
+    dir: &Path,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = locks
+        .acquire(&rtmsync::lock_target(&dir.join(ANY_FILE)))
+        .map_err(|e| format!("Cannot lock {}: {e}", dir.display()))?;
+    work()
+}
+
+/// Deletes the clone in `dir`, a link never. A clone that is not there is removed already.
+fn remove_clone(locks: &LockDir, dir: &Path) -> Result<(), String> {
+    // A missing directory cannot be locked.
+    if let Err(e) = std::fs::symlink_metadata(dir)
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return Ok(());
+    }
+    locked(locks, dir, || {
+        todotxt::refuse_symlink(dir).map_err(|e| e.to_string())?;
+        std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    })
 }
 
 fn read_identity() -> Answer {

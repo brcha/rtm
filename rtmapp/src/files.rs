@@ -1,7 +1,8 @@
 //! The Files dialog of a platform without file dialogs: it lists the todo files on this phone and
 //! those of each repository's clone, opens one, creates one by name, closes the tab of an open one
-//! and removes one on this phone that is not open. It holds the form that sets a repository up.
-//! Also the rules for the names of the files.
+//! and removes one on this phone that is not open. It holds the form that sets a repository up and
+//! the questions before a file or a repository is removed. Also the rules for the names of the
+//! files.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -32,7 +33,9 @@ pub enum Outcome {
     CloseTab(PathBuf),
     /// Ask before removing the file of this name.
     AskRemove(String),
-    /// Remove the file the question names.
+    /// Ask before removing the repository of this name.
+    AskRemoveRepository(String),
+    /// Remove what the question names.
     Remove,
     /// Drop the question about a removal.
     CancelRemove,
@@ -64,11 +67,21 @@ pub struct Row {
     pub tab: Option<PathBuf>,
 }
 
-/// The file a removal is being confirmed for.
-pub struct Removal {
-    pub name: String,
-    /// The name of its archive, when the archive exists.
-    pub archive: Option<String>,
+/// What a removal is being confirmed for.
+pub enum Removal {
+    /// A file on this phone.
+    File {
+        name: String,
+        /// The name of its archive, when the archive exists.
+        archive: Option<String>,
+    },
+    Repository {
+        name: String,
+        url: String,
+        /// Whether the clone holds commits that were never pushed, or why that could not be told;
+        /// `None` while it is checked.
+        unpushed: Option<Result<bool, String>>,
+    },
 }
 
 /// The files of one repository's clone.
@@ -173,18 +186,20 @@ pub fn archive_of(dir: &Path, name: &str) -> PathBuf {
 
 /// The modal, framed like the archive dialog. Escape and a click on the backdrop close it, or
 /// drop the question about a removal or a setup form that is not cloning. `closable` holds the
-/// paths of the tabs that can be closed now.
+/// paths of the tabs that can be closed now, `removable` the names of the repositories that can be
+/// removed now.
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
     form: &mut FilesForm,
     closable: &[PathBuf],
+    removable: &[String],
     setup: Setup,
 ) -> Option<Outcome> {
     let mut outcome = None;
     let cancellable = setup.form.as_ref().is_some_and(|form| !form.cloning);
     let modal = theme::dialog(ctx, p, "files-dialog", 452.0, |ui| {
-        outcome = form_ui(ui, p, form, closable, setup);
+        outcome = form_ui(ui, p, form, closable, removable, setup);
     });
     if modal.should_close() {
         outcome = Some(if form.removing.is_some() {
@@ -198,28 +213,61 @@ pub fn show(
     outcome
 }
 
-/// The question about a removal, in place of the field and the list.
+/// The question about a removal, in place of the list.
 fn question_ui(ui: &mut Ui, p: &Palette, removal: &Removal) -> Option<Outcome> {
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+    let (Removal::File { name, .. } | Removal::Repository { name, .. }) = removal;
     ui.label(
-        RichText::new(format!("Remove {}?", removal.name))
+        RichText::new(format!("Remove {name}?"))
             .font(theme::bold(17.5))
             .color(p.text),
     );
-    let text = match &removal.archive {
-        Some(archive) => format!(
-            "The file and its archive, {archive}, are deleted from this device. This cannot be \
-             undone."
-        ),
-        None => "The file is deleted from this device. This cannot be undone.".to_owned(),
-    };
-    ui.label(RichText::new(text).size(13.3).color(p.muted));
+    let muted = |text: &str| RichText::new(text).size(13.3).color(p.muted);
+    // A removal of a repository waits for the check of what would be lost with it.
+    let mut checked = true;
+    match removal {
+        Removal::File { archive, .. } => {
+            let text = match archive {
+                Some(archive) => format!(
+                    "The file and its archive, {archive}, are deleted from this device. This cannot \
+                     be undone."
+                ),
+                None => "The file is deleted from this device. This cannot be undone.".to_owned(),
+            };
+            ui.label(muted(&text));
+        }
+        Removal::Repository { url, unpushed, .. } => {
+            ui.label(muted(url));
+            ui.label(muted(
+                "The clone is deleted from this device. The remote repository is not touched.",
+            ));
+            let warning = match unpushed {
+                None => {
+                    checked = false;
+                    ui.label(muted("Checking…"));
+                    None
+                }
+                Some(Ok(false)) => None,
+                Some(Ok(true)) => Some(
+                    "It holds commits that were never pushed. They are lost with it.".to_owned(),
+                ),
+                Some(Err(e)) => Some(format!(
+                    "It could not be checked for commits that were never pushed: {e}"
+                )),
+            };
+            if let Some(warning) = warning {
+                ui.label(RichText::new(warning).size(13.3).color(p.due));
+            }
+        }
+    }
     ui.add_space(8.0);
     let mut outcome = None;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         // The question shifts Remove under where the row's button was, so the second click of a
         // double-click on that button must not confirm.
-        let remove = theme::danger_button(ui, "Remove");
+        let remove = ui
+            .add_enabled_ui(checked, |ui| theme::danger_button(ui, "Remove"))
+            .inner;
         if remove.clicked() && !remove.double_clicked() {
             outcome = Some(Outcome::Remove);
         }
@@ -235,6 +283,7 @@ fn form_ui(
     p: &Palette,
     form: &mut FilesForm,
     closable: &[PathBuf],
+    removable: &[String],
     setup: Setup,
 ) -> Option<Outcome> {
     if let Some(removal) = &form.removing {
@@ -272,40 +321,48 @@ fn form_ui(
             let url = RichText::new(&section.url).size(13.3).color(p.muted);
             ui.add(Label::new(url).truncate());
         });
-        let Some(rows) = &section.rows else {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.label(RichText::new("Not on this phone").color(p.muted));
-                let button = ui
-                    .add_enabled_ui(can_set_up, |ui| theme::secondary_button(ui, "Set up again"))
-                    .inner;
-                let name = format!("Set up {} again", section.name);
-                button.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, can_set_up, &name)
+        match &section.rows {
+            None => {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new("Not on this phone").color(p.muted));
+                    let name = format!("Set up {} again", section.name);
+                    if section_button(ui, "Set up again", &name, can_set_up) {
+                        outcome = Some(Outcome::SetUpAgain(section.name.clone()));
+                    }
                 });
-                if button.clicked() {
-                    outcome = Some(Outcome::SetUpAgain(section.name.clone()));
+            }
+            Some(rows) => {
+                let repo = section.name.as_str();
+                let typed = form.names.entry(section.name.clone()).or_default();
+                let (field, button) = (format!("File name in {repo}"), format!("Create in {repo}"));
+                // By the repository, not by position: the error line above comes and goes, and the
+                // field keeps its focus.
+                let stable =
+                    egui::UiBuilder::new().scope_id(egui::Id::unique(("files-repository", repo)));
+                let asked =
+                    ui.scope_builder(stable, |ui| name_field(ui, p, typed, &field, &button));
+                if asked.inner {
+                    outcome = Some(Outcome::Create {
+                        repo: Some(section.name.clone()),
+                        typed: typed.clone(),
+                    });
                 }
-            });
-            continue;
-        };
-        let repo = section.name.as_str();
-        let typed = form.names.entry(section.name.clone()).or_default();
-        let (field, button) = (format!("File name in {repo}"), format!("Create in {repo}"));
-        // By the repository, not by position: the error line above comes and goes, and the field
-        // keeps its focus.
-        let stable = egui::UiBuilder::new().scope_id(egui::Id::unique(("files-repository", repo)));
-        let asked = ui.scope_builder(stable, |ui| name_field(ui, p, typed, &field, &button));
-        if asked.inner {
-            outcome = Some(Outcome::Create {
-                repo: Some(section.name.clone()),
-                typed: typed.clone(),
-            });
+                if rows.is_empty() {
+                    ui.label(RichText::new("No todo files yet.").color(p.muted));
+                }
+                outcome = rows_ui(ui, rows, Some(repo), closable).or(outcome);
+            }
         }
-        if rows.is_empty() {
-            ui.label(RichText::new("No todo files yet.").color(p.muted));
+        let name = format!("Remove repository {}", section.name);
+        if section_button(
+            ui,
+            "Remove repository",
+            &name,
+            removable.contains(&section.name),
+        ) {
+            outcome = Some(Outcome::AskRemoveRepository(section.name.clone()));
         }
-        outcome = rows_ui(ui, rows, Some(repo), closable).or(outcome);
     }
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         if theme::secondary_button(ui, "Done").clicked() {
@@ -387,6 +444,16 @@ fn setup_ui(
         });
     });
     outcome
+}
+
+/// A button of a repository's section, and whether it was clicked. `name` tells the sections apart
+/// to assistive technology.
+fn section_button(ui: &mut Ui, label: &str, name: &str, enabled: bool) -> bool {
+    let button = ui
+        .add_enabled_ui(enabled, |ui| theme::secondary_button(ui, label))
+        .inner;
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    button.clicked()
 }
 
 /// The title of one place's files.

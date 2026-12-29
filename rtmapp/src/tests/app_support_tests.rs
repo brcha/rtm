@@ -47,6 +47,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         file_list: None,
         setup: None,
         background: None,
+        removing_repo: None,
         identity: None,
         own_identity: false,
         low: false,

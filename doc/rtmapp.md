@@ -235,12 +235,16 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   `repos/<name>/`. Once there is one, the files above stand under "On this phone", and each
   repository follows under its name and address with the `.txt` files of its clone's top
   directory, by the same rules; a file is created there too. Such a file syncs as any file in a
-  repository does. It has a Close button while it is open and cannot be removed.
+  repository does. It has a Close button while it is open and cannot be removed by itself.
 - **Setting a repository up:** "Add repository…" in the Files dialog asks for an address and a
   name, which the address suggests, and clones in the background; closing the dialog does not stop
   the clone. A failed clone leaves nothing behind, and the form says why. The entry is written
   only after the clone succeeded. A repository that `config.toml` names but the app does not have,
   as after a restore, shows "Not on this phone" and "Set up again".
+- **Removing a repository:** "Remove repository" is offered while no file of the clone has a tab.
+  The question says that the clone is deleted from this device and that the remote is not touched,
+  and warns when the clone holds commits that were never pushed. The removal runs under the write
+  lock on the clone and then takes the entry out of `config.toml`.
 - **Commit identity:** the default name and email are Git configuration, never in `config.toml`.
   On Android the app keeps it in `.gitconfig` in its directory, the only Git configuration it
   reads outside a clone; the first setup asks for the name and email and writes them there, and

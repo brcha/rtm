@@ -95,6 +95,8 @@ pub struct App {
     setup: Option<SetupForm>,
     /// The thread of `repos`, started with its first task.
     background: Option<Background>,
+    /// The repository whose removal is under way.
+    removing_repo: Option<String>,
     /// The default identity of the commits as last read; `None` until the first answer.
     identity: Option<Option<Identity>>,
     /// The app keeps the Git configuration the default identity is in.
@@ -336,6 +338,7 @@ impl App {
             file_list: None,
             setup: None,
             background: None,
+            removing_repo: None,
             identity: None,
             own_identity: false,
             low: false,
@@ -1574,10 +1577,17 @@ impl App {
                 let archive = files::archive_of(&self.files_dir(), &name);
                 let archive = archive.exists().then(|| file_name_of(&archive));
                 if let Some(form) = &mut self.file_list {
-                    form.removing = Some(files::Removal { name, archive });
+                    form.removing = Some(files::Removal::File { name, archive });
                 }
             }
-            files::Outcome::Remove => self.remove_file(),
+            files::Outcome::AskRemoveRepository(name) => self.ask_remove_repository(name),
+            files::Outcome::Remove => {
+                match (self.file_list.as_mut()).and_then(|form| form.removing.take()) {
+                    Some(files::Removal::File { name, .. }) => self.remove_file(&name),
+                    Some(files::Removal::Repository { name, .. }) => self.remove_repository(name),
+                    None => {}
+                }
+            }
             files::Outcome::CancelRemove => {
                 if let Some(form) = &mut self.file_list {
                     form.removing = None;
@@ -1599,7 +1609,7 @@ impl App {
     fn queue(&mut self, task: Task) {
         let ctx = self.ctx.clone();
         self.background
-            .get_or_insert_with(|| Background::start(ctx))
+            .get_or_insert_with(|| Background::start(ctx, self.locks.clone()))
             .queue(task);
     }
 
@@ -1683,18 +1693,99 @@ impl App {
                         form.error = Some(e);
                     }
                 }
+                Answer::Unpushed { name, result } => {
+                    if let Some(files::Removal::Repository {
+                        name: asked,
+                        unpushed,
+                        ..
+                    }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
+                        && *asked == name
+                    {
+                        *unpushed = Some(result);
+                    }
+                }
+                Answer::Removed { name, result } => {
+                    self.removing_repo = None;
+                    let error = match result {
+                        Ok(()) => {
+                            self.config.remove_repo(&name);
+                            self.save_config();
+                            // Set only when the save failed.
+                            self.error.take()
+                        }
+                        Err(e) => Some(format!("Could not remove {name}: {e}")),
+                    };
+                    self.read_files();
+                    match &mut self.file_list {
+                        Some(form) => form.error = error,
+                        // With the dialog closed the app line says it.
+                        None => self.error = error.or(self.error.take()),
+                    }
+                }
             }
         }
     }
 
-    /// Removes the file the Files dialog asked about, and its archive. Either way the list is read
-    /// again and a failure is shown in the dialog.
-    fn remove_file(&mut self) {
-        let removal = (self.file_list.as_mut()).and_then(|form| form.removing.take());
-        let Some(removal) = removal else {
+    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
+    fn has_tab_in(&self, name: &str) -> bool {
+        let repos = self.repos_dir();
+        // The tabs hold resolved paths, and neither the clone nor `repos` need exist.
+        let resolved = repos.parent().and_then(|dir| resolve(dir).ok());
+        let resolved = resolved.map(|dir| dir.join("repos"));
+        [Some(repos), resolved].iter().flatten().any(|repos| {
+            let clone = repos.join(name);
+            self.files.iter().any(|file| file.path.starts_with(&clone))
+        })
+    }
+
+    /// Whether the repository `name` can be removed now: its tabs are closed, no closed file's
+    /// repository has a job outstanding and no other removal is under way.
+    fn can_remove_repository(&self, name: &str) -> bool {
+        self.removing_repo.is_none()
+            && !self.closing.iter().any(Worker::busy)
+            && !self.has_tab_in(name)
+    }
+
+    /// Shows the question before a repository's removal and has its clone checked for commits that
+    /// would be lost. A clone that is not on the phone holds none.
+    fn ask_remove_repository(&mut self, name: String) {
+        let listed = self.config.repos.iter().find(|repo| repo.name == name);
+        let Some(url) = listed.map(|repo| repo.url.clone()) else {
             return;
         };
-        let error = self.delete_listed(&removal.name).err();
+        let dir = self.listed_dir(Some(&name));
+        let unpushed = (!dir.is_dir()).then_some(Ok(false));
+        if unpushed.is_none() {
+            self.queue(Task::CheckUnpushed {
+                name: name.clone(),
+                dir,
+            });
+        }
+        if let Some(form) = &mut self.file_list {
+            form.removing = Some(files::Removal::Repository {
+                name,
+                url,
+                unpushed,
+            });
+        }
+    }
+
+    /// Queues the deletion of the clone of the repository `name`; its entry leaves the config once
+    /// the clone is gone.
+    fn remove_repository(&mut self, name: String) {
+        // Again, as a tab may have come since the question was asked.
+        if !self.can_remove_repository(&name) {
+            return;
+        }
+        self.removing_repo = Some(name.clone());
+        let dir = self.listed_dir(Some(&name));
+        self.queue(Task::Remove { name, dir });
+    }
+
+    /// Removes the file `name` the Files dialog asked about, and its archive. Either way the list is
+    /// read again and a failure is shown in the dialog.
+    fn remove_file(&mut self, name: &str) {
+        let error = self.delete_listed(name).err();
         self.read_files();
         if let Some(form) = &mut self.file_list {
             form.error = error;
@@ -4053,13 +4144,17 @@ impl App {
             .filter(|file| self.file_list.is_some() && self.can_close(file))
             .map(|file| file.path.clone())
             .collect();
+        let removable: Vec<String> = (self.file_list.iter().flat_map(|form| &form.sections))
+            .filter(|section| self.can_remove_repository(&section.name))
+            .map(|section| section.name.clone())
+            .collect();
         let setup = files::Setup {
             form: self.setup.as_mut(),
             default: self.identity.as_ref().map(Option::as_ref),
             own_identity: self.own_identity,
         };
         if let Some(form) = &mut self.file_list
-            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, setup)
+            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, &removable, setup)
         {
             self.files_outcome(outcome);
         }
