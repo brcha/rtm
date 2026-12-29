@@ -403,6 +403,34 @@ fn the_files_dialog_fits_a_narrow_window() {
 }
 
 #[test]
+fn a_repositorys_section_fits_a_narrow_window() {
+    let dir = temp_dir("ui-narrow-repo");
+    let repo = "a long repository name ".repeat(4).trim().to_owned();
+    let url = format!("https://example.com/{}.git", "a-long-path/".repeat(8));
+    let long = format!("{}.txt", "a long file name ".repeat(6));
+    std::fs::create_dir_all(dir.join("repos").join(&repo)).unwrap();
+    std::fs::write(dir.join("repos").join(&repo).join(&long), "").unwrap();
+    let entry_of_repo = crate::config::RepoEntry {
+        name: repo.clone(),
+        url: url.clone(),
+    };
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
+        config.repos = vec![entry_of_repo]
+    });
+    harness.state_mut().mobile = true;
+    open_menu(&mut harness);
+    entry(&harness, "Files…").click();
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in [&repo, &url, &long, "Done"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
     let dir = temp_dir("ui-narrow-remove");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});

@@ -219,9 +219,10 @@ platform, build tools and NDK the shell holds. Debug builds install as `com.brch
 named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 
 - **App directory:** the one Android reports at start, `/data/user/0/<application id>/files`. It
-  holds `config.toml` and `locks/`, and `files/` for the local todo files and their archives; the
-  repositories and credentials will add `repos/` and `creds/`. Nothing is created at start, and
-  `files/` appears with the first file: the first start shows "No file loaded." and a Files button.
+  holds `config.toml` and `locks/`, `files/` for the local todo files and their archives, and
+  `repos/` for the clones of the repositories; the credentials will add `creds/`. Nothing is
+  created at start, and `files/` appears with the first file: the first start shows "No file
+  loaded." and a Files button.
 - **Files:** the menu's "Files…", the tab strip's `+` (in a narrow window, the Files… button of the
   list of open files) and the start page's Files button open one dialog. It lists the `.txt` files
   of `files/`, opens one in a tab, and creates one by name:
@@ -230,6 +231,12 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   never created as todo files. A file that is open has a Close button, which only closes its tab; a
   file with no tab has a Remove button, which asks first and then deletes the file and its archive
   for good.
+- **Repositories:** each `[[repos]]` entry of `config.toml` (a `name` and a `url`) names a clone in
+  `repos/<name>/`. Once there is one, the files above stand under "On this phone", and each
+  repository follows under its name and address with the `.txt` files of its clone's top
+  directory, by the same rules; a file is created there too. Such a file syncs as any file in a
+  repository does. It has a Close button while it is open and cannot be removed. The app cannot
+  set a repository up yet.
 - **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
   activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
   its own. Android shows its own notice when the app pastes.

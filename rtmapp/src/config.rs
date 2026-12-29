@@ -38,10 +38,21 @@ pub struct AppConfig {
     /// `"system"`, `"dark"` or `"light"`: the colour theme. Anything else counts as system.
     pub theme: String,
     /// The saved session: the todo.txt files the app keeps; `file_name` names the active
-    /// one and stays for older versions, which ignore this list. Last, so the plain keys are
-    /// written before the tables.
+    /// one and stays for older versions, which ignore this list. The lists come last, so the
+    /// plain keys are written before the tables.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileEntry>,
+    /// The repositories the app keeps clones of, in `repos/` beside the config.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoEntry>,
+}
+
+/// One repository (`[[repos]]`): the name of its clone's directory and the address it came from.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RepoEntry {
+    pub name: String,
+    pub url: String,
 }
 
 /// One todo.txt of the saved session (`[[files]]`).
@@ -79,6 +90,7 @@ impl Default for AppConfig {
             archive_older_than_days: 30,
             theme: "system".to_owned(),
             files: Vec::new(),
+            repos: Vec::new(),
         }
     }
 }
@@ -114,12 +126,13 @@ impl AppConfig {
 
     /// Brings a config from an older version (or edited by one) into the list of files: an entry
     /// for `file_name` when it has none, and the top-level `vcs`, which an older version wrote for
-    /// `file_name`, moved into that entry. Entries without a path are dropped. Windows paths saved
-    /// in the verbatim form (`\\?\C:\…`) take the plain one, and an entry that then repeats an
+    /// `file_name`, moved into that entry. Entries without a path, and repositories without a
+    /// name, are dropped. Windows paths saved in the verbatim form (`\\?\C:\…`) take the plain one, and an entry that then repeats an
     /// earlier one is dropped.
     fn migrate(&mut self) {
         let plain = |path: &str| plain_path(Path::new(path)).to_string_lossy().into_owned();
         self.files.retain(|entry| !entry.path.is_empty());
+        self.repos.retain(|entry| !entry.name.is_empty());
         for entry in &mut self.files {
             entry.path = plain(&entry.path);
         }

@@ -158,6 +158,13 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
         let listed = h.state().files_dir();
         std::fs::create_dir_all(&listed).unwrap();
         std::fs::write(listed.join("listed.txt"), "").unwrap();
+        let clone = h.state().repos_dir().join("work");
+        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::write(clone.join("cloned.txt"), "").unwrap();
+        h.state_mut().config.repos = vec![crate::config::RepoEntry {
+            name: "work".to_owned(),
+            url: "https://example.com/work.git".to_owned(),
+        }];
         h.state_mut().file_list = Some(FilesForm::default());
         h.state_mut().read_files();
     });

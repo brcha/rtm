@@ -1466,10 +1466,22 @@ impl App {
         self.config_path.with_file_name("files")
     }
 
-    /// Lists the Files dialog's directory again, with the tab each file is open in.
-    fn read_files(&mut self) {
-        let dir = self.files_dir();
-        let rows = files::list(&dir)
+    /// Where the clones of the config's repositories live, one directory each.
+    fn repos_dir(&self) -> PathBuf {
+        self.config_path.with_file_name("repos")
+    }
+
+    /// The directory of one place in the Files dialog: a repository's clone, or `files`.
+    fn listed_dir(&self, repo: Option<&str>) -> PathBuf {
+        match repo {
+            Some(name) => self.repos_dir().join(name),
+            None => self.files_dir(),
+        }
+    }
+
+    /// The todo files in `dir`, each with the tab it is open in.
+    fn rows_of(&self, dir: &Path) -> Vec<files::Row> {
+        files::list(dir)
             .into_iter()
             .map(|name| {
                 let tab = resolve(&dir.join(&name)).ok().and_then(|path| {
@@ -1478,9 +1490,25 @@ impl App {
                 });
                 files::Row { name, tab }
             })
+            .collect()
+    }
+
+    /// Lists the Files dialog's directories again.
+    fn read_files(&mut self) {
+        let rows = self.rows_of(&self.files_dir());
+        let sections = (self.config.repos.iter())
+            .map(|repo| {
+                let dir = self.listed_dir(Some(&repo.name));
+                files::Section {
+                    name: repo.name.clone(),
+                    url: repo.url.clone(),
+                    rows: dir.is_dir().then(|| self.rows_of(&dir)),
+                }
+            })
             .collect();
         if let Some(form) = &mut self.file_list {
             form.rows = rows;
+            form.sections = sections;
         }
     }
 
@@ -1490,22 +1518,21 @@ impl App {
         }
         match outcome {
             files::Outcome::Cancel => self.file_list = None,
-            files::Outcome::Open(name) => {
-                let path = self.files_dir().join(name);
+            files::Outcome::Open { repo, name } => {
+                let path = self.listed_dir(repo.as_deref()).join(name);
                 self.open_listed(&path);
             }
-            files::Outcome::Create => {
-                let Some(form) = &mut self.file_list else {
-                    return;
-                };
-                let name = match files::new_name(&form.name) {
+            files::Outcome::Create { repo, typed } => {
+                let name = match files::new_name(&typed) {
                     Ok(name) => name,
                     Err(e) => {
-                        form.error = Some(e);
+                        if let Some(form) = &mut self.file_list {
+                            form.error = Some(e);
+                        }
                         return;
                     }
                 };
-                let path = self.files_dir().join(name);
+                let path = self.listed_dir(repo.as_deref()).join(name);
                 match files::create(&path) {
                     Ok(()) => self.open_listed(&path),
                     Err(e) => {
@@ -3888,11 +3915,9 @@ impl App {
                 None => {}
             }
         }
-        let closable: Vec<bool> = (self.file_list.iter().flat_map(|form| &form.rows))
-            .map(|row| {
-                let tab = row.tab.as_deref();
-                tab.is_some_and(|tab| self.files.iter().any(|f| f.is(tab) && self.can_close(f)))
-            })
+        let closable: Vec<PathBuf> = (self.files.iter())
+            .filter(|file| self.file_list.is_some() && self.can_close(file))
+            .map(|file| file.path.clone())
             .collect();
         if let Some(form) = &mut self.file_list
             && let Some(outcome) = files::show(ui.ctx(), p, form, &closable)
@@ -5052,3 +5077,7 @@ mod touch_tests;
 #[cfg(test)]
 #[path = "tests/app_clipboard_tests.rs"]
 mod clipboard_tests;
+
+#[cfg(test)]
+#[path = "tests/app_repos_tests.rs"]
+mod repos_tests;
