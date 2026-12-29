@@ -264,6 +264,40 @@ fn the_commits_of_a_new_clone_carry_the_chosen_identity(
 }
 
 #[test]
+fn a_default_changed_in_settings_signs_the_next_commit_of_a_clone_that_uses_it() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-settings", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    open(&mut harness, "todo.txt");
+    add_and_sync(&mut harness, "Beta");
+    assert_eq!(author(&dir.join("remote")), "Ann <ann@example.com>");
+
+    open_menu(&mut harness);
+    entry(&harness, "Settings…").click();
+    harness.run_steps(2);
+    let settings = harness.state_mut().settings.as_mut().unwrap();
+    let identity = settings.identity.as_mut().unwrap();
+    assert_eq!(identity.name, "Ann");
+    identity.name = "Bob".to_owned();
+    identity.email = "bob@example.com".to_owned();
+    // With the identity fields the dialog is taller than the window, and scrolls.
+    let save = harness.get_by_role_and_label(Role::Button, "Save");
+    save.scroll_to_me();
+    harness.run_steps(4);
+    click(&mut harness, "Save");
+    wait_until(&mut harness, |_| {
+        rtmsync::default_identity()
+            .unwrap()
+            .is_some_and(|identity| identity.name == "Bob")
+    });
+    add_and_sync(&mut harness, "Gamma");
+
+    assert_eq!(author(&dir.join("remote")), "Bob <bob@example.com>");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
     let _home = config_home();
     let dir = remote_and_clones("ui-clone-again", "Alpha\n");

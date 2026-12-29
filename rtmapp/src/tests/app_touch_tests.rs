@@ -147,7 +147,12 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
         h.state_mut().ask_delete();
     });
     over_page(&dir, size, "settings", |h| {
-        h.state_mut().settings = Some(SettingsForm::new(&h.state().config))
+        let mut form = SettingsForm::new(&h.state().config);
+        form.identity = Some(rtmsync::Identity {
+            name: "Ann".to_owned(),
+            email: "ann@example.com".to_owned(),
+        });
+        h.state_mut().settings = Some(form);
     });
     over_page(&dir, size, "archive settings", |h| {
         let path = h.state().files[0].path.clone();

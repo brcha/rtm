@@ -1628,12 +1628,33 @@ impl App {
         }
     }
 
+    /// Gives the open Settings dialog the default identity, once it is read, where the app keeps
+    /// it. Fields that are there already keep what was typed.
+    fn fill_settings_identity(&mut self) {
+        if self.own_identity
+            && let Some(form) = &mut self.settings
+            && form.identity.is_none()
+            && let Some(default) = &self.identity
+        {
+            form.identity = Some(default.clone().unwrap_or(Identity {
+                name: String::new(),
+                email: String::new(),
+            }));
+        }
+    }
+
     /// Applies the answers of the thread of `repos`.
     fn background_results(&mut self) {
         let answers = self.background.as_ref().map(Background::poll);
         for answer in answers.unwrap_or_default() {
             match answer {
-                Answer::Identity(identity) => self.identity = Some(identity),
+                Answer::Identity(identity) => {
+                    self.identity = Some(identity);
+                    self.fill_settings_identity();
+                }
+                Answer::IdentityNotSaved(e) => {
+                    self.error = Some(format!("Could not save the name and email: {e}"));
+                }
                 Answer::Cloned {
                     name,
                     url,
@@ -2002,6 +2023,14 @@ impl App {
         let rules = self.archive_rules();
         form.apply(&mut self.config);
         self.save_config();
+        if let Some(identity) = form.new_identity()
+            && self.identity.as_ref().and_then(Option::as_ref) != Some(&identity)
+        {
+            // Taken as written from now on, so a dialog opened meanwhile does not offer the old
+            // one; the thread answers with what is in force.
+            self.identity = Some(Some(identity.clone()));
+            self.queue(Task::WriteIdentity(identity));
+        }
         self.rearchive(&rules);
         if self.config.sync != sync {
             self.reconnect = true;
@@ -2137,7 +2166,13 @@ impl App {
                     self.archive(&path, Instant::now());
                 }
             }
-            MenuAction::Settings => self.settings = Some(SettingsForm::new(&self.config)),
+            MenuAction::Settings => {
+                self.settings = Some(SettingsForm::new(&self.config));
+                self.fill_settings_identity();
+                if self.own_identity && self.identity.is_none() {
+                    self.queue(Task::ReadIdentity);
+                }
+            }
             MenuAction::About => self.about = true,
             // Through the normal close, so the exit writes, commits and syncs.
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

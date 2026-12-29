@@ -3,6 +3,7 @@
 //! on open.
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
+use rtmsync::Identity;
 
 use crate::config::AppConfig;
 use crate::theme::{self, Palette};
@@ -24,6 +25,9 @@ pub struct SettingsForm {
     pub check_for_updates: bool,
     /// The beta channel; off is stable.
     pub beta: bool,
+    /// The default identity of the commits, as typed: there where the app keeps it, once it has
+    /// been read.
+    pub identity: Option<Identity>,
 }
 
 pub enum Outcome {
@@ -41,7 +45,24 @@ impl SettingsForm {
             archive_days: config.archive_older_than_days,
             check_for_updates: config.check_for_updates,
             beta: config.beta(),
+            identity: None,
         }
+    }
+
+    /// The identity fields name one only together: both filled, or both left empty.
+    fn savable(&self) -> bool {
+        (self.identity.as_ref())
+            .is_none_or(|typed| typed.name.trim().is_empty() == typed.email.trim().is_empty())
+    }
+
+    /// The default identity the fields ask for; empty fields leave it as it is.
+    pub fn new_identity(&self) -> Option<Identity> {
+        let typed = self.identity.as_ref()?;
+        let identity = Identity {
+            name: typed.name.trim().to_owned(),
+            email: typed.email.trim().to_owned(),
+        };
+        (!identity.name.is_empty() && !identity.email.is_empty()).then_some(identity)
     }
 
     /// Writes the fields to `config`; every other key is left as it is.
@@ -104,6 +125,9 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
             hint(ui, p, "0: only on open, on close and with Sync now.");
         });
     });
+    if let Some(identity) = &mut form.identity {
+        identity_ui(ui, p, identity);
+    }
     archive_ui(ui, p, form);
     // Builds without the update check (the Nix package) have nothing to set.
     if cfg!(feature = "update-check") {
@@ -111,8 +135,10 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
     }
     ui.add_space(4.0);
     let mut outcome = None;
+    let savable = form.savable();
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        if theme::success_button(ui, "Save").clicked() {
+        let save = ui.add_enabled_ui(savable, |ui| theme::success_button(ui, "Save"));
+        if save.inner.clicked() {
             outcome = Some(Outcome::Save);
         }
         if theme::secondary_button(ui, "Cancel").clicked() {
@@ -120,6 +146,20 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
         }
     });
     outcome
+}
+
+fn identity_ui(ui: &mut Ui, p: &Palette, identity: &mut Identity) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        theme::titled_input(ui, p, "Commit name", &mut identity.name, "");
+        theme::titled_input(ui, p, "Commit email", &mut identity.email, "");
+        hint(
+            ui,
+            p,
+            "The commits of every repository that names no other identity carry this name and \
+             email.",
+        );
+    });
 }
 
 fn theme_ui(ui: &mut Ui, form: &mut SettingsForm) {

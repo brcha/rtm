@@ -317,6 +317,9 @@ fn settings_and_the_archive_settings_fit_a_narrow_window(mobile: bool) {
     let dir = temp_dir("ui-narrow-settings-fit");
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
     set_mobile(&mut harness, mobile);
+    // On a phone the dialog also holds the commit identity.
+    harness.state_mut().own_identity = mobile;
+    harness.state_mut().identity = Some(None);
 
     open_settings(&mut harness);
     controls_across(&harness);

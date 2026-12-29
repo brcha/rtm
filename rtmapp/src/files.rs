@@ -338,12 +338,12 @@ fn setup_ui(
     ui.label(RichText::new(title).font(theme::bold(17.5)).color(p.text));
     ui.add_enabled_ui(!form.cloning, |ui| {
         let example = "https://example.com/you/todo.git";
-        let address = titled_field(ui, p, "Repository address", &mut form.address, example);
+        let address = theme::titled_input(ui, p, "Repository address", &mut form.address, example);
         if address.changed() && !form.name_edited {
             form.name = repos::name_from(&form.address);
         }
         let name = ui.add_enabled_ui(!form.again, |ui| {
-            titled_field(ui, p, "Repository name", &mut form.name, "")
+            theme::titled_input(ui, p, "Repository name", &mut form.name, "")
         });
         form.name_edited |= name.inner.changed();
         if let Some(default) = default {
@@ -353,8 +353,8 @@ fn setup_ui(
             form.other_identity = !commit_as;
         }
         if default.is_none() || form.other_identity {
-            titled_field(ui, p, "Commit name", &mut form.identity_name, "");
-            titled_field(ui, p, "Commit email", &mut form.identity_email, "");
+            theme::titled_input(ui, p, "Commit name", &mut form.identity_name, "");
+            theme::titled_input(ui, p, "Commit email", &mut form.identity_email, "");
             if default.is_none() && own_identity {
                 let hint = "These are used for every repository that names no other identity. You \
                             can change them in Settings.";
@@ -387,29 +387,6 @@ fn setup_ui(
         });
     });
     outcome
-}
-
-/// A text field under its title, which also names it to assistive technology.
-fn titled_field(
-    ui: &mut Ui,
-    p: &Palette,
-    title: &str,
-    text: &mut String,
-    hint: &str,
-) -> egui::Response {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(title).size(12.6).color(p.text));
-        let input = theme::text_input(ui, p, text, hint, 10, p.focus);
-        let enabled = input.enabled();
-        input.widget_info(|| {
-            let mut info = egui::WidgetInfo::text_edit(enabled, "", text.as_str(), hint);
-            info.label = Some(title.to_owned());
-            info
-        });
-        input
-    })
-    .inner
 }
 
 /// The title of one place's files.

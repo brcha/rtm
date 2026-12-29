@@ -111,6 +111,7 @@ pub fn name_from(address: &str) -> String {
 
 pub enum Task {
     ReadIdentity,
+    WriteIdentity(Identity),
     Clone {
         name: String,
         url: String,
@@ -125,6 +126,8 @@ pub enum Task {
 pub enum Answer {
     /// The default identity, as read or as just written.
     Identity(Option<Identity>),
+    /// Why a new default identity was not written; the one in force follows.
+    IdentityNotSaved(String),
     Cloned {
         name: String,
         url: String,
@@ -165,10 +168,14 @@ impl Background {
 
 fn run(task: Task, answers: &Sender<Answer>) {
     let answer = match task {
-        Task::ReadIdentity => Answer::Identity(rtmsync::default_identity().unwrap_or_else(|e| {
-            log::info!("No default identity: {e}");
-            None
-        })),
+        Task::ReadIdentity => read_identity(),
+        Task::WriteIdentity(identity) => match rtmsync::set_default_identity(&identity) {
+            Ok(()) => Answer::Identity(Some(identity)),
+            Err(e) => {
+                let _ = answers.send(Answer::IdentityNotSaved(e.to_string()));
+                read_identity()
+            }
+        },
         Task::Clone {
             name,
             url,
@@ -188,6 +195,13 @@ fn run(task: Task, answers: &Sender<Answer>) {
         }
     };
     let _ = answers.send(answer);
+}
+
+fn read_identity() -> Answer {
+    Answer::Identity(rtmsync::default_identity().unwrap_or_else(|e| {
+        log::info!("No default identity: {e}");
+        None
+    }))
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ fn apply_leaves_other_keys_alone() {
         archive_days: 30,
         check_for_updates: true,
         beta: false,
+        identity: None,
     };
     form.apply(&mut config);
     assert_eq!(
@@ -113,4 +114,25 @@ fn an_unknown_theme_is_saved_as_system() {
     let mut written = config.clone();
     SettingsForm::new(&config).apply(&mut written);
     assert_eq!(written.theme, "system");
+}
+
+#[rstest]
+#[case::both(" Ann ", "ann@example.com", true, Some("Ann"))]
+#[case::neither("", "  ", true, None)]
+#[case::no_email("Ann", "", false, None)]
+#[case::no_name("", "ann@example.com", false, None)]
+fn the_identity_is_saved_only_whole(
+    #[case] name: &str,
+    #[case] email: &str,
+    #[case] savable: bool,
+    #[case] saved: Option<&str>,
+) {
+    let mut form = SettingsForm::new(&AppConfig::default());
+    form.identity = Some(Identity {
+        name: name.to_owned(),
+        email: email.to_owned(),
+    });
+    assert_eq!(form.savable(), savable);
+    let identity = form.new_identity();
+    assert_eq!(identity.as_ref().map(|i| i.name.as_str()), saved);
 }

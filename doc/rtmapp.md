@@ -243,8 +243,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   as after a restore, shows "Not on this phone" and "Set up again".
 - **Commit identity:** the default name and email are Git configuration, never in `config.toml`.
   On Android the app keeps it in `.gitconfig` in its directory, the only Git configuration it
-  reads outside a clone; the first setup asks for the name and email and writes them there. A
-  later setup offers the default or another identity, and only the other one is written into the
+  reads outside a clone; the first setup asks for the name and email and writes them there, and
+  Settings changes them, from the next commit of every clone that uses the default. A later setup
+  offers the default or another identity, and only the other one is written into the
   clone. A desktop build takes the default from Git's own configuration and never writes it.
 - **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
   activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
