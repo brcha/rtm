@@ -219,10 +219,10 @@ platform, build tools and NDK the shell holds. Debug builds install as `com.brch
 named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 
 - **App directory:** the one Android reports at start, `/data/user/0/<application id>/files`. It
-  holds `config.toml` and `locks/`, `files/` for the local todo files and their archives, and
-  `repos/` for the clones of the repositories; the credentials will add `creds/`. Nothing is
-  created at start, and `files/` appears with the first file: the first start shows "No file
-  loaded." and a Files button.
+  holds `config.toml` and `locks/`, `files/` for the local todo files and their archives,
+  `repos/` for the clones of the repositories and `.gitconfig` for the commit identity; the
+  credentials will add `creds/`. Nothing is created at start, and `files/` appears with the first
+  file: the first start shows "No file loaded." and a Files button.
 - **Files:** the menu's "Files…", the tab strip's `+` (in a narrow window, the Files… button of the
   list of open files) and the start page's Files button open one dialog. It lists the `.txt` files
   of `files/`, opens one in a tab, and creates one by name:
@@ -235,8 +235,17 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   `repos/<name>/`. Once there is one, the files above stand under "On this phone", and each
   repository follows under its name and address with the `.txt` files of its clone's top
   directory, by the same rules; a file is created there too. Such a file syncs as any file in a
-  repository does. It has a Close button while it is open and cannot be removed. The app cannot
-  set a repository up yet.
+  repository does. It has a Close button while it is open and cannot be removed.
+- **Setting a repository up:** "Add repository…" in the Files dialog asks for an address and a
+  name, which the address suggests, and clones in the background; closing the dialog does not stop
+  the clone. A failed clone leaves nothing behind, and the form says why. The entry is written
+  only after the clone succeeded. A repository that `config.toml` names but the app does not have,
+  as after a restore, shows "Not on this phone" and "Set up again".
+- **Commit identity:** the default name and email are Git configuration, never in `config.toml`.
+  On Android the app keeps it in `.gitconfig` in its directory, the only Git configuration it
+  reads outside a clone; the first setup asks for the name and email and writes them there. A
+  later setup offers the default or another identity, and only the other one is written into the
+  clone. A desktop build takes the default from Git's own configuration and never writes it.
 - **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
   activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
   its own. Android shows its own notice when the app pastes.
@@ -260,7 +269,8 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Outside changes:** where `mobile` is on, the open files are checked when the app regains the
   focus and not every 2 s as on the desktop, so the check draws no frames while the app idles.
 - **Update notice:** as on the desktop; Download opens the release's page in the browser.
-- **Backup:** `config.toml` and `files/` only, for Android's backup and a device transfer.
+- **Backup:** `config.toml`, `files/` and `.gitconfig` only, for Android's backup and a device
+  transfer.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
   result a few seconds later.
 - **Not supported** (where the UI differs from the desktop's, it goes through `App::mobile`):
@@ -269,12 +279,20 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   - Word suggestions and autocorrect: the keyboard is not given the field's text, and is asked for
     no suggestions.
   - Selection handles: a double tap selects a word.
-  - Setting up sync: the app cannot clone a repository or sign in yet, so its files stay on the
-    phone.
+  - Signing in: the app has no credentials yet, so it clones a public repository and cannot push
+    to one that asks for them. A conflict still closes the file.
   - Todo files outside the app's directory and the file dialogs: the Files dialog stands in.
   - The MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul.
   - Staying open when Android recreates the activity, as after a change of the navigation mode:
     the app ends and the next start is a new one.
+
+To try the repositories on the desktop, build the phone's interface and its Git backend, with a
+scratch config. This backend has no HTTPS or SSH in a desktop build, so the addresses are local
+paths:
+
+```sh
+XDG_CONFIG_HOME=/tmp/rtm-trial cargo run -p rtmapp --features force-mobile,linked
+```
 
 To put an existing todo file on a phone with a debug build (`run-as` needs a debuggable app), stop
 the app and copy the file into `files/` of the app's directory, then start the app and open the

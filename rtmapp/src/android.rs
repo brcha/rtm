@@ -165,6 +165,11 @@ pub fn android_main(app: AndroidApp) {
         return;
     };
     log::info!("app directory: {}", dir.display());
+    // Before anything touches the library: the only Git configuration outside a clone, which keeps
+    // the default identity of the commits.
+    if let Err(e) = rtmsync::set_config_home(&dir) {
+        log::error!("no Git configuration of the app's own: {e}");
+    }
     let dark = app.config().ui_mode_night() == UiModeNight::Yes;
     // Set once: the process ends with its activity.
     let _ = APP.set(app.clone());

@@ -149,6 +149,10 @@ jobs:
     - name: Run the linked backend's tests (Linux)
       if: runner.os == 'Linux'
       run: cargo test -p rtmsync --features linked --verbose
+    # The app's repository setup needs the same backend. Only these tests are known to pass on it.
+    - name: Run the app's linked backend tests (Linux)
+      if: runner.os == 'Linux'
+      run: cargo test -p rtmapp --features linked clone_tests --verbose
 
   # The check the main ruleset requires: passes when the builds passed, or were skipped
   # because the pull request changes none of their inputs; fails when any of them failed or was

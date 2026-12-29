@@ -1,0 +1,295 @@
+//! Setting up repositories through the Files dialog on the linked backend, from local remotes.
+
+use super::support_tests::*;
+use super::*;
+use crate::config::{FileEntry, RepoEntry};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use rstest::rstest;
+use rtmsync::Identity;
+
+const ANN: (&str, &str) = ("Ann", "ann@example.com");
+
+/// The app as on a phone, with sync on and the Files dialog open. The caller holds `config_home`.
+fn phone(dir: &Path, config: impl FnOnce(&mut AppConfig)) -> Harness<'static, App> {
+    let mut harness = harness(dir, "Local\n", |settings| {
+        settings.sync = true;
+        config(settings);
+    });
+    let app = harness.state_mut();
+    app.mobile = true;
+    app.own_identity = true;
+    settle(&mut harness);
+    open_dialog(&mut harness);
+    harness
+}
+
+fn open_dialog(harness: &mut Harness<'_, App>) {
+    open_menu(harness);
+    entry(harness, "Files…").click();
+    harness.run_steps(2);
+    wait_until(harness, |app| app.identity.is_some());
+}
+
+fn click(harness: &mut Harness<'_, App>, button: &str) {
+    harness.get_by_role_and_label(Role::Button, button).click();
+    harness.run_steps(2);
+}
+
+/// Waits until the clone has succeeded or failed.
+fn wait_for_clone(harness: &mut Harness<'_, App>) {
+    wait_until(harness, |app| {
+        app.setup.as_ref().is_none_or(|form| !form.cloning)
+    });
+}
+
+/// Fills the form of a new repository at `address`, with `identity` in its fields when given.
+fn fill_form(harness: &mut Harness<'_, App>, address: &Path, identity: Option<(&str, &str)>) {
+    click(harness, "Add repository…");
+    type_into(harness, "Repository address", address.to_str().unwrap());
+    if let Some((name, email)) = identity {
+        type_into(harness, "Commit name", name);
+        type_into(harness, "Commit email", email);
+    }
+}
+
+fn set_up(harness: &mut Harness<'_, App>, address: &Path, identity: Option<(&str, &str)>) {
+    fill_form(harness, address, identity);
+    click(harness, "Clone");
+    wait_for_clone(harness);
+}
+
+fn error<'h>(harness: &'h Harness<'_, App>) -> Option<&'h str> {
+    harness.state().setup.as_ref()?.error.as_deref()
+}
+
+/// Opens the file `name` from its repository's section and waits for its check and first sync.
+fn open(harness: &mut Harness<'_, App>, name: &str) {
+    click(harness, name);
+    settle(harness);
+}
+
+fn add_and_sync(harness: &mut Harness<'_, App>, item: &str) {
+    harness.state_mut().new_item = item.to_owned();
+    harness.state_mut().add_item();
+    harness.state_mut().sync_now(Instant::now());
+    settle(harness);
+}
+
+/// The author of the newest commit of `repo`.
+fn author(repo: &Path) -> String {
+    git(repo, &["log", "--all", "-1", "--format=%an <%ae>"])
+}
+
+/// The identity section of the clone's own configuration, when it has one.
+fn has_own_identity(clone: &Path) -> bool {
+    std::fs::read_to_string(clone.join(".git").join("config"))
+        .unwrap()
+        .contains("[user]")
+}
+
+#[test]
+fn a_repository_set_up_from_its_address_syncs_both_ways() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-sync", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    assert_eq!(error(&harness), None);
+    harness.get_by_role_and_label(Role::Button, "todo.txt");
+    let clone = dir.join("repos").join("remote");
+    assert!(!has_own_identity(&clone));
+    let saved = AppConfig::load(&dir.join("config.toml")).unwrap();
+    assert_eq!(
+        saved.repos,
+        [RepoEntry {
+            name: "remote".to_owned(),
+            url: dir.join("remote").to_str().unwrap().to_owned(),
+        }]
+    );
+
+    open(&mut harness, "todo.txt");
+    add_and_sync(&mut harness, "Beta");
+    let pushed = git(&dir.join("remote"), &["show", "HEAD:todo.txt"]);
+    assert!(pushed.contains("Beta"), "{pushed}");
+    assert_eq!(author(&dir.join("remote")), "Ann <ann@example.com>");
+
+    // What another device pushes reaches the app.
+    let other = dir.join("b");
+    git(&other, &["pull", "--quiet"]);
+    let lines = std::fs::read_to_string(other.join("todo.txt")).unwrap();
+    std::fs::write(other.join("todo.txt"), format!("{lines}Gamma\n")).unwrap();
+    git(&other, &["commit", "--quiet", "-am", "Gamma"]);
+    git(&other, &["push", "--quiet"]);
+    harness.state_mut().sync_now(Instant::now());
+    settle(&mut harness);
+    harness.get_by_role_and_label(Role::Label, "Gamma");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_created_in_the_clone_of_an_empty_remote_reaches_it() {
+    let _home = config_home();
+    let dir = temp_dir("ui-clone-empty");
+    std::fs::create_dir_all(dir.join("no hooks")).unwrap();
+    git(&dir, &["init", "--quiet", "--bare", "empty"]);
+    isolate(&dir.join("empty"), &dir);
+    let mut harness = phone(&dir, |_| {});
+
+    set_up(&mut harness, &dir.join("empty"), Some(ANN));
+    harness.get_by_label("No todo files yet.");
+    type_into(&mut harness, "File name in empty", "tasks");
+    click(&mut harness, "Create in empty");
+    settle(&mut harness);
+    harness.state_mut().answer(true);
+    settle(&mut harness);
+
+    let pushed = git(
+        &dir.join("empty"),
+        &["log", "--all", "--name-only", "--format=%an"],
+    );
+    assert!(pushed.contains("tasks.txt"), "{pushed}");
+    assert!(pushed.contains("Ann"), "{pushed}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_clone_of_a_wrong_address_stays_in_the_form_and_leaves_nothing_behind() {
+    let _home = config_home();
+    let dir = temp_dir("ui-clone-wrong");
+    let mut harness = phone(&dir, |_| {});
+
+    set_up(&mut harness, &dir.join("nowhere"), Some(ANN));
+
+    let reason = error(&harness).unwrap().to_owned();
+    harness.get_by_label(&reason);
+    let form = harness.state().setup.as_ref().unwrap();
+    assert_eq!(form.name, "nowhere");
+    assert!(harness.state().config.repos.is_empty());
+    assert!(!dir.join("repos").join("nowhere").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_config_that_cannot_be_saved_after_the_clone_says_so_in_the_dialog() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-unsaved", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    fill_form(&mut harness, &dir.join("remote"), Some(ANN));
+    // A directory in the config's place refuses the save.
+    std::fs::remove_file(dir.join("config.toml")).unwrap();
+    std::fs::create_dir(dir.join("config.toml")).unwrap();
+
+    click(&mut harness, "Clone");
+    wait_for_clone(&mut harness);
+
+    harness.get_by_label_contains("Could not save the config");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_clone_goes_on_with_the_dialog_closed() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-closed", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    fill_form(&mut harness, &dir.join("remote"), Some(ANN));
+
+    harness.state_mut().files_outcome(files::Outcome::Clone);
+    harness.state_mut().file_list = None;
+    wait_until(&mut harness, |app| app.setup.is_none());
+
+    open_dialog(&mut harness);
+    harness.get_by_role_and_label(Role::Button, "todo.txt");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_clone_that_fails_with_the_dialog_closed_says_so_and_keeps_the_form() {
+    let _home = config_home();
+    let dir = temp_dir("ui-clone-closed-failed");
+    let mut harness = phone(&dir, |_| {});
+    fill_form(&mut harness, &dir.join("nowhere"), Some(ANN));
+
+    harness.state_mut().files_outcome(files::Outcome::Clone);
+    harness.state_mut().file_list = None;
+    wait_for_clone(&mut harness);
+
+    let line = harness.state().error.clone().unwrap();
+    assert!(line.starts_with("Could not set up nowhere: "), "{line}");
+    let reason = error(&harness).unwrap().to_owned();
+    open_dialog(&mut harness);
+    harness.get_by_label(&reason);
+    harness.get_by_role_and_label(Role::TextInput, "Repository address");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::the_default(None, "Dee <dee@example.com>")]
+#[case::another(Some(ANN), "Ann <ann@example.com>")]
+fn the_commits_of_a_new_clone_carry_the_chosen_identity(
+    #[case] other: Option<(&str, &str)>,
+    #[case] expected: &str,
+) {
+    let _home = config_home();
+    let dee = Identity {
+        name: "Dee".to_owned(),
+        email: "dee@example.com".to_owned(),
+    };
+    rtmsync::set_default_identity(&dee).unwrap();
+    let dir = remote_and_clones("ui-clone-identity", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+
+    click(&mut harness, "Add repository…");
+    let remote = dir.join("remote");
+    type_into(&mut harness, "Repository address", remote.to_str().unwrap());
+    if let Some((name, email)) = other {
+        harness
+            .get_by_label("Commit as Dee <dee@example.com>")
+            .click();
+        harness.run_steps(2);
+        type_into(&mut harness, "Commit name", name);
+        type_into(&mut harness, "Commit email", email);
+    }
+    click(&mut harness, "Clone");
+    wait_for_clone(&mut harness);
+    open(&mut harness, "todo.txt");
+    add_and_sync(&mut harness, "Beta");
+
+    assert_eq!(author(&remote), expected);
+    let clone = dir.join("repos").join("remote");
+    assert_eq!(has_own_identity(&clone), other.is_some());
+    assert_eq!(rtmsync::default_identity().unwrap(), Some(dee));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-again", "Alpha\n");
+    let path = resolve(&dir).unwrap().join("repos/remote/todo.txt");
+    let mut harness = phone(&dir, |config| {
+        config.repos = vec![RepoEntry {
+            name: "remote".to_owned(),
+            url: dir.join("remote").to_str().unwrap().to_owned(),
+        }];
+        config.files.push(FileEntry {
+            path: path.to_string_lossy().into_owned(),
+            ..FileEntry::default()
+        });
+    });
+
+    click(&mut harness, "Set up remote again");
+    type_into(&mut harness, "Commit name", ANN.0);
+    type_into(&mut harness, "Commit email", ANN.1);
+    click(&mut harness, "Clone");
+    wait_for_clone(&mut harness);
+    open(&mut harness, "todo.txt");
+
+    assert_eq!(harness.state().active, Some(path));
+    harness.get_by_role_and_label(Role::Label, "Alpha");
+    add_and_sync(&mut harness, "Beta");
+    let pushed = git(&dir.join("remote"), &["show", "HEAD:todo.txt"]);
+    assert!(pushed.contains("Beta"), "{pushed}");
+    let _ = std::fs::remove_dir_all(dir);
+}

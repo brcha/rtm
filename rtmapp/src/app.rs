@@ -21,13 +21,14 @@ use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
+use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
 use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
 use crate::update::{Notice, UpdateCheck};
-use rtmsync::State;
+use rtmsync::{Identity, State};
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
 /// push, 60 s each at most, and a little more.
@@ -89,6 +90,15 @@ pub struct App {
     archive_settings: Option<ArchiveForm>,
     /// The Files dialog, which stands in for New File and Load File where `mobile` is on.
     file_list: Option<FilesForm>,
+    /// The repository setup under way, shown by the Files dialog in place of its list. It outlives
+    /// the dialog while its clone runs and after it failed.
+    setup: Option<SetupForm>,
+    /// The thread of `repos`, started with its first task.
+    background: Option<Background>,
+    /// The default identity of the commits as last read; `None` until the first answer.
+    identity: Option<Option<Identity>>,
+    /// The app keeps the Git configuration the default identity is in.
+    own_identity: bool,
     /// The window is under `LOW_HEIGHT`, as of the last frame that acted on its height.
     low: bool,
     /// Whether the list of open files that stands in for the tab strip of a narrow window is open.
@@ -324,6 +334,10 @@ impl App {
             settings: None,
             archive_settings: None,
             file_list: None,
+            setup: None,
+            background: None,
+            identity: None,
+            own_identity: false,
             low: false,
             chooser: false,
             about: false,
@@ -356,6 +370,7 @@ impl App {
     pub fn with_platform(mut self, insets: Arc<Insets>, pasted: Arc<Pasted>) -> Self {
         self.insets = insets;
         self.pasted = pasted;
+        self.own_identity = true;
         self
     }
 
@@ -1568,6 +1583,86 @@ impl App {
                     form.removing = None;
                 }
             }
+            files::Outcome::AddRepository => self.setup = Some(SetupForm::default()),
+            files::Outcome::SetUpAgain(name) => {
+                let listed = self.config.repos.iter().find(|repo| repo.name == name);
+                if let Some(url) = listed.map(|repo| repo.url.clone()) {
+                    self.setup = Some(SetupForm::again(name, url));
+                }
+            }
+            files::Outcome::Clone => self.start_clone(),
+            files::Outcome::CancelSetup => self.setup = None,
+        }
+    }
+
+    /// Queues a task for the thread of `repos`, started if this is the first.
+    fn queue(&mut self, task: Task) {
+        let ctx = self.ctx.clone();
+        self.background
+            .get_or_insert_with(|| Background::start(ctx))
+            .queue(task);
+    }
+
+    /// Queues the clone the setup form asks for, or says in the form why there can be none.
+    fn start_clone(&mut self) {
+        let repos_dir = self.repos_dir();
+        let Some(form) = &mut self.setup else {
+            return;
+        };
+        let task = if self.config_error.is_some() {
+            Err("The config could not be read, so the repository could not be saved.".to_owned())
+        } else {
+            let taken: Vec<&str> = (self.config.repos.iter())
+                .map(|repo| repo.name.as_str())
+                .collect();
+            let has_default = self.identity.as_ref().is_some_and(Option::is_some);
+            form.task(&repos_dir, &taken, has_default, self.own_identity)
+        };
+        match task {
+            Ok(task) => {
+                form.error = None;
+                form.cloning = true;
+                self.queue(task);
+            }
+            Err(e) => form.error = Some(e),
+        }
+    }
+
+    /// Applies the answers of the thread of `repos`.
+    fn background_results(&mut self) {
+        let answers = self.background.as_ref().map(Background::poll);
+        for answer in answers.unwrap_or_default() {
+            match answer {
+                Answer::Identity(identity) => self.identity = Some(identity),
+                Answer::Cloned {
+                    name,
+                    url,
+                    result: Ok(()),
+                } => {
+                    self.setup = None;
+                    self.config.add_repo(name, url);
+                    self.save_config();
+                    self.read_files();
+                    // Set only when the save failed; the dialog's backdrop covers the app line.
+                    if let Some(form) = &mut self.file_list {
+                        form.error = self.error.take();
+                    }
+                }
+                Answer::Cloned {
+                    name,
+                    result: Err(e),
+                    ..
+                } => {
+                    // With the dialog closed the app line says it; the form keeps it too.
+                    if self.file_list.is_none() {
+                        self.error = Some(format!("Could not set up {name}: {e}"));
+                    }
+                    if let Some(form) = &mut self.setup {
+                        form.cloning = false;
+                        form.error = Some(e);
+                    }
+                }
+            }
         }
     }
 
@@ -2033,6 +2128,9 @@ impl App {
             MenuAction::Files => {
                 self.file_list = Some(FilesForm::default());
                 self.read_files();
+                if self.identity.is_none() {
+                    self.queue(Task::ReadIdentity);
+                }
             }
             MenuAction::Archive => {
                 if let Some(path) = self.active.clone() {
@@ -3577,6 +3675,7 @@ impl eframe::App for App {
         }
         self.watch_files(ctx, Instant::now());
         self.sync_results();
+        self.background_results();
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -3919,8 +4018,13 @@ impl App {
             .filter(|file| self.file_list.is_some() && self.can_close(file))
             .map(|file| file.path.clone())
             .collect();
+        let setup = files::Setup {
+            form: self.setup.as_mut(),
+            default: self.identity.as_ref().map(Option::as_ref),
+            own_identity: self.own_identity,
+        };
         if let Some(form) = &mut self.file_list
-            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable)
+            && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, setup)
         {
             self.files_outcome(outcome);
         }
@@ -4569,7 +4673,8 @@ fn header(
                     }
                     match status {
                         Some(SyncStatus::Busy(name)) => {
-                            theme::spinner(ui, 16.0, name).on_hover_text(*name);
+                            theme::spinner(ui, 16.0, egui::Color32::WHITE, name)
+                                .on_hover_text(*name);
                         }
                         Some(SyncStatus::Text(status)) => {
                             // git's errors run to several lines; the first, cut to the room that
@@ -4602,7 +4707,7 @@ fn exit_overlay(ctx: &egui::Context) {
             ui.set_width(theme::fit_width(ctx, 420.0));
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.vertical_centered(|ui| {
-                theme::spinner(ui, 48.0, "Exiting");
+                theme::spinner(ui, 48.0, egui::Color32::WHITE, "Exiting");
                 ui.label(
                     RichText::new("Saving and syncing…")
                         .font(theme::bold(17.5))
@@ -5081,3 +5186,7 @@ mod clipboard_tests;
 #[cfg(test)]
 #[path = "tests/app_repos_tests.rs"]
 mod repos_tests;
+
+#[cfg(all(test, feature = "linked"))]
+#[path = "tests/app_clone_tests.rs"]
+mod clone_tests;

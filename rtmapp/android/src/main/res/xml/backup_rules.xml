@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11. Only the config and the todo files: never the repositories, the credentials or the
-     locks. -->
+<!-- Android 11. Only the config, the todo files and the default commit identity: never the
+     repositories, the credentials or the locks. -->
 <full-backup-content>
     <include domain="file" path="config.toml" />
     <include domain="file" path="files/" />
+    <include domain="file" path=".gitconfig" />
 </full-backup-content>

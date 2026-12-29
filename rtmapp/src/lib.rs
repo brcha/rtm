@@ -14,6 +14,7 @@ mod insets;
 mod list;
 #[cfg(not(target_os = "android"))]
 mod mcp;
+mod repos;
 mod settings;
 mod sync;
 #[cfg(target_os = "linux")]

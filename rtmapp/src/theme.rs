@@ -358,14 +358,11 @@ pub fn close_button(ui: &mut Ui, p: &Palette, name: &str, shown: bool) -> egui::
     response
 }
 
-/// A white spinner of `size` px, which suits the title bar: dark in both themes. Named `name` for
-/// assistive technology.
-pub fn spinner(ui: &mut Ui, size: f32, name: &str) -> egui::Response {
+/// A spinner of `size` px in `color`, named `name` for assistive technology.
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32, name: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, name));
-    egui::Spinner::new()
-        .color(Color32::WHITE)
-        .paint_at(ui, rect);
+    egui::Spinner::new().color(color).paint_at(ui, rect);
     response
 }
 

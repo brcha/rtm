@@ -1,6 +1,7 @@
 //! The Files dialog of a platform without file dialogs: it lists the todo files on this phone and
 //! those of each repository's clone, opens one, creates one by name, closes the tab of an open one
-//! and removes one on this phone that is not open. Also the rules for the names of the files.
+//! and removes one on this phone that is not open. It holds the form that sets a repository up.
+//! Also the rules for the names of the files.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -8,8 +9,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Key, Label, Layout, RichText, Ui};
+use rtmsync::Identity;
 use todotxt::TodoLibrary;
 
+use crate::repos::{self, SetupForm};
 use crate::theme::{self, Palette};
 
 /// What the dialog asks for. `repo` names the repository whose section asks, and is `None` for the
@@ -33,7 +36,25 @@ pub enum Outcome {
     Remove,
     /// Drop the question about a removal.
     CancelRemove,
+    /// Show the setup form.
+    AddRepository,
+    /// Show the setup form for the listed repository of this name.
+    SetUpAgain(String),
+    /// Clone what the setup form names.
+    Clone,
+    /// Drop the setup form.
+    CancelSetup,
     Cancel,
+}
+
+/// What the app holds of a repository's setup.
+pub struct Setup<'a> {
+    /// The form, shown in place of the list.
+    pub form: Option<&'a mut SetupForm>,
+    /// The default identity of the commits; `None` until it has been read.
+    pub default: Option<Option<&'a Identity>>,
+    /// The app keeps the default identity.
+    pub own_identity: bool,
 }
 
 /// A file of the list.
@@ -151,21 +172,25 @@ pub fn archive_of(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// The modal, framed like the archive dialog. Escape and a click on the backdrop close it, or
-/// drop the question about a removal. `closable` holds the paths of the tabs that can be closed
-/// now.
+/// drop the question about a removal or a setup form that is not cloning. `closable` holds the
+/// paths of the tabs that can be closed now.
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
     form: &mut FilesForm,
     closable: &[PathBuf],
+    setup: Setup,
 ) -> Option<Outcome> {
     let mut outcome = None;
+    let cancellable = setup.form.as_ref().is_some_and(|form| !form.cloning);
     let modal = theme::dialog(ctx, p, "files-dialog", 452.0, |ui| {
-        outcome = form_ui(ui, p, form, closable);
+        outcome = form_ui(ui, p, form, closable, setup);
     });
     if modal.should_close() {
         outcome = Some(if form.removing.is_some() {
             Outcome::CancelRemove
+        } else if cancellable {
+            Outcome::CancelSetup
         } else {
             Outcome::Cancel
         });
@@ -210,11 +235,18 @@ fn form_ui(
     p: &Palette,
     form: &mut FilesForm,
     closable: &[PathBuf],
+    setup: Setup,
 ) -> Option<Outcome> {
     if let Some(removal) = &form.removing {
         return question_ui(ui, p, removal);
     }
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 16.0);
+    let default = setup.default.flatten();
+    if let Some(form) = setup.form {
+        return setup_ui(ui, p, form, default, setup.own_identity);
+    }
+    // A setup offers the default identity, so it waits for it to be read.
+    let can_set_up = setup.default.is_some();
     ui.label(RichText::new("Files").font(theme::bold(17.5)).color(p.text));
     let mut outcome = None;
     if !form.sections.is_empty() {
@@ -241,6 +273,20 @@ fn form_ui(
             ui.add(Label::new(url).truncate());
         });
         let Some(rows) = &section.rows else {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(RichText::new("Not on this phone").color(p.muted));
+                let button = ui
+                    .add_enabled_ui(can_set_up, |ui| theme::secondary_button(ui, "Set up again"))
+                    .inner;
+                let name = format!("Set up {} again", section.name);
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, can_set_up, &name)
+                });
+                if button.clicked() {
+                    outcome = Some(Outcome::SetUpAgain(section.name.clone()));
+                }
+            });
             continue;
         };
         let repo = section.name.as_str();
@@ -265,8 +311,102 @@ fn form_ui(
         if theme::secondary_button(ui, "Done").clicked() {
             outcome = Some(Outcome::Cancel);
         }
+        let add = ui.add_enabled_ui(can_set_up, |ui| {
+            theme::secondary_button(ui, "Add repository…")
+        });
+        if add.inner.clicked() {
+            outcome = Some(Outcome::AddRepository);
+        }
     });
     outcome
+}
+
+/// The form that sets a repository up, in place of the list. `default` is the identity its commits
+/// carry unless another one is typed.
+fn setup_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    form: &mut SetupForm,
+    default: Option<&Identity>,
+    own_identity: bool,
+) -> Option<Outcome> {
+    let title = if form.again {
+        "Set up repository again"
+    } else {
+        "Add repository"
+    };
+    ui.label(RichText::new(title).font(theme::bold(17.5)).color(p.text));
+    ui.add_enabled_ui(!form.cloning, |ui| {
+        let example = "https://example.com/you/todo.git";
+        let address = titled_field(ui, p, "Repository address", &mut form.address, example);
+        if address.changed() && !form.name_edited {
+            form.name = repos::name_from(&form.address);
+        }
+        let name = ui.add_enabled_ui(!form.again, |ui| {
+            titled_field(ui, p, "Repository name", &mut form.name, "")
+        });
+        form.name_edited |= name.inner.changed();
+        if let Some(default) = default {
+            let mut commit_as = !form.other_identity;
+            let text = format!("Commit as {} <{}>", default.name, default.email);
+            ui.checkbox(&mut commit_as, text);
+            form.other_identity = !commit_as;
+        }
+        if default.is_none() || form.other_identity {
+            titled_field(ui, p, "Commit name", &mut form.identity_name, "");
+            titled_field(ui, p, "Commit email", &mut form.identity_email, "");
+            if default.is_none() && own_identity {
+                let hint = "These are used for every repository that names no other identity. You \
+                            can change them in Settings.";
+                ui.label(RichText::new(hint).size(12.6).color(p.muted));
+            }
+        }
+    });
+    if let Some(error) = &form.error {
+        ui.label(RichText::new(error).color(p.due));
+    }
+    let mut outcome = None;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if form.cloning {
+            // The clone goes on without the dialog.
+            if theme::secondary_button(ui, "Done").clicked() {
+                outcome = Some(Outcome::Cancel);
+            }
+            ui.label(RichText::new("Cloning…").color(p.muted));
+            theme::spinner(ui, 20.0, p.muted, "Cloning");
+        } else {
+            if theme::success_button(ui, "Clone").clicked() {
+                outcome = Some(Outcome::Clone);
+            }
+            if theme::secondary_button(ui, "Cancel").clicked() {
+                outcome = Some(Outcome::CancelSetup);
+            }
+        }
+    });
+    outcome
+}
+
+/// A text field under its title, which also names it to assistive technology.
+fn titled_field(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    text: &mut String,
+    hint: &str,
+) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(title).size(12.6).color(p.text));
+        let input = theme::text_input(ui, p, text, hint, 10, p.focus);
+        let enabled = input.enabled();
+        input.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(enabled, "", text.as_str(), hint);
+            info.label = Some(title.to_owned());
+            info
+        });
+        input
+    })
+    .inner
 }
 
 /// The title of one place's files.

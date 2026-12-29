@@ -5,7 +5,7 @@ Commits and syncs a todo.txt through its Git or Pijul repository. Git and Pijul 
 - `Change` is the only wording of rtm's commit messages; it names an item by its line without `uuid:` and `sub:`, an archived one by its description.
 - `commit` and `commit_files` take a `Change`, never text; `Change` owns its items (a copy is cheap), so nothing that carries one takes a lifetime.
 - Desktop builds drive VCSs through their executables (`git`, `pijul`) and link no Git or Pijul library; Android and iOS builds use git2 in `linked.rs`, Git only, chosen by the target inside `rtmsync`.
-- The `linked` feature puts the git2 backend into a desktop build for tests, without HTTPS and SSH; no crate enables it.
+- The `linked` feature puts the git2 backend into a desktop build for tests, without HTTPS and SSH; rtmapp's `linked` feature passes it on for tests and trials, and no package enables either.
 - A linked operation first removes leftover lock files and finishes a sync recorded in `rtm-sync`, so it may rewrite files: only rtm works in such a clone, one operation at a time under the write lock, and a frontend reads the file after `check`.
 - Linked sync writes nothing on a conflict (histories with no common commit are one) or when an uncommitted change is in the way, waits 20 s for a silent remote, and reports every network failure as `Failed`, never `Timeout`.
 - The `Access` provider answers for credentials and SSH host keys; `rtmsync` stores and logs neither, and `Credentials` never derives `Debug`.

@@ -5,7 +5,8 @@ use super::*;
 use crate::config::RepoEntry;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
+use rstest::rstest;
 
 fn entry_of(name: &str) -> RepoEntry {
     RepoEntry {
@@ -171,5 +172,143 @@ fn a_refused_name_keeps_the_focus_in_its_repositorys_field() {
             .get_by_role_and_label(Role::TextInput, "File name in work")
             .is_focused()
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The app of `repos_harness`, once the default identity has been read and a setup can start.
+fn setup_harness(dir: &Path, repos: &[&str]) -> Harness<'static, App> {
+    let mut harness = repos_harness(dir, repos);
+    wait_until(&mut harness, |app| app.identity.is_some());
+    harness
+}
+
+fn click(harness: &mut Harness<'_, App>, button: &str) {
+    harness.get_by_role_and_label(Role::Button, button).click();
+    harness.run_steps(2);
+}
+
+fn setup<'h>(harness: &'h Harness<'_, App>) -> &'h SetupForm {
+    harness.state().setup.as_ref().unwrap()
+}
+
+#[test]
+fn the_name_follows_the_address_until_it_is_typed() {
+    let dir = temp_dir("ui-repos-suggest");
+    let mut harness = setup_harness(&dir, &[]);
+    click(&mut harness, "Add repository…");
+
+    type_into(
+        &mut harness,
+        "Repository address",
+        "https://example.com/todo",
+    );
+    assert_eq!(setup(&harness).name, "todo");
+    type_into(&mut harness, "Repository address", ".git");
+    assert_eq!(setup(&harness).name, "todo");
+    type_into(&mut harness, "Repository name", "-home");
+    type_into(&mut harness, "Repository address", "/other");
+    assert_eq!(setup(&harness).name, "todo-home");
+
+    click(&mut harness, "Cancel");
+    assert!(harness.state().setup.is_none());
+    harness.get_by_label("No files yet.");
+
+    // Escape drops the form and keeps the dialog, once the dialog has taken its new size.
+    harness.run();
+    click(&mut harness, "Add repository…");
+    assert!(harness.state().setup.is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.state().setup.is_none());
+    assert!(harness.state().file_list.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::no_address("", "todo", "Enter the repository's address.")]
+#[case::a_separator("x", "a/b", "A repository name cannot contain / or \\.")]
+#[case::a_dot("x", ".todo", "A repository name cannot start with a dot.")]
+#[case::a_taken_name("x", "work", "There is a repository of that name already.")]
+fn the_setup_form_says_why_it_cannot_clone(
+    #[case] address: &str,
+    #[case] name: &str,
+    #[case] error: &str,
+) {
+    let dir = temp_dir("ui-repos-refused");
+    let mut harness = setup_harness(&dir, &["work"]);
+    click(&mut harness, "Add repository…");
+
+    type_into(&mut harness, "Repository name", name);
+    type_into(&mut harness, "Repository address", address);
+    click(&mut harness, "Clone");
+
+    harness.get_by_label(error);
+    assert!(!setup(&harness).cloning);
+    assert!(!dir.join("repos").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_repository_missing_from_the_phone_is_set_up_again_under_its_name() {
+    let dir = temp_dir("ui-repos-again");
+    let mut harness = setup_harness(&dir, &["work"]);
+    harness.get_by_label("Not on this phone");
+
+    click(&mut harness, "Set up work again");
+
+    let form = setup(&harness);
+    assert_eq!(
+        (form.address.as_str(), form.name.as_str()),
+        ("https://example.com/work.git", "work")
+    );
+    let name = harness.get_by_role_and_label(Role::TextInput, "Repository name");
+    assert!(name.accesskit_node().is_disabled());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_setup_is_refused_while_the_config_could_not_be_read() {
+    let dir = temp_dir("ui-repos-config");
+    let mut harness = setup_harness(&dir, &[]);
+    harness.state_mut().config_error = Some("broken".to_owned());
+    click(&mut harness, "Add repository…");
+
+    type_into(
+        &mut harness,
+        "Repository address",
+        "https://example.com/todo",
+    );
+    click(&mut harness, "Clone");
+
+    harness.get_by_label("The config could not be read, so the repository could not be saved.");
+    assert!(!setup(&harness).cloning);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The desktop's backend cannot clone.
+#[cfg(not(feature = "linked"))]
+#[test]
+fn a_clone_that_fails_stays_in_the_form_and_leaves_nothing_behind() {
+    let dir = temp_dir("ui-repos-unavailable");
+    let mut harness = setup_harness(&dir, &[]);
+    click(&mut harness, "Add repository…");
+    type_into(
+        &mut harness,
+        "Repository address",
+        "https://example.com/todo",
+    );
+    type_into(&mut harness, "Commit name", "Ann");
+    type_into(&mut harness, "Commit email", "ann@example.com");
+
+    click(&mut harness, "Clone");
+    wait_until(&mut harness, |app| {
+        app.setup.as_ref().is_some_and(|form| !form.cloning)
+    });
+
+    let unavailable = rtmsync::clone("x", &dir.join("nowhere"), None).unwrap_err();
+    harness.get_by_label(&unavailable.to_string());
+    assert_eq!(setup(&harness).name, "todo");
+    assert!(harness.state().config.repos.is_empty());
+    assert!(!dir.join("repos").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

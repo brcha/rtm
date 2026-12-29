@@ -213,6 +213,14 @@ impl AppConfig {
         }
     }
 
+    /// Lists the repository `name`, or gives the listed one its new address.
+    pub fn add_repo(&mut self, name: String, url: String) {
+        match self.repos.iter_mut().find(|repo| repo.name == name) {
+            Some(repo) => repo.url = url,
+            None => self.repos.push(RepoEntry { name, url }),
+        }
+    }
+
     /// Adds `file` to the saved session, unless it is listed already.
     pub fn add_file(&mut self, file: &str) {
         if self.entry(Path::new(file)).is_none() {

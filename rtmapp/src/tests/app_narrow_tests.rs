@@ -414,8 +414,11 @@ fn a_repositorys_section_fits_a_narrow_window() {
         name: repo.clone(),
         url: url.clone(),
     };
+    let mut missing = entry_of_repo.clone();
+    missing.name = "gone".to_owned();
+    missing.url = "https://example.com/gone.git".to_owned();
     let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |config| {
-        config.repos = vec![entry_of_repo]
+        config.repos = vec![entry_of_repo, missing]
     });
     harness.state_mut().mobile = true;
     open_menu(&mut harness);
@@ -424,9 +427,41 @@ fn a_repositorys_section_fits_a_narrow_window() {
 
     controls_across(&harness);
     floating_inside(&harness);
-    for label in [&repo, &url, &long, "Done"] {
+    for label in [&repo, &url, &long, "Add repository…", "Done"] {
         assert!(inside(&harness, label), "{label}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::without_a_default(None)]
+#[case::with_a_long_default(Some("a long commit name "))]
+fn the_setup_form_fits_a_narrow_window(#[case] default: Option<&str>) {
+    let dir = temp_dir("ui-narrow-setup");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    let app = harness.state_mut();
+    app.mobile = true;
+    app.own_identity = true;
+    app.identity = Some(default.map(|name| rtmsync::Identity {
+        name: name.repeat(4),
+        email: format!("{}@example.com", "a-long-address.".repeat(6)),
+    }));
+    app.file_list = Some(FilesForm::default());
+    app.setup = Some(crate::repos::SetupForm {
+        address: format!("https://example.com/{}.git", "a-long-path/".repeat(8)),
+        name: "a long repository name ".repeat(4),
+        error: Some("a long reason why it failed ".repeat(6)),
+        ..Default::default()
+    });
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    for label in ["Add repository", "Clone", "Cancel"] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    let typed = harness.query_by_role_and_label(Role::TextInput, "Commit email");
+    assert_eq!(typed.is_some(), default.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

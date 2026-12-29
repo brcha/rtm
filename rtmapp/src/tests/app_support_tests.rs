@@ -45,6 +45,10 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         settings: None,
         archive_settings: None,
         file_list: None,
+        setup: None,
+        background: None,
+        identity: None,
+        own_identity: false,
         low: false,
         chooser: false,
         about: false,
@@ -312,6 +316,44 @@ pub(super) fn wait_idle(harness: &mut Harness<'_, App>) {
 pub(super) fn settle(harness: &mut Harness<'_, App>) {
     wait_idle(harness);
     harness.run();
+}
+
+/// Steps until `done` holds, for what the thread of `repos` answers.
+pub(super) fn wait_until(harness: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        harness.step();
+        if done(harness.state()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the thread never answered");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run_steps(2);
+}
+
+/// Types `text` into the field named `field`.
+pub(super) fn type_into(harness: &mut Harness<'_, App>, field: &str, text: &str) {
+    let input = harness.get_by_role_and_label(Role::TextInput, field);
+    input.focus();
+    input.type_text(text);
+    harness.run_steps(2);
+}
+
+/// The one Git configuration the linked backend reads outside a clone in this test process, empty
+/// at the start and held for as long as the test reads or writes the default identity.
+#[cfg(feature = "linked")]
+pub(super) fn config_home() -> std::sync::MutexGuard<'static, PathBuf> {
+    static HOME: std::sync::LazyLock<std::sync::Mutex<PathBuf>> = std::sync::LazyLock::new(|| {
+        let dir = temp_dir("config-home");
+        rtmsync::set_config_home(&dir).unwrap();
+        std::sync::Mutex::new(dir)
+    });
+    let home = HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = std::fs::remove_file(home.join(".gitconfig"));
+    home
 }
 
 // The update notice and its settings.
