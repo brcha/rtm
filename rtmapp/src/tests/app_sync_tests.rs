@@ -1,5 +1,8 @@
 use super::support_tests::*;
 use super::*;
+use crate::fixtures::each_interface;
+use rstest::rstest;
+use rstest_reuse::apply;
 
 #[test]
 fn a_commit_message_names_the_line_of_the_item() {
@@ -81,12 +84,6 @@ fn a_completion_that_would_take_another_sub_item_is_not_redone() {
 }
 
 // Sync: scratch git remotes and clones on local paths, no network.
-
-fn push_from_b(dir: &Path, lines: &str) {
-    std::fs::write(dir.join("b/todo.txt"), lines).unwrap();
-    git(&dir.join("b"), &["commit", "--quiet", "-am", "from b"]);
-    git(&dir.join("b"), &["push", "--quiet"]);
-}
 
 /// Lets the workers finish their jobs, closed repositories' included, and applies their results,
 /// as the frames would.
@@ -620,10 +617,11 @@ fn exit_during_a_pull_redoes_pending_changes_on_it() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_conflict_found_by_a_sync_closes_the_file() {
+#[apply(each_interface)]
+fn a_conflict_found_by_a_sync_closes_the_file(mobile: bool) {
     let dir = remote_and_clones("sync job conflict", "Alpha\n");
     let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
+    app.mobile = mobile;
     // b changes the line before the app has pulled; the app then changes it too.
     push_from_b(&dir, "Alpha from b\n");
     open_editor(&mut app, 0).line = "Alpha from a".to_owned();
@@ -636,8 +634,15 @@ fn a_conflict_found_by_a_sync_closes_the_file() {
 
     assert!(app.file().unwrap().library.is_none());
     let error = app.file().unwrap().error.as_deref().unwrap();
-    assert!(error.contains("resolve them by hand"), "{error}");
+    let advice = if mobile {
+        "Discard the local changes to sync it again."
+    } else {
+        "resolve them by hand"
+    };
+    assert!(error.contains(advice), "{error}");
     assert!(error.contains("One change"), "{error}");
+    let root = resolve(&dir.join("a")).unwrap();
+    assert_eq!(app.file().unwrap().conflict.as_ref().unwrap().root, root);
     assert!(worker(&app).is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -871,6 +876,8 @@ fn a_conflicted_repository_is_not_opened() {
             .unwrap()
             .contains("resolve them by hand")
     );
+    let root = resolve(&dir.join("a")).unwrap();
+    assert_eq!(app.file().unwrap().conflict.as_ref().unwrap().root, root);
     let _ = std::fs::remove_dir_all(dir);
 }
 

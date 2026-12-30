@@ -111,6 +111,10 @@ pub struct App {
     about: bool,
     /// The file whose tab's close button was clicked, while the app asks before closing it.
     confirm_close: Option<PathBuf>,
+    /// The closed file whose discard button was clicked, while the app asks before discarding.
+    confirm_discard: Option<PathBuf>,
+    /// The repository whose discard is under way.
+    discarding: Option<PathBuf>,
     /// The file whose tab is being renamed, and the name typed so far.
     renaming: Option<(PathBuf, String)>,
     /// Settings changed `sync`: reconnect once no job is outstanding (`reconnect_when_idle`).
@@ -244,6 +248,8 @@ struct OpenFile {
     library: Option<TodoLibrary>,
     /// The repository it syncs through, a key of `App::repos`.
     repo: Option<RepoKey>,
+    /// The repository whose conflict closed the file, until it is loaded again.
+    conflict: Option<RepoKey>,
     /// Why it does not sync, for the header: a check that failed (for example `git` missing).
     not_syncing: Option<String>,
     /// Its check on open is running on the repository's worker; its changes wait for it.
@@ -348,6 +354,8 @@ impl App {
             chooser: false,
             about: false,
             confirm_close: None,
+            confirm_discard: None,
+            discarding: None,
             renaming: None,
             reconnect: false,
             repos: Vec::new(),
@@ -439,7 +447,7 @@ impl App {
                 file.asking = Some((repo, question));
             }
             Found::NoSync => file.repo = None,
-            Found::Conflicted => file.close_conflicted(),
+            Found::Conflicted => file.close_conflicted(self.mobile),
             Found::Unavailable(e) => {
                 file.repo = None;
                 file.not_syncing = Some(format!("Not syncing: {e}"));
@@ -970,7 +978,7 @@ impl App {
                     .iter_mut()
                     .filter(|file| file.repo.as_ref() == Some(key))
                 {
-                    file.close_conflicted();
+                    file.close_conflicted(self.mobile);
                 }
                 self.prune();
                 if self.library().is_none() {
@@ -1465,6 +1473,7 @@ impl App {
                 file.path = canonical.clone();
                 file.library = Some(library);
                 file.error = None;
+                file.conflict = None;
                 true
             }
             None => {
@@ -1745,8 +1754,34 @@ impl App {
                     // The sync may have changed open files of the clone.
                     self.reload_changed();
                 }
+                Answer::Discarded { dir, result } => self.discarded(&dir, result),
             }
         }
+    }
+
+    /// Opens the files a conflict in the repository in `dir` closed, once its local commits are
+    /// gone, or says on their lines why they are not.
+    fn discarded(&mut self, dir: &Path, result: Result<(), String>) {
+        self.discarding = None;
+        let closed =
+            |file: &&mut OpenFile| file.conflict.as_ref().is_some_and(|key| key.root == dir);
+        for file in self.files.iter_mut().filter(closed) {
+            if let Err(e) = &result {
+                file.error = Some(format!("Could not discard the changes: {e}"));
+                continue;
+            }
+            file.conflict = None;
+            match load_library(&file.path) {
+                Ok(library) => {
+                    file.seen = disk_state(&file.path);
+                    file.library = Some(library);
+                    file.error = None;
+                    file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
+                }
+                Err(e) => file.error = Some(e),
+            }
+        }
+        self.prune();
     }
 
     /// Lists the files again after a removal on the thread of `repos`, and shows why it, or the
@@ -2013,6 +2048,53 @@ impl App {
         }
     }
 
+    /// Asks before discarding the local commits of the repository that closed the file of
+    /// `confirm_discard`.
+    fn discard_question(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(path) = self.confirm_discard.clone() else {
+            return;
+        };
+        let file = self.files.iter().find(|file| file.is(&path));
+        let Some(key) = file.and_then(|file| file.conflict.clone()) else {
+            self.confirm_discard = None;
+            return;
+        };
+        let mut answer = None;
+        let cancel = theme::question(
+            ctx,
+            p,
+            "discard-question",
+            "Discard the local changes?",
+            &format!(
+                "Every change in {} that was not synced is lost, and its files are set to the \
+                 remote's version. This cannot be undone.",
+                file_name_of(&key.root)
+            ),
+            |ui| {
+                if theme::danger_button(ui, "Discard").clicked() {
+                    answer = Some(true);
+                }
+                if theme::secondary_button(ui, "Cancel").clicked() {
+                    answer = Some(false);
+                }
+            },
+        );
+        if cancel {
+            answer = Some(false);
+        }
+        if let Some(yes) = answer {
+            self.confirm_discard = None;
+            if yes {
+                self.discarding = Some(key.root.clone());
+                self.queue(Task::Discard {
+                    dir: key.root,
+                    vcs: key.vcs,
+                    file: path,
+                });
+            }
+        }
+    }
+
     /// Asks before a completion that takes sub-items too (`toggle`).
     fn complete_question(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(file) = self.file_mut() else {
@@ -2260,6 +2342,7 @@ impl App {
             || self.chooser
             || self.about
             || self.confirm_close.is_some()
+            || self.confirm_discard.is_some()
             || self.file().is_some_and(|file| {
                 file.choose_vcs.is_some()
                     || file.asking.is_some()
@@ -3248,6 +3331,19 @@ impl App {
             }
             ui.add_space(8.0);
         }
+        // The way out of a conflict, under the line of the file it closed.
+        if let Some(file) = self.file()
+            && file.conflict.is_some()
+        {
+            // One discard at a time: `discarding` names only one.
+            let button = ui.add_enabled_ui(self.discarding.is_none(), |ui| {
+                theme::primary_button(ui, "Discard local changes…")
+            });
+            if button.inner.clicked() {
+                fix = Some(Clicked::Discard(file.path.clone()));
+            }
+            ui.add_space(8.0);
+        }
         self.sub_item_parent();
         let moved = self.moved_item();
         let drag = self.move_mode.as_ref().is_some_and(|mode| mode.drag);
@@ -3510,8 +3606,8 @@ impl OpenFile {
 
     /// Closes the file: its repository has conflicts, which a reload would read as items. Pending
     /// changes cannot be written into it. It stays among the open files, with the reason.
-    fn close_conflicted(&mut self) {
-        self.repo = None;
+    fn close_conflicted(&mut self, mobile: bool) {
+        self.conflict = self.repo.take();
         self.checking = false;
         // A file waiting for the outside-changes answer is in the repository's syncs too.
         self.asking = None;
@@ -3521,11 +3617,18 @@ impl OpenFile {
             1 => " One change made during the sync was not saved.".to_owned(),
             n => format!(" {n} changes made during the sync were not saved."),
         };
-        self.error = Some(format!(
-            "The repository holding {} has conflicts or a stopped rebase or merge; resolve them by \
-             hand, then load the file again.{lost}",
-            file.unwrap_or_default()
-        ));
+        let file = file.unwrap_or_default();
+        self.error = Some(if mobile {
+            format!(
+                "The changes to {file} on this device conflict with the ones in its repository. \
+                 Discard the local changes to sync it again.{lost}"
+            )
+        } else {
+            format!(
+                "The repository holding {file} has conflicts or a stopped rebase or merge; resolve \
+                 them by hand, then load the file again.{lost}"
+            )
+        });
     }
 
     /// Closes the file after the user declined to commit its outside changes.
@@ -4131,6 +4234,7 @@ impl App {
             Some(Clicked::FixUuids) => self.apply(Change::RemoveRepeatedUuids),
             Some(Clicked::FixCycles) => self.apply(Change::RemoveLinkCycles),
             Some(Clicked::FixParents) => self.apply(Change::RemoveMissingParents),
+            Some(Clicked::Discard(path)) => self.confirm_discard = Some(path),
             None => {}
         }
         // The one place a drag ends without a drop: the release anywhere, Escape and whatever else
@@ -4146,6 +4250,7 @@ impl App {
         self.sync_question(&ui.ctx().clone(), p);
         self.archive_question(&ui.ctx().clone(), p);
         self.close_question(&ui.ctx().clone(), p);
+        self.discard_question(&ui.ctx().clone(), p);
         self.complete_question(&ui.ctx().clone(), p);
         if let Some(form) = &mut self.editing {
             match edit::show(ui.ctx(), p, form, self.mobile) {
@@ -4997,6 +5102,8 @@ enum Clicked {
     FixUuids,
     FixCycles,
     FixParents,
+    /// The discard button of the closed file at this path.
+    Discard(PathBuf),
 }
 
 /// The tab of `file`, painted: its name (red while it has a file line), the full path on hover,
@@ -5363,3 +5470,7 @@ mod repos_tests;
 #[cfg(all(test, feature = "linked"))]
 #[path = "tests/app_clone_tests.rs"]
 mod clone_tests;
+
+#[cfg(test)]
+#[path = "tests/app_conflict_tests.rs"]
+mod conflict_tests;

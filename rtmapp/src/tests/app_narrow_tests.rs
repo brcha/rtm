@@ -470,6 +470,25 @@ fn a_repositorys_section_fits_a_narrow_window() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[apply(each_interface)]
+fn the_discard_button_and_its_question_fit_a_narrow_window(mobile: bool) {
+    let dir = temp_dir("ui-narrow-discard");
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    harness.state_mut().mobile = mobile;
+    close_by_conflict(harness.state_mut(), rtmsync::Vcs::Git);
+    harness.run();
+    assert!(inside(&harness, "Discard local changes…"));
+
+    let path = harness.state().files[0].path.clone();
+    harness.state_mut().confirm_discard = Some(path);
+    harness.run();
+    floating_inside(&harness);
+    for button in ["Discard", "Cancel"] {
+        assert!(inside(&harness, button), "{button}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[rstest]
 #[case::without_a_default(None)]
 #[case::with_a_long_default(Some("a long commit name "))]

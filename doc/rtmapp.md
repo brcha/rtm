@@ -249,6 +249,15 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   and warns when the clone holds commits that were never pushed, or when that could not be checked.
   The removal runs under the write lock on the clone and then takes the entry out of
   `config.toml`.
+- **Conflicts:** a sync that conflicts, or a repository found conflicted when a file opens, closes
+  the files of that repository. The phone has no way to resolve a conflict: the file's line says
+  that the changes on the device conflict with the ones in the repository, and "Discard local
+  changes…" stands under it. The question says that everything in the repository that was not
+  synced is lost. The discard resets the clone to its remote branch as last fetched, without the
+  network, and opens its files again; the remote is not touched, and a discard that fails says why.
+  The desktop has the same button beside its advice to resolve the conflict by hand, for Git and
+  for Pijul. A Pijul discard asks the remote which changes were never pushed, so it needs the
+  network and a pijul with `push --dry-run`, which 1.0.0-beta.11 does not have.
 - **Commit identity:** the default name and email are Git configuration, never in `config.toml`.
   On Android the app keeps it in `.gitconfig` in its directory, the only Git configuration it
   reads outside a clone; the first setup asks for the name and email and writes them there, and
@@ -290,7 +299,7 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
     no suggestions.
   - Selection handles: a double tap selects a word.
   - Signing in: the app has no credentials yet, so it clones a public repository and cannot push
-    to one that asks for them. A conflict still closes the file.
+    to one that asks for them.
   - Todo files outside the app's directory and the file dialogs: the Files dialog stands in.
   - The MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul.
   - Staying open when Android recreates the activity, as after a change of the navigation mode:

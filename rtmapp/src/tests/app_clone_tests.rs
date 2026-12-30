@@ -495,3 +495,32 @@ fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
     assert!(pushed.contains("Beta"), "{pushed}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_conflict_in_a_clone_is_discarded_for_the_remotes_lines() {
+    let _home = config_home();
+    let dir = remote_and_clones("ui-clone-conflict", "Alpha\n");
+    let mut harness = phone(&dir, |_| {});
+    set_up(&mut harness, &dir.join("remote"), Some(ANN));
+    open(&mut harness, "todo.txt");
+    let clone = dir.join("repos").join("remote");
+
+    push_from_b(&dir, "Alpha from b\n");
+    open_editor(harness.state_mut(), 0).line = "Alpha from the phone".to_owned();
+    harness.state_mut().save_edit();
+    settle(&mut harness);
+    harness.state_mut().sync_now(Instant::now());
+    settle(&mut harness);
+    assert!(harness.state().library().is_none());
+    let remote = git(&dir.join("remote"), &["rev-parse", "HEAD"]);
+
+    click(&mut harness, "Discard local changes…");
+    click(&mut harness, "Discard");
+    wait_until(&mut harness, |app| app.discarding.is_none());
+    settle(&mut harness);
+
+    assert_eq!(rows(&harness), ["Alpha from b"]);
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"]), remote);
+    assert_eq!(git(&dir.join("remote"), &["rev-parse", "HEAD"]), remote);
+    let _ = std::fs::remove_dir_all(dir);
+}

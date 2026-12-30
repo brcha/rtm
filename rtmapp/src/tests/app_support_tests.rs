@@ -55,6 +55,8 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         chooser: false,
         about: false,
         confirm_close: None,
+        confirm_discard: None,
+        discarding: None,
         renaming: None,
         reconnect: false,
         repos: Vec::new(),
@@ -103,6 +105,15 @@ pub(super) fn dialog_returned(app: &mut App, path: Option<PathBuf>, then: OnPath
 pub(super) fn open_editor(app: &mut App, index: usize) -> &mut EditForm {
     app.open_editor(index);
     app.editing.as_mut().unwrap()
+}
+
+/// Closes the shown file as a conflict in a repository of its directory would.
+pub(super) fn close_by_conflict(app: &mut App, vcs: rtmsync::Vcs) {
+    let mobile = app.mobile;
+    let file = app.file_mut().unwrap();
+    let root = file.path.parent().unwrap().to_owned();
+    file.repo = Some(RepoKey { root, vcs });
+    file.close_conflicted(mobile);
 }
 
 /// Makes `link` a symbolic link to `target` and returns the message refusing it.
@@ -171,6 +182,13 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     }
     git(&dir.join("b"), &["pull", "--quiet"]);
     dir
+}
+
+/// Commits `lines` as `todo.txt` in the clone `b` of `remote_and_clones` and pushes them.
+pub(super) fn push_from_b(dir: &Path, lines: &str) {
+    std::fs::write(dir.join("b/todo.txt"), lines).unwrap();
+    git(&dir.join("b"), &["commit", "--quiet", "-am", "from b"]);
+    git(&dir.join("b"), &["push", "--quiet"]);
 }
 
 /// The narrowest window the app supports.
