@@ -234,6 +234,15 @@ fn the_questions_and_the_move_are_large_enough_for_a_finger(size: egui::Vec2) {
     harness.get_by_label("Remove listed.txt").click();
     harness.run();
     check(&harness, &format!("remove question at {size:?}"), &behind);
+
+    harness.state_mut().file_list = None;
+    close_by_conflict(harness.state_mut(), rtmsync::Vcs::Git);
+    harness.run();
+    check(&harness, &format!("closed by a conflict at {size:?}"), &[]);
+    let behind = names(&harness);
+    harness.get_by_label("Discard local changes…").click();
+    harness.run();
+    check(&harness, &format!("discard question at {size:?}"), &behind);
     let _ = std::fs::remove_dir_all(dir);
 }
 

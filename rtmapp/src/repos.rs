@@ -142,6 +142,12 @@ pub enum Task {
         dir: PathBuf,
         file: String,
     },
+    /// Discards the local commits of the repository in `dir`, the one `file` is in.
+    Discard {
+        dir: PathBuf,
+        vcs: Vcs,
+        file: PathBuf,
+    },
 }
 
 pub enum Answer {
@@ -167,6 +173,10 @@ pub enum Answer {
         file: String,
         /// `Ok` when the files are gone, with why the sync after that failed, if it did.
         result: Result<Option<String>, String>,
+    },
+    Discarded {
+        dir: PathBuf,
+        result: Result<(), String>,
     },
 }
 
@@ -241,6 +251,12 @@ fn run(task: Task, locks: &LockDir, answers: &Sender<Answer>) {
         Task::RemoveFile { name, dir, file } => {
             let result = remove_file(locks, &dir, &file);
             Answer::FileRemoved { name, file, result }
+        }
+        Task::Discard { dir, vcs, file } => {
+            let result = locked(locks, &dir, || {
+                vcs.discard(&file).map_err(|e| e.to_string())
+            });
+            Answer::Discarded { dir, result }
         }
     };
     let _ = answers.send(answer);

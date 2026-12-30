@@ -165,11 +165,20 @@ impl Vcs {
         backend::set_aside(self, file, branch)
     }
 
-    /// Exit from a conflict that cannot be resolved by hand: resets the clone to the upstream as
-    /// the last sync fetched it, dropping the commits never pushed and overwriting uncommitted
-    /// changes in the paths that differ. Uses no network and no credentials, and does not fetch:
-    /// the next sync brings anything newer. A reset stopped half-way is finished by the next
-    /// operation. Only the linked backend answers; on the executable backend it is `Unavailable`.
+    /// Exit from a conflict: drops the commits never pushed and takes the remote's content.
+    ///
+    /// Git resets to the upstream as the last sync fetched it, without the network, credentials or
+    /// a fetch: the next sync brings anything newer. The linked backend overwrites uncommitted
+    /// changes in the paths that differ, and the next operation finishes a reset stopped half-way.
+    /// The executable backend first ends a stopped rebase or merge, which for a rebase also drops
+    /// changes made while it was stopped; the reset then keeps uncommitted changes in the paths
+    /// it does not touch and fails when one is in its way.
+    ///
+    /// Pijul, on the executable backend only, keeps no record of what the remote has: it asks the
+    /// remote for the changes it lacks (`push --dry-run`, which 1.0.0-beta.11 does not have),
+    /// resets `file`, so give the conflicted one, and unrecords those changes. Unrecorded edits of
+    /// other files stay, and one that depends on those changes fails the discard. A file added by
+    /// them stays on disk, untracked. The linked backend answers `Unavailable` for Pijul.
     pub fn discard(self, file: &Path) -> Result<(), Error> {
         backend::discard(self, file)
     }

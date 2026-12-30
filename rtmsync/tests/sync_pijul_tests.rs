@@ -241,6 +241,8 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
     pijul(&dir, &["clone", "repo", "a"]);
     pijul(&dir, &["clone", "repo", "b"]);
     let (a, b) = (dir.join("a/sub/todo.txt"), dir.join("b/sub/todo.txt"));
+    // Every pijul runs two levels below the scratch directory, where the agent's socket is.
+    let b_dir = dir.join("b/sub");
     assert!(Vcs::Pijul.has_remote(&a).unwrap());
     let result = check(&a, None, false);
     assert!(
@@ -270,4 +272,36 @@ key = "EzvZqHUT69TW3kak4QKUNPUToh3pCYg7gfLtkZ1doeMB"
         !pijul(&repo, &["log"]).contains("then b"),
         "a conflicted sync pushed"
     );
+
+    // Discarding asks the remote which changes it lacks, which an older pijul cannot tell.
+    if !pijul(&b_dir, &["push", "--help"]).contains("--dry-run") {
+        let result = Vcs::Pijul.discard(&b);
+        assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+        assert!(Vcs::Pijul.is_conflicted(&b).unwrap());
+        return;
+    }
+    // Neither a hand edit of the conflicted file nor one of another file stops it.
+    std::fs::write(&b, "half resolved\n").unwrap();
+    let kept = b_dir.join("done.txt");
+    std::fs::write(&kept, "by hand\n").unwrap();
+    // With the remote unreachable nothing changes.
+    let away = dir.join("repo away");
+    std::fs::rename(&repo, &away).unwrap();
+    assert!(Vcs::Pijul.discard(&b).is_err());
+    std::fs::rename(&away, &repo).unwrap();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "half resolved\n");
+
+    Vcs::Pijul.discard(&b).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&b).unwrap(),
+        "Buy milk\nCall mom\nFrom a\nAgain a\n"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "by hand\n");
+    assert!(!pijul(&b_dir, &["log"]).contains("then b"));
+    // With nothing left to unrecord it still succeeds, and opens no editor.
+    Vcs::Pijul.discard(&b).unwrap();
+    std::fs::write(&b, "After the discard\n").unwrap();
+    Vcs::Pijul.commit(&b, &add("after the discard")).unwrap();
+    Vcs::Pijul.sync(&b).unwrap();
+    assert!(pijul(&repo, &["log"]).contains("after the discard"));
 }

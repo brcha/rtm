@@ -26,12 +26,12 @@ fn a_temporary_file_never_reuses_an_existing_path() {
         .rsplit('-')
         .next()
         .unwrap()
-        .trim_end_matches(".stderr")
+        .trim_end_matches(".out")
         .parse()
         .unwrap();
-    let taken = path.with_file_name(format!("rtmsync-{}-{}.stderr", std::process::id(), n + 1));
+    let taken = path.with_file_name(format!("rtmsync-{}-{}.out", std::process::id(), n + 1));
     // Claimed exclusively: a test running alongside may already use that name for its own
-    // stderr, and must not have it overwritten or deleted.
+    // output, and must not have it overwritten or deleted.
     let Ok(mut claimed) = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

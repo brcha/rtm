@@ -36,8 +36,9 @@ Website: <https://rtm.brcha.com>
 
 Commit your todo.txt to a Git or Pijul repository and rtm syncs it: `rtmcli` pulls before every
 command and commits and pushes every change, and the desktop app commits every change and syncs in
-the background. rtm uses your own `git` or `pijul` and leaves conflicts for you to resolve. Turn
-syncing off with `--no-sync` or in the app's **Settings**.
+the background. rtm uses your own `git` or `pijul` and leaves conflicts for you to resolve, though
+the app can instead discard your local commits. Turn syncing off with `--no-sync` or in the app's
+**Settings**.
 
 ## Reporting problems and requests
 
