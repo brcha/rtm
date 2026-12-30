@@ -308,7 +308,6 @@ fn an_uncommitted_change_to_another_file_survives_a_sync() {
 
 /// The clones of `remote_and_clones` after `b` pushed a change to `sub/todo.txt` and `a` committed
 /// a different one to it, so that `a` has a conflict to find.
-#[cfg(feature = "linked")]
 fn conflicting_clones(name: &str) -> PathBuf {
     let dir = remote_and_clones(name);
     git(&dir.join("b"), &["pull", "--quiet"]);
@@ -996,7 +995,6 @@ fn histories_with_no_common_commit_are_a_conflict() {
 
 /// `conflicting_clones` with a second commit in `a` that adds `sub/archive.txt`, and a sync that
 /// found the conflict, so that `a` holds the remote's commit as its upstream.
-#[cfg(feature = "linked")]
 fn conflicted_clone(name: &str) -> PathBuf {
     let dir = conflicting_clones(name);
     let a = dir.join("a");
@@ -1021,7 +1019,6 @@ fn snapshot(clone: &Path) -> (String, Vec<u8>, Vec<u8>, String) {
 }
 
 /// The clone `a` of `dir` equals the remote's branch: same commit, same files, nothing pending.
-#[cfg(feature = "linked")]
 fn assert_equals_the_remote(dir: &Path) {
     let a = dir.join("a");
     let branch = git(&a, &["symbolic-ref", "--short", "HEAD"]);
@@ -1122,15 +1119,35 @@ fn set_aside_refuses_a_name_that_is_not_a_branch_name(#[case] name: &str) {
 }
 
 #[test]
-#[cfg(feature = "linked")]
 fn discard_resets_to_the_remote_and_touches_nothing_there() {
     let dir = conflicted_clone("discard");
     let (a, remote) = (dir.join("a"), dir.join("remote"));
     let refs = git(&remote, &["for-each-ref"]);
     Vcs::Git.discard(&a.join("sub/todo.txt")).unwrap();
     assert_equals_the_remote(&dir);
+    // No rebase the conflicting sync stopped is left.
+    assert!(!Vcs::Git.is_conflicted(&a.join("sub/todo.txt")).unwrap());
     assert_eq!(git(&remote, &["for-each-ref"]), refs);
     Vcs::Git.sync(&a.join("sub/todo.txt")).unwrap();
+}
+
+#[test]
+#[cfg(not(feature = "linked"))]
+fn discard_keeps_an_uncommitted_change_in_another_file() {
+    let dir = conflicting_clones("discard uncommitted");
+    let a = dir.join("a");
+    std::fs::write(a.join("other.txt"), "by hand\n").unwrap();
+    git(&a, &["add", "other.txt"]);
+    // Made before the sync: ending the stopped rebase drops what is changed during the stop.
+    let result = Vcs::Git.sync(&a.join("sub/todo.txt"));
+    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    Vcs::Git.discard(&a.join("sub/todo.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(a.join("other.txt")).unwrap(),
+        "by hand\n"
+    );
+    // The reset unstages it.
+    assert_eq!(git(&a, &["status", "--porcelain"]), "?? other.txt");
 }
 
 #[test]
@@ -1171,7 +1188,7 @@ fn has_unpushed_follows_the_branch_and_its_upstream() {
 
 #[test]
 #[cfg(not(feature = "linked"))]
-fn the_executable_backend_does_not_clone_or_exit() {
+fn the_executable_backend_does_not_clone_or_set_aside() {
     let dir = scratch("no clone");
     let result = rtmsync::clone("/nowhere", &dir.join("c"), Some(&identity()));
     assert!(matches!(result, Err(Error::Unavailable(_))), "{result:?}");
@@ -1182,7 +1199,6 @@ fn the_executable_backend_does_not_clone_or_exit() {
         rtmsync::default_identity().err(),
         rtmsync::set_default_identity(&identity()).err(),
         Vcs::Git.set_aside(&file, "side").err(),
-        Vcs::Git.discard(&file).err(),
         Vcs::Git.has_unpushed(&file).err(),
         Vcs::Git.commit_removal(&[&file], &removal(&file)).err(),
     ];

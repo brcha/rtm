@@ -39,8 +39,38 @@ pub(crate) fn set_aside(_: Vcs, _: &Path, _: &str) -> Result<(), Error> {
     not_supported()
 }
 
-pub(crate) fn discard(_: Vcs, _: &Path) -> Result<(), Error> {
-    not_supported()
+pub(crate) fn discard(vcs: Vcs, file: &Path) -> Result<(), Error> {
+    let file = resolve(file);
+    let dir = file.parent().unwrap_or(Path::new("."));
+    match vcs {
+        Vcs::Git => {
+            let git = |args: &[&str]| output("git", command("git", dir).args(args)).map(drop);
+            // Each abort fails when there is none to end. After one that fails for another reason,
+            // the reset fails too.
+            // shortcut: a stopped `git am` is neither and stays, so the file stays conflicted; add
+            // `am --abort` if someone meets it.
+            let _ = git(&["rebase", "--abort"]);
+            let _ = git(&["merge", "--abort"]);
+            git(&["reset", "--keep", "@{upstream}"]).map_err(Error::from)
+        }
+        Vcs::Pijul => {
+            // Pijul keeps no record of what the remote has, so it is asked before anything changes.
+            // shortcut: 1.0.0-beta.11, which Windows uses, has no `push --dry-run`, so the discard
+            // fails there; compare with a clone of the remote if Windows needs it.
+            let unpushed = network("pijul", dir, &["push", "--dry-run"])?;
+            let unpushed: Vec<_> = unpushed.split_whitespace().collect();
+            // A hand edit of the file would keep its changes from being unrecorded.
+            let name = file.file_name().unwrap_or_default();
+            run("pijul", dir, &["reset"], &[name])?;
+            // Without a change named, `unrecord` opens an editor to choose some.
+            if !unpushed.is_empty() {
+                let mut unrecord = command("pijul", dir);
+                unrecord.args(["unrecord", "--reset"]).args(unpushed);
+                output("pijul", &mut unrecord)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn has_unpushed(_: Vcs, _: &Path) -> Result<bool, Error> {
@@ -258,33 +288,39 @@ pub(crate) fn commit_files(vcs: Vcs, files: &[&Path], message: &str) -> Result<(
 pub(crate) fn sync(vcs: Vcs, file: &Path) -> Result<(), Error> {
     let file = resolve(file);
     let dir = file.parent().unwrap_or(Path::new("."));
-    let network = |program, args: &[&str]| {
-        let mut command = command(program, dir);
-        // Credentials come from a helper or ssh-agent; git never asks on the terminal.
-        command.args(args).env("GIT_TERMINAL_PROMPT", "0");
-        output_within(program, &mut command, NETWORK_TIMEOUT)
-    };
     match vcs {
         Vcs::Git => {
-            let pulled = network("git", &["pull", "--rebase", "--autostash"]);
+            let pulled = network("git", dir, &["pull", "--rebase", "--autostash"]);
             // Also catches an autostash that did not reapply cleanly.
             if is_conflicted(vcs, &file)? {
                 return Err(Error::Conflict);
             }
             pulled?;
-            network("git", &["push"]).map_err(Error::from)
+            network("git", dir, &["push"])
+                .map(drop)
+                .map_err(Error::from)
         }
         Vcs::Pijul => {
             // Pijul applies conflicting changes, exits 0 and writes markers into the file. A
             // pull cut short may have written them too, so they are checked either way.
-            let pulled = network("pijul", &["pull", "--all"]);
+            let pulled = network("pijul", dir, &["pull", "--all"]);
             if is_conflicted(vcs, &file)? {
                 return Err(Error::Conflict);
             }
             pulled?;
-            network("pijul", &["push", "--all"]).map_err(Error::from)
+            network("pijul", dir, &["push", "--all"])
+                .map(drop)
+                .map_err(Error::from)
         }
     }
+}
+
+/// Runs a call that reaches the remote and returns what it printed.
+fn network(program: &'static str, dir: &Path, args: &[&str]) -> Result<String, RunError> {
+    let mut command = command(program, dir);
+    // Credentials come from a helper or ssh-agent; git never asks on the terminal.
+    command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    output_within(program, &mut command, NETWORK_TIMEOUT)
 }
 
 fn succeeded(result: Result<(), RunError>) -> Result<bool, RunError> {
@@ -373,19 +409,24 @@ fn output(program: &'static str, command: &mut Command) -> Result<String, RunErr
     }
 }
 
-/// Runs `command`, killing it after `timeout`. Its stdout is discarded and its stderr goes to a
-/// temporary file rather than a pipe: children such as `ssh` can outlive the program and hold a
+/// Runs `command`, killing it after `timeout`, and returns its stdout. Both outputs go to
+/// temporary files rather than pipes: children such as `ssh` can outlive the program and hold a
 /// pipe open, so reading one to its end could block long after the program exited or was killed.
 fn output_within(
     program: &'static str,
     command: &mut Command,
     timeout: Duration,
-) -> Result<(), RunError> {
+) -> Result<String, RunError> {
     let spawn = |source| RunError::Spawn { program, source };
-    let (stderr_path, stderr) = private_temp_file().map_err(spawn)?;
+    let (stdout_path, stdout) = private_temp_file().map_err(spawn)?;
+    let (stderr_path, stderr) = private_temp_file()
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&stdout_path);
+        })
+        .map_err(spawn)?;
     let result = (|| {
         let mut child = command
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .map_err(spawn)?;
@@ -405,8 +446,12 @@ fn output_within(
             program,
             status,
             &std::fs::read(&stderr_path).unwrap_or_default(),
-        )
+        )?;
+        // Not defaulted: an unread list of changes would pass for an empty one.
+        let stdout = std::fs::read(&stdout_path).map_err(spawn)?;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
     })();
+    let _ = std::fs::remove_file(&stdout_path);
     let _ = std::fs::remove_file(&stderr_path);
     result
 }
@@ -422,7 +467,7 @@ fn private_temp_file() -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut tries = 0;
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("rtmsync-{}-{n}.stderr", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rtmsync-{}-{n}.out", std::process::id()));
         match options.open(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
             opened => return opened.map(|file| (path, file)),
