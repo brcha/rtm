@@ -53,7 +53,9 @@
 - **Tests in the build (RTM-71):** the check phase runs the sync tests, so `gitMinimal`, `pijul` and
   `openssh` (the Pijul sync test signs through a scratch `ssh-agent`) are `nativeCheckInputs`;
   `rtmcli` also runs the tests of `todotxt`, `rtmsync` and `rtmmcp` (the libraries it links), with
-  `RTM_REQUIRE_PIJUL` set so the Pijul tests cannot skip themselves. The tests run in both the
+  `RTM_REQUIRE_PIJUL` set so the Pijul tests cannot skip themselves. `rtmapp`'s test of its SSH
+  key reads the generated key with `ssh-keygen`, so it has `openssh` too, with
+  `RTM_REQUIRE_SSH_KEYGEN` set so that test cannot skip itself. The tests run in both the
   packages and the checks (the same definitions); CI runs them in the checks. At
   run time both packages use `git`/`pijul` from the user's `PATH`; they are not wrapped.
 - **CI:** `.github/workflows/nix.yml` runs `nix flake check`, which builds the checks (both

@@ -14,6 +14,7 @@ use eframe::egui::{
 use todotxt::{LockDir, TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, WriteLock};
 
 use crate::about;
+use crate::access::{self, Access, Event, Keystore};
 use crate::archive::{self, ArchiveForm};
 use crate::clipboard::Pasted;
 use crate::config::{self, AppConfig};
@@ -28,7 +29,7 @@ use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
 use crate::update::{Notice, UpdateCheck};
-use rtmsync::{Identity, State};
+use rtmsync::{CredentialKind, Identity, State};
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
 /// push, 60 s each at most, and a little more.
@@ -46,6 +47,11 @@ const DISK_CHECK: Duration = Duration::from_secs(2);
 
 /// How often each open file is archived while automatic archiving is on.
 const ARCHIVE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The app line once the sign-in store was lost with the phone's key.
+const STORE_LOST: &str = "The phone's key for the app's secrets was lost, so the app's SSH key and \
+                          the saved tokens are gone. Add the new SSH key to the remote and enter \
+                          the tokens again.";
 
 /// What to do with the path a file dialog returned: `App::open_file` or `App::create_file`.
 type OnPath = fn(&mut App, &Path);
@@ -152,6 +158,19 @@ pub struct App {
     insets: Arc<Insets>,
     /// A paste the platform delivers itself, waiting for the next frame.
     pasted: Arc<Pasted>,
+    /// The lock over the sign-in store, where the platform has one to keep it behind.
+    access: Option<Access>,
+}
+
+/// What asks for a sync, which decides what a closed lock does to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// "Sync now", which may show the phone's prompt again.
+    User,
+    /// The check on open, the timer and the like.
+    Automatic,
+    /// A closing tab and the exit, which never ask and do not wait.
+    Leaving,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -235,6 +254,8 @@ struct RepoSync {
     status: Option<String>,
     /// When the last sync was asked for; the next one is due `sync_interval_minutes` later.
     last_sync: Instant,
+    /// A sync waits for the lock to open.
+    waiting: bool,
 }
 
 /// What belongs to one open todo.txt.
@@ -304,17 +325,25 @@ struct OpenFile {
 impl App {
     #[cfg(not(target_os = "android"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        App::with_config(cc, config::config_path(), update::url(), LockDir::Shared)
+        App::with_config(
+            cc,
+            config::config_path(),
+            update::url(),
+            LockDir::Shared,
+            None,
+        )
     }
 
     /// `new` with the config at `config_path` and the release list at `update_url`: the UI tests
     /// start the app on a temp config, so they never read or write the user's, and on a local
-    /// server or a closed port, so they never reach the network.
+    /// server or a closed port, so they never reach the network. `keystore` is the phone's side of
+    /// the lock, where the platform has one.
     pub fn with_config(
         cc: &eframe::CreationContext<'_>,
         config_path: PathBuf,
         update_url: String,
         locks: LockDir,
+        keystore: Option<Box<dyn Keystore>>,
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let (mut config, config_error) = match AppConfig::load(&config_path) {
@@ -330,6 +359,10 @@ impl App {
         cc.egui_ctx.set_theme(theme::preference(&config.theme));
         let (files, active) = open_session(&mut config);
         let updates = UpdateCheck::new(update_url, config.check_for_updates, Instant::now());
+        let access = keystore.map(|phone| Access::new(config_path.with_file_name("creds"), phone));
+        if let Some(access) = &access {
+            access.prepare();
+        }
         let mut app = App {
             config,
             config_path,
@@ -374,6 +407,7 @@ impl App {
             mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
             pasted: Arc::default(),
+            access,
         };
         app.connect_all();
         app
@@ -472,8 +506,71 @@ impl App {
     }
 
     fn sync_repo(&mut self, key: &RepoKey, now: Instant) {
-        if let Some(repo) = find_repo(&mut self.repos, Some(key)) {
+        self.queue_sync(key, Trigger::Automatic, now);
+    }
+
+    /// Queues every sync. A repository whose address needs the closed lock waits for it, except
+    /// where the app is leaving it.
+    fn queue_sync(&mut self, key: &RepoKey, trigger: Trigger, now: Instant) {
+        let closed =
+            (self.access.as_ref()).filter(|access| !access.is_open() && self.needs_lock(&key.root));
+        let Some(repo) = find_repo(&mut self.repos, Some(key)) else {
+            return;
+        };
+        let Some(access) = closed.filter(|_| repo.worker.has_remote()) else {
             repo.sync(&self.files, now);
+            return;
+        };
+        repo.last_sync = now;
+        if trigger == Trigger::Leaving {
+            return;
+        }
+        match access.open(trigger == Trigger::User) {
+            Ok(()) => repo.waiting = true,
+            Err(e) => repo.status = Some(format!("Not synced: {e}")),
+        }
+    }
+
+    /// Whether syncing the repository at `root` needs the lock: it is one of `repos/` whose
+    /// address is an SSH one.
+    fn needs_lock(&self, root: &Path) -> bool {
+        let repos = self.repos_dir();
+        self.config.repos.iter().any(|repo| {
+            access::kind_of(&repo.url) == Some(CredentialKind::SshKey)
+                && resolve(&repos.join(&repo.name)).is_ok_and(|dir| dir == root)
+        })
+    }
+
+    /// Acts on what the phone's answer changed: the syncs that waited for the lock run, or their
+    /// lines say why not.
+    fn access_results(&mut self) {
+        let Some(event) = self.access.as_ref().and_then(Access::poll) else {
+            return;
+        };
+        let waiting: Vec<RepoKey> = (self.repos.iter_mut())
+            .filter_map(|repo| std::mem::take(&mut repo.waiting).then(|| repo.key.clone()))
+            .collect();
+        let why = match event {
+            Event::Opened => None,
+            Event::StartedOver => {
+                self.error = Some(STORE_LOST.to_owned());
+                None
+            }
+            Event::Refused => Some("unlock needed. Sync now asks for it.".to_owned()),
+            Event::Failed(reason) => {
+                log::warn!("{reason}");
+                Some(reason)
+            }
+        };
+        for key in waiting {
+            let Some(why) = &why else {
+                // Queued again: the lock is open, or a new store is being made.
+                self.sync_repo(&key, Instant::now());
+                continue;
+            };
+            if let Some(repo) = find_repo(&mut self.repos, Some(&key)) {
+                repo.status = Some(format!("Not synced: {why}"));
+            }
         }
     }
 
@@ -879,8 +976,13 @@ impl App {
     }
 
     fn sync_now(&mut self, now: Instant) {
-        for repo in &mut self.repos {
-            repo.sync(&self.files, now);
+        self.sync_all(Trigger::User, now);
+    }
+
+    fn sync_all(&mut self, trigger: Trigger, now: Instant) {
+        let keys: Vec<RepoKey> = self.repos.iter().map(|repo| repo.key.clone()).collect();
+        for key in keys {
+            self.queue_sync(&key, trigger, now);
         }
     }
 
@@ -893,20 +995,20 @@ impl App {
         }
         let interval = Duration::from_secs(minutes.saturating_mul(60));
         let mut wait = None::<Duration>;
-        for repo in self
-            .repos
-            .iter_mut()
-            .filter(|repo| repo.worker.has_remote())
-        {
+        let mut overdue = Vec::new();
+        for repo in self.repos.iter().filter(|repo| repo.worker.has_remote()) {
             let next = match repo.last_sync.checked_add(interval) {
                 None => continue,
                 Some(due) if now < due => due - now,
                 Some(_) => {
-                    repo.sync(&self.files, now);
+                    overdue.push(repo.key.clone());
                     interval
                 }
             };
             wait = Some(wait.map_or(next, |wait| wait.min(next)));
+        }
+        for key in overdue {
+            self.sync_repo(&key, now);
         }
         if let Some(wait) = wait {
             self.ctx.request_repaint_after(wait);
@@ -1134,7 +1236,7 @@ impl App {
                     ExitStep::Lock
                 }
                 ExitStep::Lock => {
-                    self.sync_now(now);
+                    self.sync_all(Trigger::Leaving, now);
                     ExitStep::LastSync
                 }
                 ExitStep::LastSync => ExitStep::Closed,
@@ -1939,31 +2041,25 @@ impl App {
         let Some(file) = self.files.iter_mut().find(|file| file.is(path)) else {
             return;
         };
-        let mut repo = find_repo(&mut self.repos, file.repo.as_ref());
+        let repo = find_repo(&mut self.repos, file.repo.as_ref());
         // Closing is refused while the edit dialog is open, so there is no form to keep. Changes
         // still pending (waiting for a check after an outside change, for a file that could not
         // be read, or after a failed write) would be lost with the tab, so it stays.
-        if !file.flush(
-            repo.as_deref_mut(),
-            &mut self.delivered,
-            None,
-            false,
-            &self.locks,
-        ) || file.checking
+        if !file.flush(repo, &mut self.delivered, None, false, &self.locks)
+            || file.checking
             || !file.pending.is_empty()
         {
             return;
         }
         let key = file.repo.clone();
-        let loaded = file.loaded_path();
+        let loaded = file.library.is_some();
         let others =
             |other: &OpenFile| !other.is(path) && other.repo.is_some() && other.repo == key;
-        if let Some(repo) = repo
-            && repo.worker.has_remote()
+        if let Some(key) = &key
+            && loaded
             && !self.files.iter().any(others)
-            && let Some(loaded) = loaded
         {
-            repo.worker.sync(vec![loaded]);
+            self.queue_sync(key, Trigger::Leaving, Instant::now());
         }
         let Some(index) = self.files.iter().position(|file| file.is(path)) else {
             return;
@@ -3493,6 +3589,7 @@ fn ensure_repo<'a>(
             worker: Worker::start(key.vcs, ctx.clone(), locks.clone()),
             status: None,
             last_sync: Instant::now(),
+            waiting: false,
         });
     }
     find_repo(repos, Some(key))
@@ -3952,6 +4049,7 @@ impl eframe::App for App {
         self.watch_files(ctx, Instant::now());
         self.sync_results();
         self.background_results();
+        self.access_results();
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -4099,6 +4197,7 @@ impl App {
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
             _ if file.checking => Some(SyncStatus::Busy("Checking…")),
+            Some(repo) if repo.waiting => Some(SyncStatus::Busy("Unlocking…")),
             Some(repo) if repo.worker.syncing() => Some(SyncStatus::Busy("Syncing…")),
             Some(repo) => repo.status.clone().map(SyncStatus::Text),
             None => file.not_syncing.clone().map(SyncStatus::Text),
@@ -5470,6 +5569,10 @@ mod clipboard_tests;
 #[cfg(test)]
 #[path = "tests/app_repos_tests.rs"]
 mod repos_tests;
+
+#[cfg(test)]
+#[path = "tests/app_access_tests.rs"]
+mod access_tests;
 
 #[cfg(all(test, feature = "linked"))]
 #[path = "tests/app_clone_tests.rs"]

@@ -189,6 +189,7 @@ pub fn android_main(app: AndroidApp) {
                     dir.join("config.toml"),
                     update::url(),
                     LockDir::Supplied(dir.join("locks")),
+                    None,
                 )
                 .with_platform(INSETS.clone(), PASTED.clone()),
             ))

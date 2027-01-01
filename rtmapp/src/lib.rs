@@ -1,4 +1,5 @@
 mod about;
+mod access;
 #[cfg(target_os = "android")]
 mod android;
 mod app;
@@ -6,6 +7,7 @@ mod archive;
 mod calendar;
 mod clipboard;
 mod config;
+mod creds;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod edit;

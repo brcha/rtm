@@ -18,6 +18,10 @@ rtmupdate = { path = "../rtmupdate", optional = true }
 sys-locale = "0.3"
 icu_calendar = "2.4"
 icu_locale_core = "2.4"
+# The sign-in store's encryption and the phone app's SSH key.
+ring = "0.17"
+# The SSH key's PEM and public key line.
+base64 = "0.23"
 
 [features]
 default = ["update-check"]

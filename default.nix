@@ -120,8 +120,10 @@ let
   # The egui desktop app. No native build inputs: on Linux every library is loaded at run time, on
   # macOS the system frameworks come from stdenv's Apple SDK.
   rtmapp = profile: let crate = fromCargo "rtmapp"; in buildCrate profile crate [ "rtmapp" ] {
-    # The sync tests drive git.
-    nativeCheckInputs  = [ pkgs.gitMinimal ];
+    # The sync tests drive git, and the SSH key's test reads the key with ssh-keygen.
+    nativeCheckInputs  = [ pkgs.gitMinimal pkgs.openssh ];
+    # Without it that test skips itself when ssh-keygen is missing.
+    env.RTM_REQUIRE_SSH_KEYGEN = "1";
     postInstall = ''
       # The embedded Inter fonts' licence (SIL OFL) must ship with every copy.
       install -Dm644 $src/rtmapp/assets/fonts/Inter-LICENSE.txt \
