@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "android"))]
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -17,19 +17,19 @@ use crate::about;
 use crate::access::{self, Access, Event, Keystore};
 use crate::archive::{self, ArchiveForm};
 use crate::clipboard::Pasted;
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, RepoEntry};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
 use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
-use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
+use crate::sync::{self, Done, Failure, Found, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
 use crate::update::{Notice, UpdateCheck};
-use rtmsync::{CredentialKind, Identity, State};
+use rtmsync::{CredentialKind, HostKey, Identity, State};
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
 /// push, 60 s each at most, and a little more.
@@ -47,6 +47,23 @@ const DISK_CHECK: Duration = Duration::from_secs(2);
 
 /// How often each open file is archived while automatic archiving is on.
 const ARCHIVE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The line of a lock the user did not open.
+const LOCKED: &str = "unlock needed. Sync now asks for it.";
+
+/// The same for a clone, which asks again itself.
+const NOT_UNLOCKED: &str = "The phone was not unlocked. Clone asks again.";
+
+/// The setup form's line on a phone without a screen lock.
+const SCREEN_LOCK_NEEDED: &str =
+    "Set a screen lock on this phone; the key and tokens are kept behind it.";
+
+const KEY_REFUSED: &str =
+    "the remote refused the app's key. Add the key shown under Files, Access….";
+
+/// The same for a clone, whose repository has no "Access…" yet.
+const CLONE_KEY_REFUSED: &str =
+    "the remote refused the app's key. Add it to the Git host with write access.";
 
 /// The app line once the sign-in store was lost with the phone's key.
 const STORE_LOST: &str = "The phone's key for the app's secrets was lost, so the app's SSH key and \
@@ -160,6 +177,11 @@ pub struct App {
     pasted: Arc<Pasted>,
     /// The lock over the sign-in store, where the platform has one to keep it behind.
     access: Option<Access>,
+    /// The host key the last sync of a repository met and the app does not trust, by the
+    /// repository's name.
+    host_keys: HashMap<String, HostKey>,
+    /// The setup actions that wait for the lock to open.
+    locked_tasks: Vec<Task>,
 }
 
 /// What asks for a sync, which decides what a closed lock does to it.
@@ -408,6 +430,8 @@ impl App {
             insets: Arc::default(),
             pasted: Arc::default(),
             access,
+            host_keys: HashMap::new(),
+            locked_tasks: Vec::new(),
         };
         app.connect_all();
         app
@@ -534,11 +558,162 @@ impl App {
     /// Whether syncing the repository at `root` needs the lock: it is one of `repos/` whose
     /// address is an SSH one.
     fn needs_lock(&self, root: &Path) -> bool {
+        self.repo_at(root)
+            .is_some_and(|repo| access::kind_of(&repo.url) == Some(CredentialKind::SshKey))
+    }
+
+    /// The entry of the repository of `repos/` at `root`.
+    fn repo_at(&self, root: &Path) -> Option<&RepoEntry> {
         let repos = self.repos_dir();
-        self.config.repos.iter().any(|repo| {
-            access::kind_of(&repo.url) == Some(CredentialKind::SshKey)
-                && resolve(&repos.join(&repo.name)).is_ok_and(|dir| dir == root)
-        })
+        (self.config.repos.iter())
+            .find(|repo| resolve(&repos.join(&repo.name)).is_ok_and(|dir| dir == root))
+    }
+
+    /// Keeps the host key a sync of the repository `name` met, for "Access…".
+    fn keep_host_key(&mut self, name: &str, failure: &Failure) {
+        if self.access.is_some()
+            && let Failure::HostKey(key) = failure
+        {
+            self.host_keys.insert(name.to_owned(), key.clone());
+        }
+    }
+
+    /// The line for a failed sync of the repository listed under the address `url`: what to do
+    /// about it where the app signs in itself, the error's text otherwise.
+    fn failure_line(&self, url: Option<&str>, failure: &Failure) -> String {
+        let Some(access) = &self.access else {
+            return failure.to_string();
+        };
+        let ssh = url.and_then(access::kind_of) == Some(CredentialKind::SshKey);
+        match failure {
+            Failure::NoCredentials if ssh && access.secure() => LOCKED.to_owned(),
+            Failure::NoCredentials if ssh => access::NO_SCREEN_LOCK.to_owned(),
+            Failure::Refused if ssh => KEY_REFUSED.to_owned(),
+            Failure::HostKey(key) if ssh && access.changed(key) => {
+                format!(
+                    "the host key of {} has changed. See Files, Access….",
+                    key.host
+                )
+            }
+            Failure::HostKey(key) if ssh => format!(
+                "the host key of {} is not trusted yet. Check it under Files, Access….",
+                key.host
+            ),
+            Failure::Certificate(text) => {
+                format!("the server's certificate could not be verified: {text}")
+            }
+            _ => failure.to_string(),
+        }
+    }
+
+    /// Says in the setup form, and on the app line while the dialog is closed, why the clone of
+    /// `name` failed.
+    fn clone_failed(&mut self, name: &str, line: String) {
+        if self.file_list.is_none() {
+            self.error = Some(format!("Could not set up {name}: {line}"));
+        }
+        if let Some(form) = &mut self.setup {
+            form.cloning = false;
+            form.error = Some(line);
+        }
+    }
+
+    /// Queues a setup action that syncs over SSH once the lock is open, asking for it.
+    fn queue_unlocked(&mut self, task: Task) {
+        let closed = self.access.as_ref().filter(|access| !access.is_open());
+        let Some(access) = closed else {
+            self.queue(task);
+            return;
+        };
+        match access.open(true) {
+            Ok(()) => self.locked_tasks.push(task),
+            Err(why) => self.lock_refused(task, Some(why)),
+        }
+    }
+
+    /// What becomes of a setup action whose lock stays closed, for the reason `why`, or because
+    /// the user did not open it.
+    fn lock_refused(&mut self, task: Task, why: Option<String>) {
+        match task {
+            Task::Clone { name, .. } => {
+                self.clone_failed(&name, why.unwrap_or_else(|| NOT_UNLOCKED.to_owned()));
+            }
+            // The file goes anyway; only the sync is left out.
+            Task::RemoveFile {
+                name, dir, file, ..
+            } => self.queue(Task::RemoveFile {
+                name,
+                dir,
+                file,
+                not_synced: Some(why.unwrap_or_else(|| LOCKED.to_owned())),
+            }),
+            _ => {}
+        }
+    }
+
+    /// The app's SSH key as the dialog shows it.
+    fn shown_key(&self) -> Option<files::PublicKey> {
+        let access = self.access.as_ref()?;
+        (access.public_key().map(files::PublicKey::Ready))
+            .or_else(|| access.is_making().then_some(files::PublicKey::Making))
+    }
+
+    /// The host key the dialog asks about, and whether another one is accepted for its host.
+    fn asked_host(&self) -> Option<(HostKey, bool)> {
+        let access = self.access.as_ref()?;
+        let key = match &self.setup {
+            Some(form) => form.host_key.as_ref(),
+            None => self
+                .host_keys
+                .get(self.file_list.as_ref()?.access.as_ref()?),
+        }?;
+        Some((key.clone(), access.changed(key)))
+    }
+
+    /// Makes the store if there is none, for a form that shows the key, and returns the form's line
+    /// where none can be made.
+    fn prepare_sign_in(&self) -> Option<String> {
+        let access = self.access.as_ref()?;
+        access.prepare();
+        (!access.secure()).then(|| SCREEN_LOCK_NEEDED.to_owned())
+    }
+
+    /// Accepts the host key the dialog asks about, then does what met it again: the clone, or the
+    /// sync of a repository with an open file.
+    fn trust_host(&mut self) {
+        let Some(access) = self.access.clone() else {
+            return;
+        };
+        let failed = |e: std::io::Error| format!("Could not save the host key: {e}");
+        if let Some(form) = &mut self.setup {
+            let Some(key) = form.host_key.clone() else {
+                return;
+            };
+            match access.trust(key) {
+                Ok(()) => self.start_clone(),
+                Err(e) => form.error = Some(failed(e)),
+            }
+            return;
+        }
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = list.access.clone() else {
+            return;
+        };
+        let Some(key) = self.host_keys.get(&name).cloned() else {
+            return;
+        };
+        if let Err(e) = access.trust(key) {
+            list.error = Some(failed(e));
+            return;
+        }
+        self.host_keys.remove(&name);
+        let dir = resolve(&self.listed_dir(Some(&name))).ok();
+        let open = (self.repos.iter()).find(|repo| Some(&repo.key.root) == dir.as_ref());
+        if let Some(key) = open.map(|repo| repo.key.clone()) {
+            self.queue_sync(&key, Trigger::User, Instant::now());
+        }
     }
 
     /// Acts on what the phone's answer changed: the syncs that waited for the lock run, or their
@@ -550,25 +725,42 @@ impl App {
         let waiting: Vec<RepoKey> = (self.repos.iter_mut())
             .filter_map(|repo| std::mem::take(&mut repo.waiting).then(|| repo.key.clone()))
             .collect();
-        let why = match event {
-            Event::Opened => None,
+        let tasks = std::mem::take(&mut self.locked_tasks);
+        // `Err` where the lock stays closed, with why unless the user did not open it.
+        let opened = match event {
+            Event::Opened => Ok(()),
             Event::StartedOver => {
                 self.error = Some(STORE_LOST.to_owned());
-                None
+                Ok(())
             }
-            Event::Refused => Some("unlock needed. Sync now asks for it.".to_owned()),
+            Event::Refused => Err(None),
             Event::Failed(reason) => {
                 log::warn!("{reason}");
-                Some(reason)
+                // A form that waits for the key says why there is none.
+                if let Some(form) = &mut self.setup {
+                    form.error = Some(reason.clone());
+                } else if let Some(list) = &mut self.file_list
+                    && list.access.is_some()
+                {
+                    list.error = Some(reason.clone());
+                }
+                Err(Some(reason))
             }
         };
+        // Queued again once the lock is open, or while a new store is being made.
+        for task in tasks {
+            match &opened {
+                Ok(()) => self.queue_unlocked(task),
+                Err(why) => self.lock_refused(task, why.clone()),
+            }
+        }
         for key in waiting {
-            let Some(why) = &why else {
-                // Queued again: the lock is open, or a new store is being made.
+            let Err(why) = &opened else {
                 self.sync_repo(&key, Instant::now());
                 continue;
             };
             if let Some(repo) = find_repo(&mut self.repos, Some(&key)) {
+                let why = why.as_deref().unwrap_or(LOCKED);
                 repo.status = Some(format!("Not synced: {why}"));
             }
         }
@@ -1052,10 +1244,21 @@ impl App {
             Done::ArchiveState { file, state } => self.archive_state(&file, state),
             Done::Synced { changed } => {
                 repo.status = None;
+                if let Some(name) = self.repo_at(&key.root).map(|repo| repo.name.clone()) {
+                    self.host_keys.remove(&name);
+                }
                 self.reload(&changed);
             }
             Done::NotSynced { failure, changed } => {
-                repo.status = Some(format!("Not synced: {failure}"));
+                let entry = self.repo_at(&key.root).cloned();
+                if let Some(entry) = &entry {
+                    self.keep_host_key(&entry.name, &failure);
+                }
+                let url = entry.as_ref().map(|entry| entry.url.as_str());
+                let line = self.failure_line(url, &failure);
+                if let Some(repo) = find_repo(&mut self.repos, Some(key)) {
+                    repo.status = Some(format!("Not synced: {line}"));
+                }
                 // A pull that got through before the push failed.
                 self.reload(&changed);
             }
@@ -1637,6 +1840,8 @@ impl App {
                     rows: dir.is_dir().then(|| self.rows_of(&dir)),
                     removing: self.removing_files.contains(&repo.name)
                         || self.removing_repo.as_ref() == Some(&repo.name),
+                    access: self.access.is_some()
+                        && access::kind_of(&repo.url) == Some(CredentialKind::SshKey),
                 }
             })
             .collect();
@@ -1720,15 +1925,36 @@ impl App {
                     form.removing = None;
                 }
             }
-            files::Outcome::AddRepository => self.setup = Some(SetupForm::default()),
+            files::Outcome::AddRepository => {
+                self.setup = Some(SetupForm {
+                    error: self.prepare_sign_in(),
+                    ..SetupForm::default()
+                });
+            }
             files::Outcome::SetUpAgain(name) => {
                 let listed = self.config.repos.iter().find(|repo| repo.name == name);
                 if let Some(url) = listed.map(|repo| repo.url.clone()) {
-                    self.setup = Some(SetupForm::again(name, url));
+                    self.setup = Some(SetupForm {
+                        error: self.prepare_sign_in(),
+                        ..SetupForm::again(name, url)
+                    });
                 }
             }
             files::Outcome::Clone => self.start_clone(),
             files::Outcome::CancelSetup => self.setup = None,
+            files::Outcome::Access(name) => {
+                let error = self.prepare_sign_in();
+                if let Some(form) = &mut self.file_list {
+                    form.access = Some(name);
+                    form.error = error;
+                }
+            }
+            files::Outcome::CloseAccess => {
+                if let Some(form) = &mut self.file_list {
+                    form.access = None;
+                }
+            }
+            files::Outcome::TrustHost => self.trust_host(),
         }
     }
 
@@ -1757,9 +1983,20 @@ impl App {
         };
         match task {
             Ok(task) => {
+                form.host_key = None;
+                if self.access.as_ref().is_some_and(|access| !access.secure()) {
+                    form.error = Some(SCREEN_LOCK_NEEDED.to_owned());
+                    return;
+                }
                 form.error = None;
                 form.cloning = true;
-                self.queue(task);
+                let ssh = matches!(&task, Task::Clone { url, .. }
+                    if access::kind_of(url) == Some(CredentialKind::SshKey));
+                if ssh {
+                    self.queue_unlocked(task);
+                } else {
+                    self.queue(task);
+                }
             }
             Err(e) => form.error = Some(e),
         }
@@ -1803,6 +2040,7 @@ impl App {
                 result: Ok(()),
             } => {
                 self.setup = None;
+                self.host_keys.remove(&name);
                 self.config.add_repo(name, url);
                 self.save_config();
                 self.read_files();
@@ -1813,16 +2051,37 @@ impl App {
             }
             Answer::Cloned {
                 name,
-                result: Err(e),
-                ..
+                url,
+                result: Err(failure),
             } => {
-                // With the dialog closed the app line says it; the form keeps it too.
-                if self.file_list.is_none() {
-                    self.error = Some(format!("Could not set up {name}: {e}"));
-                }
-                if let Some(form) = &mut self.setup {
-                    form.cloning = false;
-                    form.error = Some(e.to_string());
+                let signs_in = self
+                    .access
+                    .as_ref()
+                    .filter(|_| access::kind_of(&url) == Some(CredentialKind::SshKey));
+                let line = match (&failure, signs_in) {
+                    (Failure::Refused, Some(_)) => CLONE_KEY_REFUSED.to_owned(),
+                    (Failure::HostKey(key), Some(access)) => {
+                        let state = if access.changed(key) {
+                            "has changed"
+                        } else {
+                            "is not trusted yet"
+                        };
+                        format!(
+                            "the host key of {} {state}. Open Files to check it.",
+                            key.host
+                        )
+                    }
+                    _ => self.failure_line(Some(&url), &failure),
+                };
+                let signs_in = signs_in.is_some();
+                self.clone_failed(&name, line);
+                if let Failure::HostKey(key) = failure
+                    && signs_in
+                    && let Some(form) = &mut self.setup
+                {
+                    // The question stands in place of the line.
+                    form.error = None;
+                    form.host_key = Some(key);
                 }
             }
             Answer::Unpushed { name, result } => {
@@ -1840,6 +2099,7 @@ impl App {
                 self.removing_repo = None;
                 let error = match result {
                     Ok(()) => {
+                        self.host_keys.remove(&name);
                         self.config.remove_repo(&name);
                         self.save_config();
                         // Set only when the save failed.
@@ -1851,13 +2111,22 @@ impl App {
             }
             Answer::FileRemoved { name, file, result } => {
                 self.removing_files.retain(|repo| *repo != name);
-                self.removal_done(match result {
-                    Ok(None) => None,
-                    Ok(Some(e)) => Some(format!(
-                        "{file} was removed from {name}, but not synced: {e}"
-                    )),
+                let error = match result {
+                    Ok(None) => {
+                        self.host_keys.remove(&name);
+                        None
+                    }
+                    Ok(Some(failure)) => {
+                        self.keep_host_key(&name, &failure);
+                        let listed = self.config.repos.iter().find(|repo| repo.name == name);
+                        let line = self.failure_line(listed.map(|repo| &*repo.url), &failure);
+                        Some(format!(
+                            "{file} was removed from {name}, but not synced: {line}"
+                        ))
+                    }
                     Err(e) => Some(e),
-                });
+                };
+                self.removal_done(error);
                 // The sync may have changed open files of the clone.
                 self.reload_changed();
             }
@@ -1968,7 +2237,20 @@ impl App {
             return;
         }
         self.removing_files.push(name.clone());
-        self.queue(Task::RemoveFile { name, dir, file });
+        let ssh = self.config.repos.iter().any(|repo| {
+            repo.name == name && access::kind_of(&repo.url) == Some(CredentialKind::SshKey)
+        });
+        let task = Task::RemoveFile {
+            name,
+            dir,
+            file,
+            not_synced: None,
+        };
+        if ssh {
+            self.queue_unlocked(task);
+        } else {
+            self.queue(task);
+        }
         self.read_files();
     }
 
@@ -4399,10 +4681,13 @@ impl App {
             .filter(|section| self.can_remove_repository(&section.name))
             .map(|section| section.name.clone())
             .collect();
+        let (key, host) = (self.shown_key(), self.asked_host());
         let setup = files::Setup {
             form: self.setup.as_mut(),
             default: self.identity.as_ref().map(Option::as_ref),
             own_identity: self.own_identity,
+            key,
+            host,
         };
         if let Some(form) = &mut self.file_list
             && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, &removable, setup)

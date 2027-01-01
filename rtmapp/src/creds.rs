@@ -153,6 +153,22 @@ pub fn known_hosts(dir: &Path) -> Vec<HostKey> {
         .collect()
 }
 
+/// Writes `hosts` as the accepted host keys.
+pub fn write_known_hosts(dir: &Path, hosts: &[HostKey]) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let lines: String = (hosts.iter())
+        .map(|key| format!("{} {}\n", key.host, key.fingerprint))
+        .collect();
+    std::fs::write(dir.join(KNOWN_HOSTS), lines)
+}
+
+/// The public key line of the store in `dir`; `None` where there is no complete store.
+pub fn public_key(dir: &Path) -> Option<String> {
+    wrapped_key(dir).ok()??;
+    let line = std::fs::read_to_string(dir.join(SSH_PUBLIC_KEY)).ok()?;
+    Some(line.trim_end().to_owned())
+}
+
 /// `result`, with a file that is not there as `None`.
 fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {

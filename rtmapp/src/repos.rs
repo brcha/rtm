@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
-use rtmsync::{Change, Identity, Vcs};
+use rtmsync::{Change, HostKey, Identity, Vcs};
 use todotxt::LockDir;
 
 use crate::app::try_lock_briefly;
@@ -29,6 +29,8 @@ pub struct SetupForm {
     pub cloning: bool,
     /// The repository is listed already and is cloned again: its name stays.
     pub again: bool,
+    /// The host key the last clone met and the app does not trust.
+    pub host_key: Option<HostKey>,
 }
 
 impl SetupForm {
@@ -142,6 +144,8 @@ pub enum Task {
         name: String,
         dir: PathBuf,
         file: String,
+        /// Why the removal is not synced, when it must not be.
+        not_synced: Option<String>,
     },
     /// Discards the local commits of the repository in `dir`, the one `file` is in.
     Discard {
@@ -249,8 +253,13 @@ fn run(task: Task, locks: &LockDir, answers: &Sender<Answer>) {
             name,
             result: remove_clone(locks, &dir),
         },
-        Task::RemoveFile { name, dir, file } => {
-            let result = remove_file(locks, &dir, &file);
+        Task::RemoveFile {
+            name,
+            dir,
+            file,
+            not_synced,
+        } => {
+            let result = remove_file(locks, &dir, &file, not_synced);
             Answer::FileRemoved { name, file, result }
         }
         Task::Discard { dir, vcs, file } => {
@@ -292,10 +301,16 @@ fn remove_clone(locks: &LockDir, dir: &Path) -> Result<(), String> {
     })
 }
 
-/// Removes the file `file` of the clone in `dir`, and its archive, and syncs the clone once. The
-/// removal is committed before the files are deleted, so a failure in between never leaves a
-/// deletion that is not committed. The paths are built from the names, never from a resolved path.
-fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<Failure>, String> {
+/// Removes the file `file` of the clone in `dir`, and its archive, and syncs the clone once, unless
+/// `not_synced` says why not. The removal is committed before the files are deleted, so a failure
+/// in between never leaves a deletion that is not committed. The paths are built from the names,
+/// never from a resolved path.
+fn remove_file(
+    locks: &LockDir,
+    dir: &Path,
+    file: &str,
+    not_synced: Option<String>,
+) -> Result<Option<Failure>, String> {
     let (path, archive) = (dir.join(file), files::archive_of(dir, file));
     todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
     // Held until after the push.
@@ -308,10 +323,16 @@ fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<Failure
         .commit_removal(&[&path, &archive], &Change::Remove(path.clone()))
         .map_err(|e| format!("Could not remove {file}: {e}"))?;
     files::delete(dir, file)?;
-    let synced = Vcs::Git
-        .has_remote(&path)
-        .and_then(|remote| if remote { Vcs::Git.sync(&path) } else { Ok(()) });
-    Ok(synced.err().map(Failure::from))
+    let synced = Vcs::Git.has_remote(&path).and_then(|remote| {
+        if !remote {
+            return Ok(None);
+        }
+        match not_synced {
+            Some(why) => Ok(Some(Failure::Other(why))),
+            None => Vcs::Git.sync(&path).map(|()| None),
+        }
+    });
+    Ok(synced.unwrap_or_else(|e| Some(e.into())))
 }
 
 fn read_identity() -> Answer {

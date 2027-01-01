@@ -1,6 +1,7 @@
 //! The lock over the sign-in store: when it opens, when the user is asked, and what it then gives
 //! `rtmsync`. The phone's side of it is `Keystore`.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -23,7 +24,7 @@ pub const DESTROYED: i32 = 4;
 pub const FAILED: i32 = 5;
 
 /// The line of a lock that cannot open on this phone.
-const NO_SCREEN_LOCK: &str =
+pub const NO_SCREEN_LOCK: &str =
     "set a screen lock on this phone; the key and tokens are kept behind it.";
 
 /// The phone's side of the lock. No method waits: an answer comes later, through `poll`.
@@ -88,6 +89,8 @@ struct Shared {
 struct State {
     /// The private SSH key, there while the lock is open.
     ssh_key: Option<String>,
+    /// The public key line of the store.
+    public_key: Option<String>,
     hosts: Vec<HostKey>,
     operation: Option<Operation>,
     /// The user was asked, so no automatic sync asks again.
@@ -110,9 +113,9 @@ enum Operation {
 impl Access {
     /// The lock over the store in `dir`, closed.
     pub fn new(dir: PathBuf, phone: Box<dyn Keystore>) -> Access {
-        let hosts = creds::known_hosts(&dir);
         let state = Mutex::new(State {
-            hosts,
+            hosts: creds::known_hosts(&dir),
+            public_key: creds::public_key(&dir),
             ..State::default()
         });
         Access(Arc::new(Shared { dir, phone, state }))
@@ -120,6 +123,38 @@ impl Access {
 
     pub fn is_open(&self) -> bool {
         self.state().ssh_key.is_some()
+    }
+
+    /// Whether the phone has a screen lock.
+    pub fn secure(&self) -> bool {
+        self.0.phone.secure()
+    }
+
+    /// The line a Git host takes; `None` while there is no store.
+    pub fn public_key(&self) -> Option<String> {
+        self.state().public_key.clone()
+    }
+
+    /// Whether a store is being made.
+    pub fn is_making(&self) -> bool {
+        matches!(self.state().operation, Some(Operation::Make(_)))
+    }
+
+    /// Whether another key than `key` is accepted for its host.
+    pub fn changed(&self, key: &HostKey) -> bool {
+        (self.state().hosts.iter())
+            .any(|known| known.host == key.host && known.fingerprint != key.fingerprint)
+    }
+
+    /// Accepts `key` for its host, in place of any other.
+    pub fn trust(&self, key: HostKey) -> io::Result<()> {
+        let mut state = self.state();
+        let mut hosts = state.hosts.clone();
+        hosts.retain(|known| known.host != key.host);
+        hosts.push(key);
+        creds::write_known_hosts(&self.0.dir, &hosts)?;
+        state.hosts = hosts;
+        Ok(())
     }
 
     /// Makes the store, which opens the lock, where there is none and the phone has a screen lock.
@@ -174,6 +209,7 @@ impl Access {
                 Some(match creds::create(&self.0.dir, &key, &wrapped, &ssh) {
                     Ok(()) => {
                         state.ssh_key = Some(ssh.private);
+                        state.public_key = Some(ssh.public);
                         Event::Opened
                     }
                     Err(e) => Event::Failed(format!("the SSH key could not be saved: {e}")),
@@ -240,6 +276,7 @@ impl Access {
     }
 
     fn start_over(&self, state: &mut State) -> Event {
+        state.public_key = None;
         if let Err(e) = creds::discard(&self.0.dir) {
             return Event::Failed(format!("the lost sign-in store could not be removed: {e}"));
         }

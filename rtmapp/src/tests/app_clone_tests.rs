@@ -1,5 +1,6 @@
 //! Setting up repositories through the Files dialog on the linked backend, from local remotes.
 
+use super::access_tests::{dialog, locked_phone, phone_dir};
 use super::support_tests::*;
 use super::*;
 use crate::config::{FileEntry, RepoEntry};
@@ -522,5 +523,42 @@ fn a_conflict_in_a_clone_is_discarded_for_the_remotes_lines() {
     assert_eq!(rows(&harness), ["Alpha from b"]);
     assert_eq!(git(&clone, &["rev-parse", "HEAD"]), remote);
     assert_eq!(git(&dir.join("remote"), &["rev-parse", "HEAD"]), remote);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The file and the removal are this backend's, so the lock's part in them is tested here.
+#[rstest]
+#[case::accepted(true, true, None)]
+#[case::dismissed(true, false, Some("unlock needed. Sync now asks for it."))]
+#[case::no_screen_lock(false, false, Some(access::NO_SCREEN_LOCK))]
+fn removing_a_file_opens_the_lock_to_push_and_removes_it_either_way(
+    #[case] secure: bool,
+    #[case] accepts: bool,
+    #[case] why: Option<&str>,
+) {
+    let _home = config_home();
+    let dir = phone_dir("ui-access-remove");
+    let work = dir.join("repos").join("work");
+    std::fs::write(work.join("extra.txt"), "Gamma\n").unwrap();
+    git(&work, &["add", "extra.txt"]);
+    git(&work, &["commit", "--quiet", "-m", "extra"]);
+    git(&work, &["push", "--quiet"]);
+    let phone = locked_phone(&dir);
+    let mut harness = dialog(&dir, Some(&phone));
+    {
+        let mut switches = phone.switches();
+        switches.secure = secure;
+        switches.accepts = accepts;
+    }
+    harness
+        .state_mut()
+        .remove_repository_file("work".to_owned(), "extra.txt".to_owned());
+    wait_until(&mut harness, |app| app.removing_files.is_empty());
+    assert!(!work.join("extra.txt").exists());
+    let remote = git(&dir.join("remote"), &["ls-tree", "--name-only", "HEAD"]);
+    assert_eq!(remote.contains("extra.txt"), why.is_some(), "{remote}");
+    let line = why.map(|why| format!("extra.txt was removed from work, but not synced: {why}"));
+    let shown = harness.state().file_list.as_ref().unwrap().error.clone();
+    assert_eq!(shown, line);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -63,3 +63,24 @@ fn an_address_asks_for_what_its_form_needs(
 ) {
     assert_eq!(kind_of(address), kind);
 }
+
+#[test]
+fn a_trusted_host_key_replaces_the_hosts_other_one_and_stays_after_a_restart() {
+    let dir = scratch("provider-trust");
+    let phone = Phone::default();
+    let key = |host: &str, fingerprint: &str| HostKey {
+        host: host.to_owned(),
+        fingerprint: fingerprint.to_owned(),
+    };
+    let access = phone.lock(&dir);
+    access.trust(key("a.example", "SHA256:old")).unwrap();
+    access.trust(key("b.example", "SHA256:b")).unwrap();
+    assert!(access.changed(&key("a.example", "SHA256:new")));
+    assert!(!access.changed(&key("c.example", "SHA256:c")));
+    access.trust(key("a.example", "SHA256:new")).unwrap();
+    let access = phone.lock(&dir);
+    assert!(access.trusts(&key("a.example", "SHA256:new")));
+    assert!(access.trusts(&key("b.example", "SHA256:b")));
+    assert!(!access.trusts(&key("a.example", "SHA256:old")));
+    let _ = std::fs::remove_dir_all(dir);
+}

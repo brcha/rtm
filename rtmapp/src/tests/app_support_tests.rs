@@ -76,6 +76,8 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         insets: Arc::default(),
         pasted: Arc::default(),
         access: None,
+        host_keys: HashMap::new(),
+        locked_tasks: Vec::new(),
     }
 }
 

@@ -521,6 +521,58 @@ fn the_setup_form_fits_a_narrow_window(#[case] default: Option<&str>) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[rstest]
+#[case::the_setup_form(true, "Cancel")]
+#[case::access(false, "Back")]
+fn the_key_and_the_host_key_question_fit_a_narrow_window(#[case] setup: bool, #[case] last: &str) {
+    let dir = temp_dir("ui-narrow-key");
+    let creds = dir.join("creds");
+    let host = "a-long-host-name.".repeat(5) + "example.com";
+    let print = format!("SHA256:{}", "a".repeat(43));
+    std::fs::create_dir_all(&creds).unwrap();
+    std::fs::write(creds.join("known_hosts"), format!("{host} SHA256:old\n")).unwrap();
+    let phone = crate::access::support_tests::Phone::default();
+    phone.make_store(&creds);
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    let url = format!("git@{host}:{}.git", "a-long-path/".repeat(8));
+    let key = rtmsync::HostKey {
+        host,
+        fingerprint: print.clone(),
+    };
+    let name = "a long repository name ".repeat(4).trim().to_owned();
+    let app = harness.state_mut();
+    app.mobile = true;
+    app.identity = Some(None);
+    app.access = Some(phone.lock(&creds));
+    app.config.repos = vec![crate::config::RepoEntry {
+        name: name.clone(),
+        url: url.clone(),
+    }];
+    app.host_keys.insert(name.clone(), key.clone());
+    app.file_list = Some(FilesForm::default());
+    app.read_files();
+    if setup {
+        app.setup = Some(crate::repos::SetupForm {
+            address: url,
+            host_key: Some(key),
+            ..Default::default()
+        });
+    } else {
+        app.file_list.as_mut().unwrap().access = Some(name);
+    }
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    // The dialog is taller than the window and scrolls to its end.
+    harness.get_by_label(last).scroll_to_me();
+    harness.run();
+    for label in ["Trust the new key", last] {
+        assert!(inside(&harness, label), "{label}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
     let dir = temp_dir("ui-narrow-remove");
