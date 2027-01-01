@@ -6,11 +6,12 @@
 //! each other; the app writes a file only while its repository's worker is idle, so they
 //! never overlap a save either.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
-use rtmsync::{Change, Checked, Refusal, State, Vcs};
+use rtmsync::{Change, Checked, HostKey, Refusal, State, Vcs};
 use todotxt::LockDir;
 
 use crate::config::AppConfig;
@@ -147,6 +148,42 @@ enum Job {
     Sync(Vec<PathBuf>),
 }
 
+/// Why an operation that reaches a remote failed, by the cases the app can tell apart. It prints
+/// what the error printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    NoCredentials,
+    Refused,
+    HostKey(HostKey),
+    Certificate(String),
+    Other(String),
+}
+
+impl From<rtmsync::Error> for Failure {
+    fn from(error: rtmsync::Error) -> Failure {
+        match error {
+            rtmsync::Error::CredentialsMissing => Failure::NoCredentials,
+            rtmsync::Error::CredentialsRefused => Failure::Refused,
+            rtmsync::Error::UntrustedHostKey(key) => Failure::HostKey(key),
+            rtmsync::Error::Certificate(cause) => Failure::Certificate(cause.to_string()),
+            other => Failure::Other(other.to_string()),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::NoCredentials => fmt::Display::fmt(&rtmsync::Error::CredentialsMissing, f),
+            Failure::Refused => fmt::Display::fmt(&rtmsync::Error::CredentialsRefused, f),
+            Failure::HostKey(key) => {
+                fmt::Display::fmt(&rtmsync::Error::UntrustedHostKey(key.clone()), f)
+            }
+            Failure::Certificate(text) | Failure::Other(text) => f.write_str(text),
+        }
+    }
+}
+
 pub enum Done {
     /// The check on open of `file`.
     Checked {
@@ -168,7 +205,7 @@ pub enum Done {
     /// The pull or push failed (offline, timeout, rejected push); local commits wait for the next.
     /// `changed`: the files the pull changed before the push failed.
     NotSynced {
-        error: String,
+        failure: Failure,
         changed: Vec<PathBuf>,
     },
     /// The repository now has conflicts to resolve by hand.
@@ -417,8 +454,12 @@ fn sync_files(vcs: Vcs, files: &[PathBuf], locks: &LockDir) -> Done {
     match result {
         Ok(()) => Done::Synced { changed },
         Err(e) => Done::NotSynced {
-            error: e.to_string(),
+            failure: e.into(),
             changed,
         },
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sync_failure_tests.rs"]
+mod failure_tests;

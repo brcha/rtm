@@ -39,6 +39,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - Repositories live in `repos/<name>/` beside the config (`App::repos_dir`); `[[repos]]` holds a name and an address, never a credential, and an entry is written only after its clone succeeded.
 - What no open file's worker does for a repository runs on the one thread of `repos.rs`, never on the UI thread; the removal of a repository, or of a file in one, holds the write lock on the clone's directory and is offered only with the tabs of what it removes closed.
 - A file closed by a conflict offers only the discard of its unpushed commits, run on the thread of `repos.rs`; rtmapp never pushes a side branch and never keeps the files of a conflicted repository open.
+- Failures of a sync, a clone and a removal sync travel as `sync::Failure`; only the line shown turns them into text.
 - The default commit identity is Git configuration, never `config.toml`; the app writes it only where `App::own_identity` is on, which Android sets.
 - The `linked` feature is for tests and trials only; tests that need the library are compiled only with it (`app_clone_tests.rs`), and each holds `config_home`, the one Git configuration of the test process.
 - In `files/`, `done.txt` and `*.done.txt` are archives, never listed and never created as todo files (`files::reserved`, tested against `TodoLibrary::archive_path`); the dialog creates with `create_new` and never replaces a file, and removes only a file without a tab, its archive first, under the write lock.

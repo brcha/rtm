@@ -479,7 +479,7 @@ impl App {
 
     /// The answer to `asking`: yes commits the outside changes or adds the file, then syncs; no
     /// closes a modified file, and opens an untracked one without sync (asked again next time).
-    fn answer(&mut self, yes: bool) {
+    fn handle_sync_answer(&mut self, yes: bool) {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
@@ -952,8 +952,8 @@ impl App {
                 repo.status = None;
                 self.reload(&changed);
             }
-            Done::NotSynced { error, changed } => {
-                repo.status = Some(format!("Not synced: {error}"));
+            Done::NotSynced { failure, changed } => {
+                repo.status = Some(format!("Not synced: {failure}"));
                 // A pull that got through before the push failed.
                 self.reload(&changed);
             }
@@ -1317,7 +1317,7 @@ impl App {
             }
         });
         if let Some(yes) = answer {
-            self.answer(yes);
+            self.handle_sync_answer(yes);
         }
     }
 
@@ -1682,80 +1682,84 @@ impl App {
     fn background_results(&mut self) {
         let answers = self.background.as_ref().map(Background::poll);
         for answer in answers.unwrap_or_default() {
-            match answer {
-                Answer::Identity(identity) => {
-                    self.identity = Some(identity);
-                    self.fill_settings_identity();
-                }
-                Answer::IdentityNotSaved(e) => {
-                    self.error = Some(format!("Could not save the name and email: {e}"));
-                }
-                Answer::Cloned {
-                    name,
-                    url,
-                    result: Ok(()),
-                } => {
-                    self.setup = None;
-                    self.config.add_repo(name, url);
-                    self.save_config();
-                    self.read_files();
-                    // Set only when the save failed; the dialog's backdrop covers the app line.
-                    if let Some(form) = &mut self.file_list {
-                        form.error = self.error.take();
-                    }
-                }
-                Answer::Cloned {
-                    name,
-                    result: Err(e),
-                    ..
-                } => {
-                    // With the dialog closed the app line says it; the form keeps it too.
-                    if self.file_list.is_none() {
-                        self.error = Some(format!("Could not set up {name}: {e}"));
-                    }
-                    if let Some(form) = &mut self.setup {
-                        form.cloning = false;
-                        form.error = Some(e);
-                    }
-                }
-                Answer::Unpushed { name, result } => {
-                    if let Some(files::Removal::Repository {
-                        name: asked,
-                        unpushed,
-                        ..
-                    }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
-                        && *asked == name
-                    {
-                        *unpushed = Some(result);
-                    }
-                }
-                Answer::Removed { name, result } => {
-                    self.removing_repo = None;
-                    let error = match result {
-                        Ok(()) => {
-                            self.config.remove_repo(&name);
-                            self.save_config();
-                            // Set only when the save failed.
-                            self.error.take()
-                        }
-                        Err(e) => Some(format!("Could not remove {name}: {e}")),
-                    };
-                    self.removal_done(error);
-                }
-                Answer::FileRemoved { name, file, result } => {
-                    self.removing_files.retain(|repo| *repo != name);
-                    self.removal_done(match result {
-                        Ok(None) => None,
-                        Ok(Some(e)) => Some(format!(
-                            "{file} was removed from {name}, but not synced: {e}"
-                        )),
-                        Err(e) => Some(e),
-                    });
-                    // The sync may have changed open files of the clone.
-                    self.reload_changed();
-                }
-                Answer::Discarded { dir, result } => self.discarded(&dir, result),
+            self.handle_repo_answer(answer);
+        }
+    }
+
+    fn handle_repo_answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Identity(identity) => {
+                self.identity = Some(identity);
+                self.fill_settings_identity();
             }
+            Answer::IdentityNotSaved(e) => {
+                self.error = Some(format!("Could not save the name and email: {e}"));
+            }
+            Answer::Cloned {
+                name,
+                url,
+                result: Ok(()),
+            } => {
+                self.setup = None;
+                self.config.add_repo(name, url);
+                self.save_config();
+                self.read_files();
+                // Set only when the save failed; the dialog's backdrop covers the app line.
+                if let Some(form) = &mut self.file_list {
+                    form.error = self.error.take();
+                }
+            }
+            Answer::Cloned {
+                name,
+                result: Err(e),
+                ..
+            } => {
+                // With the dialog closed the app line says it; the form keeps it too.
+                if self.file_list.is_none() {
+                    self.error = Some(format!("Could not set up {name}: {e}"));
+                }
+                if let Some(form) = &mut self.setup {
+                    form.cloning = false;
+                    form.error = Some(e.to_string());
+                }
+            }
+            Answer::Unpushed { name, result } => {
+                if let Some(files::Removal::Repository {
+                    name: asked,
+                    unpushed,
+                    ..
+                }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
+                    && *asked == name
+                {
+                    *unpushed = Some(result);
+                }
+            }
+            Answer::Removed { name, result } => {
+                self.removing_repo = None;
+                let error = match result {
+                    Ok(()) => {
+                        self.config.remove_repo(&name);
+                        self.save_config();
+                        // Set only when the save failed.
+                        self.error.take()
+                    }
+                    Err(e) => Some(format!("Could not remove {name}: {e}")),
+                };
+                self.removal_done(error);
+            }
+            Answer::FileRemoved { name, file, result } => {
+                self.removing_files.retain(|repo| *repo != name);
+                self.removal_done(match result {
+                    Ok(None) => None,
+                    Ok(Some(e)) => Some(format!(
+                        "{file} was removed from {name}, but not synced: {e}"
+                    )),
+                    Err(e) => Some(e),
+                });
+                // The sync may have changed open files of the clone.
+                self.reload_changed();
+            }
+            Answer::Discarded { dir, result } => self.discarded(&dir, result),
         }
     }
 

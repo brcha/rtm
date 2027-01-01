@@ -142,7 +142,7 @@ fn a_file_created_in_the_clone_of_an_empty_remote_reaches_it() {
     type_into(&mut harness, "File name in empty", "tasks");
     click(&mut harness, "Create in empty");
     settle(&mut harness);
-    harness.state_mut().answer(true);
+    harness.state_mut().handle_sync_answer(true);
     settle(&mut harness);
 
     let pushed = git(

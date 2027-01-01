@@ -692,7 +692,7 @@ fn outside_changes_are_committed_and_pushed_when_the_user_says_yes() {
         Some((_, Question::Modified))
     ));
 
-    app.answer(true);
+    app.handle_sync_answer(true);
     wait(&mut app);
     assert!(app.file().unwrap().asking.is_none());
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: commit outside changes");
@@ -709,7 +709,7 @@ fn outside_changes_close_the_file_when_the_user_says_no() {
     let dir = remote_and_clones("ask modified no", "Alpha\n");
     std::fs::write(dir.join("a/todo.txt"), "Alpha\nBy hand\n").unwrap();
     let mut app = synced_app(&dir, &dir.join("a/todo.txt"));
-    app.answer(false);
+    app.handle_sync_answer(false);
     assert!(app.file().unwrap().library.is_none() && worker(&app).is_none());
     assert!(
         app.file()
@@ -736,7 +736,7 @@ fn an_untracked_file_is_added_and_pushed_when_the_user_says_yes() {
         Some((_, Question::Untracked))
     ));
 
-    app.answer(true);
+    app.handle_sync_answer(true);
     wait(&mut app);
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: track other.txt");
     assert_eq!(subjects(&dir.join("remote"), 1), "rtm: track other.txt");
@@ -749,7 +749,7 @@ fn an_untracked_file_opens_without_sync_when_the_user_says_no() {
     let dir = remote_and_clones("ask untracked no", "Alpha\n");
     std::fs::write(dir.join("a/other.txt"), "Other\n").unwrap();
     let mut app = synced_app(&dir, &dir.join("a/other.txt"));
-    app.answer(false);
+    app.handle_sync_answer(false);
     assert!(
         app.file().unwrap().library.is_some()
             && worker(&app).is_none()
@@ -820,7 +820,7 @@ fn a_new_file_in_a_repository_is_asked_about_and_added() {
         app.file().unwrap().asking,
         Some((_, Question::Untracked))
     ));
-    app.answer(true);
+    app.handle_sync_answer(true);
     wait(&mut app);
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: track new.txt");
     assert_eq!(status(&app), None);
@@ -1406,7 +1406,7 @@ fn dont_open_on_the_target_puts_the_moved_item_back() {
 
     move_to(&mut app, &source, 1, &target);
     app.active = Some(resolve(&target).unwrap());
-    app.answer(false);
+    app.handle_sync_answer(false);
     wait(&mut app);
 
     let source_file = app.files.first().unwrap();
@@ -1515,7 +1515,7 @@ fn an_uncommitted_outside_edit_is_asked_about_before_a_commit_takes_it() {
     assert_eq!(&lines[..2], ["Alpha", "By hand"]);
     assert!(lines[2].ends_with("Bravo"), "{lines:?}");
 
-    app.answer(true);
+    app.handle_sync_answer(true);
     wait(&mut app);
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: commit outside changes");
     let _ = std::fs::remove_dir_all(dir);
@@ -1796,7 +1796,7 @@ fn an_archive_waits_while_the_todo_file_is_asked_about() {
     app.flush();
     assert!(!a.join("done.txt").exists());
 
-    app.answer(true);
+    app.handle_sync_answer(true);
     wait(&mut app);
     assert_eq!(
         subjects(&a, 2),

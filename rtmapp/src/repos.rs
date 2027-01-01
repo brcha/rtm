@@ -11,6 +11,7 @@ use todotxt::LockDir;
 
 use crate::app::try_lock_briefly;
 use crate::files;
+use crate::sync::Failure;
 
 /// The setup form, from its opening until its clone succeeded or it is cancelled.
 #[derive(Debug, Default)]
@@ -158,7 +159,7 @@ pub enum Answer {
     Cloned {
         name: String,
         url: String,
-        result: Result<(), String>,
+        result: Result<(), Failure>,
     },
     Unpushed {
         name: String,
@@ -172,7 +173,7 @@ pub enum Answer {
         name: String,
         file: String,
         /// `Ok` when the files are gone, with why the sync after that failed, if it did.
-        result: Result<Option<String>, String>,
+        result: Result<Option<Failure>, String>,
     },
     Discarded {
         dir: PathBuf,
@@ -235,7 +236,7 @@ fn run(task: Task, locks: &LockDir, answers: &Sender<Answer>) {
             });
             let result = written
                 .and_then(|()| rtmsync::clone(&url, &dir, identity.as_ref()))
-                .map_err(|e: rtmsync::Error| e.to_string());
+                .map_err(Failure::from);
             Answer::Cloned { name, url, result }
         }
         Task::CheckUnpushed { name, dir } => {
@@ -294,7 +295,7 @@ fn remove_clone(locks: &LockDir, dir: &Path) -> Result<(), String> {
 /// Removes the file `file` of the clone in `dir`, and its archive, and syncs the clone once. The
 /// removal is committed before the files are deleted, so a failure in between never leaves a
 /// deletion that is not committed. The paths are built from the names, never from a resolved path.
-fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<String>, String> {
+fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<Failure>, String> {
     let (path, archive) = (dir.join(file), files::archive_of(dir, file));
     todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
     // Held until after the push.
@@ -310,7 +311,7 @@ fn remove_file(locks: &LockDir, dir: &Path, file: &str) -> Result<Option<String>
     let synced = Vcs::Git
         .has_remote(&path)
         .and_then(|remote| if remote { Vcs::Git.sync(&path) } else { Ok(()) });
-    Ok(synced.err().map(|e| e.to_string()))
+    Ok(synced.err().map(Failure::from))
 }
 
 fn read_identity() -> Answer {
