@@ -18,6 +18,7 @@ use crate::access::{self, Access, Event, Keystore};
 use crate::archive::{self, ArchiveForm};
 use crate::clipboard::Pasted;
 use crate::config::{self, AppConfig, RepoEntry};
+use crate::creds::{Secret, Token};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
@@ -64,6 +65,16 @@ const KEY_REFUSED: &str =
 /// The same for a clone, whose repository has no "Access…" yet.
 const CLONE_KEY_REFUSED: &str =
     "the remote refused the app's key. Add it to the Git host with write access.";
+
+const NO_TOKEN: &str = "the remote asks for a token. Enter one under Files, Access….";
+const TOKEN_REFUSED: &str = "the remote refused the token. Check it under Files, Access….";
+
+/// The same for a clone, whose repository has no "Access…" yet.
+const CLONE_NO_TOKEN: &str = "the remote asks for a token.";
+const CLONE_TOKEN_REFUSED: &str = "the remote refused the token.";
+
+/// The line of a token that waited for a lock the user did not open.
+const TOKEN_NOT_UNLOCKED: &str = "The phone was not unlocked. The token was not saved.";
 
 /// The app line once the sign-in store was lost with the phone's key.
 const STORE_LOST: &str = "The phone's key for the app's secrets was lost, so the app's SSH key and \
@@ -182,6 +193,8 @@ pub struct App {
     host_keys: HashMap<String, HostKey>,
     /// The setup actions that wait for the lock to open.
     locked_tasks: Vec<Task>,
+    /// The token that waits for it, with its repository's name.
+    locked_token: Option<(String, Token)>,
 }
 
 /// What asks for a sync, which decides what a closed lock does to it.
@@ -432,6 +445,7 @@ impl App {
             access,
             host_keys: HashMap::new(),
             locked_tasks: Vec::new(),
+            locked_token: None,
         };
         app.connect_all();
         app
@@ -555,11 +569,21 @@ impl App {
         }
     }
 
-    /// Whether syncing the repository at `root` needs the lock: it is one of `repos/` whose
-    /// address is an SSH one.
+    /// Whether syncing the repository at `root` needs the lock: it is one of `repos/` that signs
+    /// in with something behind it.
     fn needs_lock(&self, root: &Path) -> bool {
-        self.repo_at(root)
-            .is_some_and(|repo| access::kind_of(&repo.url) == Some(CredentialKind::SshKey))
+        self.repo_at(root).is_some_and(|repo| self.uses_lock(repo))
+    }
+
+    /// Whether `repo` signs in with the SSH key or with a saved token.
+    fn uses_lock(&self, repo: &RepoEntry) -> bool {
+        match access::kind_of(&repo.url) {
+            Some(CredentialKind::SshKey) => true,
+            Some(CredentialKind::Token) => {
+                (self.access.as_ref()).is_some_and(|access| access.has_token(&repo.name))
+            }
+            None => false,
+        }
     }
 
     /// The entry of the repository of `repos/` at `root`.
@@ -584,8 +608,12 @@ impl App {
         let Some(access) = &self.access else {
             return failure.to_string();
         };
-        let ssh = url.and_then(access::kind_of) == Some(CredentialKind::SshKey);
+        let kind = url.and_then(access::kind_of);
+        let ssh = kind == Some(CredentialKind::SshKey);
+        let https = kind == Some(CredentialKind::Token);
         match failure {
+            Failure::NoCredentials if https => NO_TOKEN.to_owned(),
+            Failure::Refused if https => TOKEN_REFUSED.to_owned(),
             Failure::NoCredentials if ssh && access.secure() => LOCKED.to_owned(),
             Failure::NoCredentials if ssh => access::NO_SCREEN_LOCK.to_owned(),
             Failure::Refused if ssh => KEY_REFUSED.to_owned(),
@@ -636,6 +664,9 @@ impl App {
     fn lock_refused(&mut self, task: Task, why: Option<String>) {
         match task {
             Task::Clone { name, .. } => {
+                if let Some(access) = &self.access {
+                    access.set_clone_token(None);
+                }
                 self.clone_failed(&name, why.unwrap_or_else(|| NOT_UNLOCKED.to_owned()));
             }
             // The file goes anyway; only the sync is left out.
@@ -709,11 +740,91 @@ impl App {
             return;
         }
         self.host_keys.remove(&name);
-        let dir = resolve(&self.listed_dir(Some(&name))).ok();
+        self.sync_listed(&name);
+    }
+
+    /// Syncs the repository `name` for the user, if a file of it is open.
+    fn sync_listed(&mut self, name: &str) {
+        let dir = resolve(&self.listed_dir(Some(name))).ok();
         let open = (self.repos.iter()).find(|repo| Some(&repo.key.root) == dir.as_ref());
         if let Some(key) = open.map(|repo| repo.key.clone()) {
             self.queue_sync(&key, Trigger::User, Instant::now());
         }
+    }
+
+    /// Saves what "Access…" holds as the token of its repository, then syncs that one.
+    fn save_token(&mut self) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = list.access.clone() else {
+            return;
+        };
+        let Some(repo) = self.config.repos.iter().find(|repo| repo.name == name) else {
+            return;
+        };
+        let secret = Secret(list.token.0.trim().to_owned());
+        list.error = if !access.secure() {
+            Some(SCREEN_LOCK_NEEDED.to_owned())
+        } else if secret.0.is_empty() {
+            Some("Enter a token.".to_owned())
+        } else {
+            None
+        };
+        if list.error.is_none() {
+            let token = Token {
+                url: repo.url.clone(),
+                user: list.user.trim().to_owned(),
+                secret,
+            };
+            self.save_when_open(name, token);
+        }
+    }
+
+    /// Saves `token` once the lock is open, asking for it.
+    fn save_when_open(&mut self, name: String, token: Token) {
+        let Some(access) = self.access.clone() else {
+            return;
+        };
+        let saved = match access.open(true) {
+            Ok(()) if !access.is_open() => {
+                self.locked_token = Some((name, token));
+                return;
+            }
+            opened => opened.and_then(|()| access.save_token(&name, token)),
+        };
+        let list = self.file_list.as_mut();
+        match (saved, list) {
+            (Ok(()), list) => {
+                if let Some(list) = list {
+                    list.user.clear();
+                    list.token = Secret::default();
+                    list.error = None;
+                }
+                self.sync_listed(&name);
+            }
+            (Err(e), Some(list)) => list.error = Some(e),
+            (Err(e), None) => self.error = Some(e),
+        }
+    }
+
+    fn remove_token(&mut self) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = &list.access else {
+            return;
+        };
+        let removed = access.remove_token(name);
+        list.error = removed
+            .err()
+            .map(|e| format!("The token could not be removed: {e}"));
     }
 
     /// Acts on what the phone's answer changed: the syncs that waited for the lock run, or their
@@ -726,6 +837,7 @@ impl App {
             .filter_map(|repo| std::mem::take(&mut repo.waiting).then(|| repo.key.clone()))
             .collect();
         let tasks = std::mem::take(&mut self.locked_tasks);
+        let token = self.locked_token.take();
         // `Err` where the lock stays closed, with why unless the user did not open it.
         let opened = match event {
             Event::Opened => Ok(()),
@@ -752,6 +864,18 @@ impl App {
             match &opened {
                 Ok(()) => self.queue_unlocked(task),
                 Err(why) => self.lock_refused(task, why.clone()),
+            }
+        }
+        if let Some((name, token)) = token {
+            match &opened {
+                // Waits again while a new store is being made.
+                Ok(()) => self.save_when_open(name, token),
+                Err(why) => {
+                    let line = why.clone();
+                    if let Some(list) = &mut self.file_list {
+                        list.error = Some(line.unwrap_or_else(|| TOKEN_NOT_UNLOCKED.to_owned()));
+                    }
+                }
             }
         }
         for key in waiting {
@@ -1840,8 +1964,7 @@ impl App {
                     rows: dir.is_dir().then(|| self.rows_of(&dir)),
                     removing: self.removing_files.contains(&repo.name)
                         || self.removing_repo.as_ref() == Some(&repo.name),
-                    access: self.access.is_some()
-                        && access::kind_of(&repo.url) == Some(CredentialKind::SshKey),
+                    access: self.access.is_some() && access::kind_of(&repo.url).is_some(),
                 }
             })
             .collect();
@@ -1947,14 +2070,19 @@ impl App {
                 if let Some(form) = &mut self.file_list {
                     form.access = Some(name);
                     form.error = error;
+                    form.user.clear();
+                    form.token = Secret::default();
                 }
             }
             files::Outcome::CloseAccess => {
                 if let Some(form) = &mut self.file_list {
                     form.access = None;
+                    form.token = Secret::default();
                 }
             }
             files::Outcome::TrustHost => self.trust_host(),
+            files::Outcome::SaveToken => self.save_token(),
+            files::Outcome::RemoveToken => self.remove_token(),
         }
     }
 
@@ -1990,9 +2118,24 @@ impl App {
                 }
                 form.error = None;
                 form.cloning = true;
-                let ssh = matches!(&task, Task::Clone { url, .. }
-                    if access::kind_of(url) == Some(CredentialKind::SshKey));
-                if ssh {
+                let mut locked = false;
+                if let Task::Clone { name, url, .. } = &task {
+                    let kind = access::kind_of(url);
+                    locked = kind == Some(CredentialKind::SshKey);
+                    if let Some(access) = &self.access {
+                        let secret = Secret(form.token.0.trim().to_owned());
+                        let https = kind == Some(CredentialKind::Token);
+                        let token = (https && !secret.0.is_empty()).then(|| Token {
+                            url: url.clone(),
+                            user: form.user.trim().to_owned(),
+                            secret,
+                        });
+                        // A repository set up again may have a token saved.
+                        locked |= token.is_some() || https && access.has_token(name);
+                        access.set_clone_token(token);
+                    }
+                }
+                if locked {
                     self.queue_unlocked(task);
                 } else {
                     self.queue(task);
@@ -2041,10 +2184,15 @@ impl App {
             } => {
                 self.setup = None;
                 self.host_keys.remove(&name);
-                self.config.add_repo(name, url);
+                self.config.add_repo(name.clone(), url);
                 self.save_config();
+                if let Some(access) = &self.access
+                    && let Err(e) = access.keep_clone_token(&name)
+                {
+                    self.error = Some(format!("{name} was set up, but {e}"));
+                }
                 self.read_files();
-                // Set only when the save failed; the dialog's backdrop covers the app line.
+                // Set only when a save failed; the dialog's backdrop covers the app line.
                 if let Some(form) = &mut self.file_list {
                     form.error = self.error.take();
                 }
@@ -2054,11 +2202,18 @@ impl App {
                 url,
                 result: Err(failure),
             } => {
+                if let Some(access) = &self.access {
+                    access.set_clone_token(None);
+                }
+                let kind = access::kind_of(&url);
                 let signs_in = self
                     .access
                     .as_ref()
-                    .filter(|_| access::kind_of(&url) == Some(CredentialKind::SshKey));
+                    .filter(|_| kind == Some(CredentialKind::SshKey));
+                let token = self.access.is_some() && kind == Some(CredentialKind::Token);
                 let line = match (&failure, signs_in) {
+                    (Failure::NoCredentials, _) if token => CLONE_NO_TOKEN.to_owned(),
+                    (Failure::Refused, _) if token => CLONE_TOKEN_REFUSED.to_owned(),
                     (Failure::Refused, Some(_)) => CLONE_KEY_REFUSED.to_owned(),
                     (Failure::HostKey(key), Some(access)) => {
                         let state = if access.changed(key) {
@@ -2102,7 +2257,13 @@ impl App {
                         self.host_keys.remove(&name);
                         self.config.remove_repo(&name);
                         self.save_config();
-                        // Set only when the save failed.
+                        if let Some(access) = &self.access
+                            && let Err(e) = access.remove_token(&name)
+                        {
+                            self.error =
+                                Some(format!("{name} was removed, but its token was not: {e}"));
+                        }
+                        // Set only when a save or the token's removal failed.
                         self.error.take()
                     }
                     Err(e) => Some(format!("Could not remove {name}: {e}")),
@@ -2237,16 +2398,15 @@ impl App {
             return;
         }
         self.removing_files.push(name.clone());
-        let ssh = self.config.repos.iter().any(|repo| {
-            repo.name == name && access::kind_of(&repo.url) == Some(CredentialKind::SshKey)
-        });
+        let locked =
+            (self.config.repos.iter()).any(|repo| repo.name == name && self.uses_lock(repo));
         let task = Task::RemoveFile {
             name,
             dir,
             file,
             not_synced: None,
         };
-        if ssh {
+        if locked {
             self.queue_unlocked(task);
         } else {
             self.queue(task);
@@ -4682,10 +4842,18 @@ impl App {
             .map(|section| section.name.clone())
             .collect();
         let (key, host) = (self.shown_key(), self.asked_host());
+        let shown = self
+            .file_list
+            .as_ref()
+            .and_then(|list| list.access.as_ref());
+        let token_saved =
+            (self.access.as_ref().zip(shown)).is_some_and(|(access, name)| access.has_token(name));
         let setup = files::Setup {
             form: self.setup.as_mut(),
             default: self.identity.as_ref().map(Option::as_ref),
             own_identity: self.own_identity,
+            signs_in: self.access.is_some(),
+            token_saved,
             key,
             host,
         };

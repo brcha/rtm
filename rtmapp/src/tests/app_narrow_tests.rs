@@ -573,6 +573,55 @@ fn the_key_and_the_host_key_question_fit_a_narrow_window(#[case] setup: bool, #[
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[rstest]
+#[case::the_setup_form(true, "Cancel")]
+#[case::access(false, "Back")]
+fn the_token_fields_fit_a_narrow_window(#[case] setup: bool, #[case] last: &str) {
+    let dir = temp_dir("ui-narrow-token");
+    let creds = dir.join("creds");
+    let phone = crate::access::support_tests::Phone::default();
+    phone.make_store(&creds);
+    let access = phone.lock(&creds);
+    access.open(false).unwrap();
+    access.poll();
+    let name = "a long repository name ".repeat(4).trim().to_owned();
+    let url = format!("https://example.com/{}.git", "a-long-path/".repeat(8));
+    let token = crate::creds::Token {
+        url: url.clone(),
+        user: String::new(),
+        secret: crate::creds::Secret("s3cret".to_owned()),
+    };
+    access.save_token(&name, token).unwrap();
+    let mut harness = harness_in(&dir, "Alpha\n", closed_url(), NARROW, |_| {});
+    let app = harness.state_mut();
+    app.mobile = true;
+    app.identity = Some(None);
+    app.access = Some(access);
+    app.config.repos = vec![crate::config::RepoEntry {
+        name: name.clone(),
+        url: url.clone(),
+    }];
+    app.file_list = Some(FilesForm::default());
+    app.read_files();
+    if setup {
+        app.setup = Some(crate::repos::SetupForm {
+            address: url,
+            ..Default::default()
+        });
+    } else {
+        app.file_list.as_mut().unwrap().access = Some(name);
+    }
+    harness.run();
+
+    controls_across(&harness);
+    floating_inside(&harness);
+    // The dialog is taller than the window and scrolls to its end.
+    harness.get_by_label(last).scroll_to_me();
+    harness.run();
+    assert!(inside(&harness, last), "{last}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_question_about_removing_a_long_name_fits_a_narrow_window() {
     let dir = temp_dir("ui-narrow-remove");

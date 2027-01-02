@@ -510,6 +510,18 @@ pub fn text_input(
     pad_y: i8,
     focus: Color32,
 ) -> egui::Response {
+    field(ui, p, text, hint, pad_y, focus, false)
+}
+
+fn field(
+    ui: &mut Ui,
+    p: &Palette,
+    text: &mut String,
+    hint: &str,
+    pad_y: i8,
+    focus: Color32,
+    password: bool,
+) -> egui::Response {
     let touch = touch(ui);
     let response = ui
         .scope(|ui| {
@@ -526,6 +538,7 @@ pub fn text_input(
                 state.expansion = 0.0;
             }
             let mut field = egui::TextEdit::singleline(text)
+                .password(password)
                 .hint_text(hint)
                 .font(FontId::proportional(13.3))
                 .margin(egui::Margin::symmetric(12, pad_y))
@@ -569,6 +582,27 @@ pub fn titled_input(
             let mut info = egui::WidgetInfo::text_edit(enabled, "", text.as_str(), hint);
             info.label = Some(title.to_owned());
             info
+        });
+        input
+    })
+    .inner
+}
+
+/// `titled_input` for a secret: masked, and its value stays out of the accessibility tree.
+pub fn titled_secret(ui: &mut Ui, p: &Palette, title: &str, text: &mut String) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(title).size(12.6).color(p.text));
+        let input = field(ui, p, text, "", 10, p.focus, true);
+        let enabled = input.enabled();
+        input.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(enabled, "", "", "");
+            info.label = Some(title.to_owned());
+            info
+        });
+        // `widget_info` knows plain text fields only.
+        ui.ctx().accesskit_node_builder(input.id, |node| {
+            node.set_role(egui::accesskit::Role::PasswordInput);
         });
         input
     })

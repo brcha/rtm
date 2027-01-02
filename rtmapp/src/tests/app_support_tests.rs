@@ -78,6 +78,7 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         access: None,
         host_keys: HashMap::new(),
         locked_tasks: Vec::new(),
+        locked_token: None,
     }
 }
 

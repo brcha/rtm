@@ -1,5 +1,7 @@
 //! The files of the sign-in store in `creds/`, beside the config. Only this module writes there.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io;
 use std::path::Path;
 
@@ -15,6 +17,27 @@ const WRAPPED_KEY: &str = "key";
 const SSH_KEY: &str = "ssh_key";
 const SSH_PUBLIC_KEY: &str = "ssh_key.pub";
 const KNOWN_HOSTS: &str = "known_hosts";
+/// One sealed file per repository, named after it.
+const TOKENS: &str = "tokens";
+
+/// A token as typed or saved. Its `Debug` shows nothing of it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// A token with the address it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub url: String,
+    /// The typed user name; empty when none was.
+    pub user: String,
+    pub secret: Secret,
+}
 
 /// The key the store's secrets are sealed under. It has no `Debug`, so no log line can hold it.
 pub struct DataKey([u8; 32]);
@@ -107,6 +130,8 @@ impl SshKey {
 /// Writes a new store: `ssh` with its private key sealed under `key`, then `wrapped`.
 pub fn create(dir: &Path, key: &DataKey, wrapped: &[u8], ssh: &SshKey) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    // A token of an earlier key would read as a lost one.
+    remove_tokens(dir)?;
     let sealed = key
         .seal(SSH_KEY, ssh.private.as_bytes())
         .ok_or_else(|| io::Error::other("the SSH key could not be encrypted"))?;
@@ -137,7 +162,64 @@ pub fn discard(dir: &Path) -> io::Result<()> {
     for name in [WRAPPED_KEY, SSH_KEY, SSH_PUBLIC_KEY] {
         found(std::fs::remove_file(dir.join(name)))?;
     }
-    Ok(())
+    remove_tokens(dir)
+}
+
+fn remove_tokens(dir: &Path) -> io::Result<()> {
+    found(std::fs::remove_dir_all(dir.join(TOKENS))).map(drop)
+}
+
+/// The repositories a token is saved for.
+pub fn token_names(dir: &Path) -> HashSet<String> {
+    let entries = std::fs::read_dir(dir.join(TOKENS));
+    (entries.into_iter().flatten().flatten())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        // A repository name starts with no dot, so this leaves out a file cut short.
+        .filter(|name| !name.starts_with('.'))
+        .collect()
+}
+
+/// The saved tokens by repository; `None` when one does not open under `key`.
+pub fn tokens(dir: &Path, key: &DataKey) -> io::Result<Option<HashMap<String, Token>>> {
+    let read = |name: String| {
+        let sealed = std::fs::read(dir.join(TOKENS).join(&name))?;
+        let text = key.open(&token_role(&name), &sealed);
+        Ok(text.and_then(|text| {
+            let text = String::from_utf8(text).ok()?;
+            let mut parts = text.splitn(3, '\n');
+            let token = Token {
+                url: parts.next()?.to_owned(),
+                user: parts.next()?.to_owned(),
+                secret: Secret(parts.next()?.to_owned()),
+            };
+            Some((name, token))
+        }))
+    };
+    token_names(dir).into_iter().map(read).collect()
+}
+
+/// Saves `token` for the repository `name`, in place of any it had.
+pub fn write_token(dir: &Path, key: &DataKey, name: &str, token: &Token) -> io::Result<()> {
+    let tokens = dir.join(TOKENS);
+    std::fs::create_dir_all(&tokens)?;
+    // No part holds a line break: each comes from a field of one line.
+    let text = format!("{}\n{}\n{}", token.url, token.user, token.secret.0);
+    let sealed = key
+        .seal(&token_role(name), text.as_bytes())
+        .ok_or_else(|| io::Error::other("the token could not be encrypted"))?;
+    // Renamed into place: half a token would read as a lost key.
+    let partial = tokens.join(format!(".{name}.tmp"));
+    std::fs::write(&partial, sealed)?;
+    std::fs::rename(partial, tokens.join(name))
+}
+
+pub fn remove_token(dir: &Path, name: &str) -> io::Result<()> {
+    found(std::fs::remove_file(dir.join(TOKENS).join(name))).map(drop)
+}
+
+/// A token's file opens only under its repository's name.
+fn token_role(name: &str) -> String {
+    format!("{TOKENS}/{name}")
 }
 
 /// The host keys the user accepted, one `host fingerprint` line each. A file that cannot be read

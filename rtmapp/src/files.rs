@@ -14,6 +14,7 @@ use rtmsync::{CredentialKind, HostKey, Identity};
 use todotxt::TodoLibrary;
 
 use crate::access;
+use crate::creds::Secret;
 use crate::repos::{self, SetupForm};
 use crate::theme::{self, Palette};
 
@@ -57,6 +58,10 @@ pub enum Outcome {
     CloseAccess,
     /// Accept the host key the dialog asks about.
     TrustHost,
+    /// Save the token typed under "Access…".
+    SaveToken,
+    /// Remove the saved token of the repository under "Access…".
+    RemoveToken,
     Cancel,
 }
 
@@ -68,6 +73,10 @@ pub struct Setup<'a> {
     pub default: Option<Option<&'a Identity>>,
     /// The app keeps the default identity.
     pub own_identity: bool,
+    /// The app signs in to remotes itself.
+    pub signs_in: bool,
+    /// The repository under "Access…" has a saved token.
+    pub token_saved: bool,
     /// The app's SSH key, where it has one to show.
     pub key: Option<PublicKey>,
     /// The host key the dialog asks about, and whether another one is accepted for its host.
@@ -132,6 +141,9 @@ pub struct FilesForm {
     pub removing: Option<Removal>,
     /// The repository whose sign-in is shown in place of the list.
     pub access: Option<String>,
+    /// The user name and the token typed there.
+    pub user: String,
+    pub token: Secret,
 }
 
 /// Whether `name` is the name of an archive, as `TodoLibrary::archive_path` writes them:
@@ -347,14 +359,15 @@ fn form_ui(
         return question_ui(ui, p, removal);
     }
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 16.0);
-    let default = setup.default.flatten();
-    let (key, host) = (setup.key.as_ref(), setup.host.as_ref());
-    if let Some(form) = setup.form {
-        return setup_ui(ui, p, form, default, setup.own_identity, key, host);
+    let mut setup = setup;
+    if let Some(form) = setup.form.take() {
+        return setup_ui(ui, p, form, &setup);
     }
     let shown = (form.sections.iter()).find(|section| Some(&section.name) == form.access.as_ref());
     if let Some(section) = shown {
-        return access_ui(ui, p, section, form.error.as_deref(), key, host);
+        let (user, token) = (&mut form.user, &mut form.token);
+        let error = form.error.as_deref();
+        return access_ui(ui, p, section, error, &setup, user, token);
     }
     // A setup offers the default identity, so it waits for it to be read.
     let can_set_up = setup.default.is_some();
@@ -447,17 +460,11 @@ fn form_ui(
     outcome
 }
 
-/// The form that sets a repository up, in place of the list. `default` is the identity its commits
-/// carry unless another one is typed.
-fn setup_ui(
-    ui: &mut Ui,
-    p: &Palette,
-    form: &mut SetupForm,
-    default: Option<&Identity>,
-    own_identity: bool,
-    key: Option<&PublicKey>,
-    host: Option<&(HostKey, bool)>,
-) -> Option<Outcome> {
+/// The form that sets a repository up, in place of the list.
+fn setup_ui(ui: &mut Ui, p: &Palette, form: &mut SetupForm, setup: &Setup) -> Option<Outcome> {
+    // The identity its commits carry unless another one is typed.
+    let default = setup.default.flatten();
+    let own_identity = setup.own_identity;
     let title = if form.again {
         "Set up repository again"
     } else {
@@ -478,6 +485,12 @@ fn setup_ui(
             theme::titled_input(ui, p, "Repository name", &mut form.name, "")
         });
         form.name_edited |= name.inner.changed();
+        if setup.signs_in && access::kind_of(form.address.trim()) == Some(CredentialKind::Token) {
+            theme::titled_input(ui, p, "User name (optional)", &mut form.user, "");
+            theme::titled_secret(ui, p, "Token (optional)", &mut form.token.0);
+            let hint = "A public repository needs none.";
+            ui.label(RichText::new(hint).size(12.6).color(p.muted));
+        }
         if let Some(default) = default {
             let mut commit_as = !form.other_identity;
             let text = format!("Commit as {} <{}>", default.name, default.email);
@@ -495,11 +508,11 @@ fn setup_ui(
         }
     });
     let ssh = access::kind_of(form.address.trim()) == Some(CredentialKind::SshKey);
-    if let Some(key) = key.filter(|_| ssh) {
+    if let Some(key) = setup.key.as_ref().filter(|_| ssh) {
         key_ui(ui, p, key);
     }
     let mut outcome = None;
-    if let Some((host, changed)) = host
+    if let Some((host, changed)) = &setup.host
         && host_ui(ui, p, host, *changed, "Trust and clone")
     {
         outcome = Some(Outcome::TrustHost);
@@ -536,21 +549,26 @@ fn access_ui(
     p: &Palette,
     section: &Section,
     error: Option<&str>,
-    key: Option<&PublicKey>,
-    host: Option<&(HostKey, bool)>,
+    setup: &Setup,
+    user: &mut String,
+    token: &mut Secret,
 ) -> Option<Outcome> {
     let title = format!("Access to {}", section.name);
     ui.add(Label::new(RichText::new(title).font(theme::bold(17.5)).color(p.text)).truncate());
     let url = RichText::new(&section.url).size(13.3).color(p.muted);
     ui.add(Label::new(url).truncate());
-    if let Some(key) = key {
-        key_ui(ui, p, key);
-    }
     let mut outcome = None;
-    if let Some((host, changed)) = host
-        && host_ui(ui, p, host, *changed, "Trust this key")
-    {
-        outcome = Some(Outcome::TrustHost);
+    if access::kind_of(&section.url) == Some(CredentialKind::Token) {
+        outcome = token_ui(ui, p, setup.token_saved, user, token);
+    } else {
+        if let Some(key) = &setup.key {
+            key_ui(ui, p, key);
+        }
+        if let Some((host, changed)) = &setup.host
+            && host_ui(ui, p, host, *changed, "Trust this key")
+        {
+            outcome = Some(Outcome::TrustHost);
+        }
     }
     if let Some(error) = error {
         ui.label(RichText::new(error).color(p.due));
@@ -558,6 +576,34 @@ fn access_ui(
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         if theme::secondary_button(ui, "Back").clicked() {
             outcome = Some(Outcome::CloseAccess);
+        }
+    });
+    outcome
+}
+
+/// The token of an `https://` repository, under "Access…".
+fn token_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    saved: bool,
+    user: &mut String,
+    token: &mut Secret,
+) -> Option<Outcome> {
+    let state = if saved {
+        "A token is saved."
+    } else {
+        "No token is saved."
+    };
+    ui.label(RichText::new(state).color(p.text));
+    theme::titled_input(ui, p, "User name (optional)", user, "");
+    theme::titled_secret(ui, p, "Token", &mut token.0);
+    let mut outcome = None;
+    ui.horizontal_wrapped(|ui| {
+        if theme::success_button(ui, "Save").clicked() {
+            outcome = Some(Outcome::SaveToken);
+        }
+        if saved && theme::danger_button(ui, "Remove token").clicked() {
+            outcome = Some(Outcome::RemoveToken);
         }
     });
     outcome

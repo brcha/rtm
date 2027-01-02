@@ -10,6 +10,7 @@ use rtmsync::{Change, HostKey, Identity, Vcs};
 use todotxt::LockDir;
 
 use crate::app::try_lock_briefly;
+use crate::creds::Secret;
 use crate::files;
 use crate::sync::Failure;
 
@@ -31,6 +32,9 @@ pub struct SetupForm {
     pub again: bool,
     /// The host key the last clone met and the app does not trust.
     pub host_key: Option<HostKey>,
+    /// For an `https://` address, with the token: the user name, when the host wants one.
+    pub user: String,
+    pub token: Secret,
 }
 
 impl SetupForm {

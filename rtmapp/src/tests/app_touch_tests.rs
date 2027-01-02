@@ -186,7 +186,13 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
             ..Default::default()
         });
     });
-    for screen in ["setup form with the key", "access"] {
+    for screen in [
+        "setup form with the key",
+        "access",
+        "setup form with a token",
+        "access to a token",
+    ] {
+        let https = screen.ends_with("token");
         over_page(&dir, size, screen, |h| {
             let creds = h.state().config_path.with_file_name("creds");
             let phone = crate::access::support_tests::Phone::default();
@@ -194,6 +200,24 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
             let access = phone.lock(&creds);
             access.prepare();
             access.poll();
+            let address = |name: &str| {
+                if https {
+                    format!("https://example.com/{name}.git")
+                } else {
+                    format!("git@example.com:{name}.git")
+                }
+            };
+            if screen == "access to a token" {
+                // With a token saved, "Remove token" shows too.
+                access.open(false).unwrap();
+                access.poll();
+                let token = crate::creds::Token {
+                    url: address("work"),
+                    user: String::new(),
+                    secret: crate::creds::Secret("s3cret".to_owned()),
+                };
+                access.save_token("work", token).unwrap();
+            }
             let key = rtmsync::HostKey {
                 host: "example.com".to_owned(),
                 fingerprint: "SHA256:abc".to_owned(),
@@ -203,17 +227,17 @@ fn dialogs_are_large_enough_for_a_finger(size: egui::Vec2) {
             app.identity = Some(None);
             app.config.repos = vec![crate::config::RepoEntry {
                 name: "work".to_owned(),
-                url: "git@example.com:work.git".to_owned(),
+                url: address("work"),
             }];
             app.host_keys.insert("work".to_owned(), key.clone());
             app.file_list = Some(FilesForm::default());
             app.read_files();
-            if screen == "access" {
+            if screen.starts_with("access") {
                 app.file_list.as_mut().unwrap().access = Some("work".to_owned());
             } else {
                 app.setup = Some(crate::repos::SetupForm {
-                    address: "git@example.com:new.git".to_owned(),
-                    host_key: Some(key),
+                    address: address("new"),
+                    host_key: (!https).then_some(key),
                     ..Default::default()
                 });
             }

@@ -4,15 +4,19 @@ use super::support_tests::*;
 use super::*;
 use crate::access::support_tests::Phone;
 use crate::config::RepoEntry;
+use crate::creds::{Secret, Token};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{Queryable, by};
 use rstest::rstest;
 use rtmsync::Identity;
 
 const SSH: &str = "git@example.com:work.git";
 const LOCKED_LINE: &str = "Not synced: unlock needed. Sync now asks for it.";
 const KEY_FIELD: &str = "App's public key";
+const HTTPS: &str = "https://example.com/work.git";
+const USER_FIELD: &str = "User name (optional)";
+const SETUP_TOKEN_FIELD: &str = "Token (optional)";
 
 /// `remote_and_clones` with its clone `b` as `repos/work`.
 pub(super) fn phone_dir(name: &str) -> PathBuf {
@@ -181,7 +185,11 @@ fn a_destroyed_key_is_said_on_the_app_line_and_the_sync_runs_with_the_new_one() 
 
 /// The app of `start` at rest, with the Files dialog open and a default identity.
 pub(super) fn dialog(dir: &Path, phone: Option<&Phone>) -> Harness<'static, App> {
-    let mut harness = start(dir, SSH, phone);
+    dialog_at(dir, SSH, phone)
+}
+
+fn dialog_at(dir: &Path, address: &str, phone: Option<&Phone>) -> Harness<'static, App> {
+    let mut harness = start(dir, address, phone);
     rest(&mut harness);
     let app = harness.state_mut();
     app.identity = Some(Some(Identity {
@@ -214,11 +222,45 @@ fn wait_for_clone(harness: &mut Harness<'_, App>) {
     });
 }
 
-/// An SSH address nothing listens on, so a clone of it fails without reaching the network.
-fn closed_ssh() -> String {
+/// An address of `scheme` nothing listens on, so a clone of it fails without reaching the network.
+fn closed(scheme: &str) -> String {
     closed_url()
-        .replace("http://", "ssh://git@")
+        .replace("http://", scheme)
         .replace("releases.json", "new.git")
+}
+
+fn closed_ssh() -> String {
+    closed("ssh://git@")
+}
+
+fn type_secret(harness: &mut Harness<'_, App>, field: &str, text: &str) {
+    let input = harness.get_by_role_and_label(Role::PasswordInput, field);
+    input.focus();
+    input.type_text(text);
+    harness.run_steps(2);
+}
+
+/// Whether any node of the accessibility tree holds `text` as its value.
+fn shows(harness: &Harness<'_, App>, text: &str) -> bool {
+    let holds = by().predicate(|node| node.value().is_some_and(|value| value.contains(text)));
+    harness.query_all(holds).next().is_some()
+}
+
+fn saved_token(dir: &Path) -> bool {
+    dir.join("creds").join("tokens").join("work").exists()
+}
+
+/// Makes the store of `phone` and saves a token for `repos/work` in it.
+fn save_work_token(dir: &Path, phone: &Phone) {
+    let access = phone.lock(&dir.join("creds"));
+    access.prepare();
+    assert_eq!(access.poll(), Some(crate::access::Event::Opened));
+    let token = Token {
+        url: HTTPS.to_owned(),
+        user: String::new(),
+        secret: Secret("s3cret".to_owned()),
+    };
+    access.save_token("work", token).unwrap();
 }
 
 fn host_key(host: &str, fingerprint: &str) -> HostKey {
@@ -248,6 +290,11 @@ fn the_setup_form_shows_the_key_for_an_ssh_address(#[case] address: &str, #[case
     add_repository(&mut harness, address);
     let field = harness.query_by_role_and_label(Role::TextInput, KEY_FIELD);
     assert_eq!(field.is_some(), shown);
+    let https = address.starts_with("https:");
+    let user = harness.query_by_role_and_label(Role::TextInput, USER_FIELD);
+    assert_eq!(user.is_some(), https);
+    let token = harness.query_by_role_and_label(Role::PasswordInput, SETUP_TOKEN_FIELD);
+    assert_eq!(token.is_some(), https);
     if let Some(field) = field {
         let key = field.value().unwrap();
         assert!(key.starts_with("ecdsa-sha2-nistp384 "), "{key}");
@@ -269,6 +316,12 @@ fn without_the_lock_none_of_the_sign_in_shows() {
     let dir = phone_dir("ui-access-off");
     let mut harness = dialog(&dir, None);
     assert!(harness.query_by_label("Access to work").is_none());
+    add_repository(&mut harness, HTTPS);
+    assert!(harness.query_by_label(SETUP_TOKEN_FIELD).is_none());
+    assert!(harness.query_by_label(USER_FIELD).is_none());
+    type_into(&mut harness, "Repository address", "");
+    harness.state_mut().setup = None;
+    harness.run();
     add_repository(&mut harness, SSH);
     assert!(harness.query_by_label(KEY_FIELD).is_none());
     let key = harness.state().repos[0].key.clone();
@@ -347,19 +400,26 @@ fn a_clone_that_meets_a_host_key_asks_and_clones_again(
 }
 
 #[rstest]
-#[case::refused(Failure::Refused, CLONE_KEY_REFUSED)]
+#[case::refused(SSH, Failure::Refused, CLONE_KEY_REFUSED)]
+#[case::no_token(HTTPS, Failure::NoCredentials, CLONE_NO_TOKEN)]
+#[case::token_refused(HTTPS, Failure::Refused, CLONE_TOKEN_REFUSED)]
 #[case::certificate(
+    SSH,
     Failure::Certificate("expired".to_owned()),
     "the server's certificate could not be verified: expired"
 )]
-#[case::other(Failure::Other("disk full".to_owned()), "disk full")]
-fn a_clone_that_fails_says_why(#[case] failure: Failure, #[case] line: &str) {
+#[case::other(SSH, Failure::Other("disk full".to_owned()), "disk full")]
+fn a_clone_that_fails_says_why(
+    #[case] address: &str,
+    #[case] failure: Failure,
+    #[case] line: &str,
+) {
     let dir = phone_dir("ui-access-clone-failed");
     let mut harness = dialog(&dir, Some(&Phone::default()));
-    add_repository(&mut harness, SSH);
+    add_repository(&mut harness, address);
     harness.state_mut().handle_repo_answer(Answer::Cloned {
         name: "new".to_owned(),
-        url: SSH.to_owned(),
+        url: address.to_owned(),
         result: Err(failure),
     });
     assert_eq!(form_error(&harness), Some(line));
@@ -397,6 +457,128 @@ fn each_failure_of_a_sync_has_its_line(#[case] failure: Failure, #[case] line: &
         status(&harness),
         Some(format!("Not synced: {line}").as_str())
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::succeeded(true)]
+#[case::failed(false)]
+fn the_token_typed_for_a_clone_is_saved_once_it_succeeded(#[case] succeeded: bool) {
+    let dir = phone_dir("ui-access-clone-token");
+    let mut harness = dialog(&dir, Some(&Phone::default()));
+    let address = closed("https://");
+    add_repository(&mut harness, &address);
+    type_into(&mut harness, USER_FIELD, "ann");
+    type_secret(&mut harness, SETUP_TOKEN_FIELD, "s3cret");
+    assert!(shows(&harness, "ann"));
+    assert!(!shows(&harness, "s3cret"));
+
+    // No frame runs between the two, so the clone's own answer comes too late to count.
+    harness.state_mut().start_clone();
+    harness.state_mut().handle_repo_answer(Answer::Cloned {
+        name: "new".to_owned(),
+        url: address,
+        result: succeeded.then_some(()).ok_or(Failure::Refused),
+    });
+    let tokens = dir.join("creds").join("tokens");
+    assert_eq!(tokens.join("new").exists(), succeeded);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_repository_with_a_saved_token_waits_for_the_lock() {
+    let dir = phone_dir("ui-access-saved-token");
+    let phone = Phone::default();
+    save_work_token(&dir, &phone);
+    phone.switches().silent = false;
+    phone.switches().accepts = false;
+    let mut harness = dialog_at(&dir, HTTPS, Some(&phone));
+    assert_eq!(phone.switches().tries, [true]);
+    assert_eq!(status(&harness), Some(LOCKED_LINE));
+
+    // Setting it up again clones with that token, so it asks first.
+    harness.state_mut().setup = Some(SetupForm::again("work".to_owned(), HTTPS.to_owned()));
+    harness.state_mut().start_clone();
+    wait_for_clone(&mut harness);
+    assert_eq!(phone.switches().tries, [true, true]);
+    assert_eq!(form_error(&harness), Some(NOT_UNLOCKED));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::accepted(true)]
+#[case::dismissed(false)]
+fn access_saves_a_token_once_the_lock_is_open_and_removes_it(#[case] accepts: bool) {
+    let dir = phone_dir("ui-access-token");
+    let phone = locked_phone(&dir);
+    phone.switches().accepts = accepts;
+    let mut harness = dialog_at(&dir, HTTPS, Some(&phone));
+    click(&mut harness, "Access to work");
+    harness.get_by_label("No token is saved.");
+    harness.run();
+    click(&mut harness, "Save");
+    harness.get_by_label("Enter a token.");
+    assert!(phone.switches().tries.is_empty());
+
+    type_secret(&mut harness, "Token", "s3cret");
+    harness.run();
+    click(&mut harness, "Save");
+    rest(&mut harness);
+    assert_eq!(phone.switches().tries, [true]);
+    assert_eq!(saved_token(&dir), accepts);
+    if !accepts {
+        harness.get_by_label(TOKEN_NOT_UNLOCKED);
+    } else {
+        harness.get_by_label("A token is saved.");
+        assert!(
+            harness
+                .state()
+                .file_list
+                .as_ref()
+                .unwrap()
+                .token
+                .0
+                .is_empty()
+        );
+        click(&mut harness, "Remove token");
+        harness.run();
+        harness.get_by_label("No token is saved.");
+        assert!(!saved_token(&dir));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[rstest]
+#[case::no_credentials(Failure::NoCredentials, NO_TOKEN)]
+#[case::refused(Failure::Refused, TOKEN_REFUSED)]
+fn a_sync_that_wants_another_token_says_so(#[case] failure: Failure, #[case] line: &str) {
+    let dir = phone_dir("ui-access-token-lines");
+    let mut harness = start(&dir, HTTPS, Some(&Phone::default()));
+    rest(&mut harness);
+    let key = harness.state().repos[0].key.clone();
+    let failed = Done::NotSynced {
+        failure,
+        changed: Vec::new(),
+    };
+    harness.state_mut().handle(&key, failed);
+    assert_eq!(
+        status(&harness),
+        Some(format!("Not synced: {line}").as_str())
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn removing_a_repository_removes_its_token() {
+    let dir = phone_dir("ui-access-token-removed");
+    let phone = Phone::default();
+    save_work_token(&dir, &phone);
+    let mut harness = dialog_at(&dir, HTTPS, Some(&phone));
+    harness.state_mut().handle_repo_answer(Answer::Removed {
+        name: "work".to_owned(),
+        result: Ok(()),
+    });
+    assert!(!saved_token(&dir));
     let _ = std::fs::remove_dir_all(dir);
 }
 

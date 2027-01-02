@@ -1,13 +1,14 @@
 //! The lock over the sign-in store: when it opens, when the user is asked, and what it then gives
 //! `rtmsync`. The phone's side of it is `Keystore`.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rtmsync::{CredentialKind, Credentials, HostKey};
 
-use crate::creds::{self, DataKey, SshKey};
+use crate::creds::{self, DataKey, SshKey, Token};
 
 // The codes of the phone's answers, each with its bytes.
 /// The data key, wrapped.
@@ -91,6 +92,14 @@ struct State {
     ssh_key: Option<String>,
     /// The public key line of the store.
     public_key: Option<String>,
+    /// The data key, there while the lock is open.
+    key: Option<DataKey>,
+    /// The saved tokens by repository, read when the lock opens.
+    tokens: HashMap<String, Token>,
+    /// The repositories with a saved token, known while the lock is closed too.
+    saved: HashSet<String>,
+    /// The token of the clone under way.
+    cloning: Option<Token>,
     hosts: Vec<HostKey>,
     operation: Option<Operation>,
     /// The user was asked, so no automatic sync asks again.
@@ -116,6 +125,7 @@ impl Access {
         let state = Mutex::new(State {
             hosts: creds::known_hosts(&dir),
             public_key: creds::public_key(&dir),
+            saved: creds::token_names(&dir),
             ..State::default()
         });
         Access(Arc::new(Shared { dir, phone, state }))
@@ -155,6 +165,42 @@ impl Access {
         creds::write_known_hosts(&self.0.dir, &hosts)?;
         state.hosts = hosts;
         Ok(())
+    }
+
+    pub fn has_token(&self, name: &str) -> bool {
+        self.state().saved.contains(name)
+    }
+
+    /// Saves `token` for the repository `name`, which only an open lock can.
+    pub fn save_token(&self, name: &str, token: Token) -> Result<(), String> {
+        let failed = |why: &str| format!("the token could not be saved: {why}");
+        let mut state = self.state();
+        let Some(key) = &state.key else {
+            return Err(failed("the phone was not unlocked."));
+        };
+        creds::write_token(&self.0.dir, key, name, &token).map_err(|e| failed(&e.to_string()))?;
+        state.saved.insert(name.to_owned());
+        state.tokens.insert(name.to_owned(), token);
+        Ok(())
+    }
+
+    pub fn remove_token(&self, name: &str) -> io::Result<()> {
+        let mut state = self.state();
+        creds::remove_token(&self.0.dir, name)?;
+        state.saved.remove(name);
+        state.tokens.remove(name);
+        Ok(())
+    }
+
+    /// The token of the clone under way, `None` once it is over.
+    pub fn set_clone_token(&self, token: Option<Token>) {
+        self.state().cloning = token;
+    }
+
+    /// Saves the token of the clone that succeeded for its repository `name`.
+    pub fn keep_clone_token(&self, name: &str) -> Result<(), String> {
+        let token = self.state().cloning.take();
+        token.map_or(Ok(()), |token| self.save_token(name, token))
     }
 
     /// Makes the store, which opens the lock, where there is none and the phone has a screen lock.
@@ -210,6 +256,7 @@ impl Access {
                     Ok(()) => {
                         state.ssh_key = Some(ssh.private);
                         state.public_key = Some(ssh.public);
+                        state.key = Some(key);
                         Event::Opened
                     }
                     Err(e) => Event::Failed(format!("the SSH key could not be saved: {e}")),
@@ -265,9 +312,13 @@ impl Access {
         let Some(key) = DataKey::from_bytes(key) else {
             return self.start_over(state);
         };
-        match creds::ssh_key(&self.0.dir, &key) {
-            Ok(Some(ssh_key)) => {
+        let read = creds::ssh_key(&self.0.dir, &key)
+            .and_then(|ssh_key| Ok(ssh_key.zip(creds::tokens(&self.0.dir, &key)?)));
+        match read {
+            Ok(Some((ssh_key, tokens))) => {
                 state.ssh_key = Some(ssh_key);
+                state.tokens = tokens;
+                state.key = Some(key);
                 Event::Opened
             }
             Ok(None) => self.start_over(state),
@@ -277,6 +328,8 @@ impl Access {
 
     fn start_over(&self, state: &mut State) -> Event {
         state.public_key = None;
+        state.saved.clear();
+        state.tokens.clear();
         if let Err(e) = creds::discard(&self.0.dir) {
             return Event::Failed(format!("the lost sign-in store could not be removed: {e}"));
         }
@@ -291,9 +344,25 @@ impl Access {
 
 /// Runs on the threads of the sync, so it only reads what is open already.
 impl rtmsync::Access for Access {
-    fn credentials(&self, _url: &str, kind: CredentialKind) -> Option<Credentials> {
+    fn credentials(&self, url: &str, kind: CredentialKind) -> Option<Credentials> {
+        let state = self.state();
+        let ssh_key = state.ssh_key.as_ref()?;
         match kind {
-            CredentialKind::SshKey => self.state().ssh_key.clone().map(Credentials::SshKey),
+            CredentialKind::SshKey => Some(Credentials::SshKey(ssh_key.clone())),
+            // A token goes only over HTTPS, and only to the address it was typed for: a sync of
+            // another repository may ask while a clone is under way.
+            CredentialKind::Token if kind_of(url) == Some(CredentialKind::Token) => {
+                let mut tokens = state.cloning.iter().chain(state.tokens.values());
+                let token = tokens.find(|token| repository(&token.url) == repository(url))?;
+                let user = Some(token.user.as_str()).filter(|user| !user.is_empty());
+                // shortcut: a percent-encoded user name in the address is sent as written,
+                // decode it if a Git host needs one.
+                let user = user.or_else(|| user_in(&token.url)).unwrap_or("git");
+                Some(Credentials::Token {
+                    user: user.to_owned(),
+                    token: token.secret.0.clone(),
+                })
+            }
             CredentialKind::Token => None,
         }
     }
@@ -301,6 +370,27 @@ impl rtmsync::Access for Access {
     fn trusts(&self, key: &HostKey) -> bool {
         self.state().hosts.contains(key)
     }
+}
+
+/// What two addresses of one repository share. libgit2 asks with the scheme in lower case and no
+/// default port, and a forge may redirect to the name ending in `.git`.
+fn repository(address: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = address.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some((format!("{scheme}://{host}").to_ascii_lowercase(), path))
+}
+
+/// The user name the address carries, as in `https://user@host/…`.
+fn user_in(address: &str) -> Option<&str> {
+    let (_, rest) = address.split_once("://")?;
+    let (user, _) = rest.split('/').next()?.rsplit_once('@')?;
+    user.split(':').next().filter(|user| !user.is_empty())
 }
 
 /// What the remote at `address` asks for: a token over HTTPS, the key over SSH, which is also the
