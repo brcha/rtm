@@ -307,13 +307,25 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   keeps for unknown input, such as a number row. `KeyboardTarget` holds the focus and declares a
   text field. It hands what the keyboard composes or commits on as key events, one character at a
   time, and `MainActivity` keeps the keyboard closed at start.
+- **Leaving the app:** Home, the app switcher, the screen lock and another app in front pause the
+  activity. The app then writes and commits the changes still pending and queues one sync of each
+  repository with a remote. `onPause` holds Android for that, through the native function
+  `Java_com_brcha_rtm_Leave_pause`, for at most 400 ms, because the app's frames may stop once it
+  returns. Changes that still wait then, behind a running sync for example, are written when the
+  app's logic next runs, and are lost if the process ends first. A sync on leaving never asks for
+  the lock: a repository that needs it while it is closed is not synced. No timed sync runs while
+  the app is paused, because Android cuts a background app's network: one that came due runs when
+  the activity resumes, which the app learns from `Java_com_brcha_rtm_Leave_resume`.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends
-  the process, so every start is a new one. A save, a commit or a sync that is still running is
-  cut. A save is atomic, so the file is the old or the new one; a change saved but not committed
-  is asked about when the file is next opened; and the next Git operation on a clone removes the
-  lock files left behind and finishes a sync stopped between its writes.
+  the process, so every start is a new one. Before that, the native function
+  `Java_com_brcha_rtm_Leave_finish` waits at most 5 s for the Git work that is running or queued.
+  After a swipe-away Android ends the process itself, without that wait. Work cut either way loses
+  nothing that was written: a commit not pushed waits for the next sync; a change saved but not
+  committed is asked about when the file is next opened; a save is atomic, so the file is the old
+  or the new one; and the next Git operation on a clone removes the lock files left behind and
+  finishes a sync stopped between its writes. A change not yet written is lost.
 - **Window insets:** the activity reports the system bars, the display cutout and the open
   keyboard through the native function `Java_com_brcha_rtm_Insets_set`; the app draws inside them
   and paints the bars, where the title bar's line runs on and a dialog's shade reaches.
@@ -327,7 +339,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Backup:** `config.toml`, `files/` and `.gitconfig` only, for Android's backup and a device
   transfer. No backup holds `creds/` or `repos/`.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start, the update check's result a
-  few seconds later and the code of each answer of the lock.
+  few seconds later, the code of each answer of the lock and how each sync ended (done, failed or
+  conflict). On leaving it shows whether the app handled it, and when the activity is destroyed
+  whether the Git work ended, each with the milliseconds waited.
 - **Not supported** (where the UI differs from the desktop's, it goes through `App::mobile`):
   - Typing non-ASCII characters: only ASCII comes from the keyboard on NativeActivity. A paste
     brings any text.

@@ -1,10 +1,12 @@
 //! The Android entry and both ways between the activity and the app: `android_main`, which
 //! android-activity calls on its own thread once the activity is up, the reports the activity
 //! makes and the calls into it. The app's directory (`config.toml`, `locks/`) is the one Android
-//! reports.
+//! reports. A report returns at once; only `Leave.pause` and `Leave.finish` wait, for the app and
+//! for its Git work.
 
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
@@ -18,6 +20,7 @@ use todotxt::LockDir;
 use crate::access::{self, Keystore};
 use crate::clipboard::Pasted;
 use crate::insets::Insets;
+use crate::leave::Leave;
 use crate::{app::App, update};
 
 /// What the activity reports. One for the process: a JNI function has no other way to reach the
@@ -26,6 +29,17 @@ static INSETS: LazyLock<Arc<Insets>> = LazyLock::new(Arc::default);
 
 /// The running app's context, for the repaint a report asks for. Each creator replaces it.
 static CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+/// The running app's `Leave`. Each creator replaces it.
+static LEAVE: Mutex<Option<Arc<Leave>>> = Mutex::new(None);
+
+/// How long `Leave.pause` holds Android's main thread: under the 500 ms Android waits for a pause
+/// before it shows the next screen.
+const PAUSE_LIMIT: Duration = Duration::from_millis(400);
+
+/// How long `Leave.finish` waits for Git work before the process ends: under the 10 s Android
+/// waits for a destroy.
+const FINISH_LIMIT: Duration = Duration::from_secs(5);
 
 /// The theme the activity was last told the app shows.
 static SHOWN: Mutex<Option<egui::Theme>> = Mutex::new(None);
@@ -55,6 +69,60 @@ pub extern "system" fn Java_com_brcha_rtm_Insets_set(
     if let Some(ctx) = &*CONTEXT.lock().unwrap() {
         ctx.request_repaint();
     }
+}
+
+/// `Leave.pause` of the Kotlin package: the activity is being paused. Called on Android's main
+/// thread, which it holds until the app has written its changes and queued its syncs, at most
+/// `PAUSE_LIMIT`: the app's frames may stop once the pause is done.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Leave_pause(_env: *mut c_void, _class: *mut c_void) {
+    // Cloned, so that the static is not locked during the wait.
+    let Some(leave) = LEAVE.lock().unwrap().clone() else {
+        return;
+    };
+    let start = Instant::now();
+    leave.ask();
+    if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        ctx.request_repaint();
+    }
+    let outcome = if leave.wait_handled(PAUSE_LIMIT) {
+        "handled"
+    } else {
+        "not handled"
+    };
+    log::info!("leave: {outcome} after {} ms", start.elapsed().as_millis());
+}
+
+/// `Leave.resume` of the Kotlin package: the activity is in front again.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Leave_resume(_env: *mut c_void, _class: *mut c_void) {
+    if let Some(leave) = &*LEAVE.lock().unwrap() {
+        leave.resumed();
+    }
+    // A sync that came due while away runs now.
+    if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        ctx.request_repaint();
+    }
+}
+
+/// `Leave.finish` of the Kotlin package: the activity is being destroyed. Called on Android's main
+/// thread, which it holds until the running and queued Git work has ended, at most `FINISH_LIMIT`.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Leave_finish(_env: *mut c_void, _class: *mut c_void) {
+    let Some(leave) = LEAVE.lock().unwrap().clone() else {
+        return;
+    };
+    let start = Instant::now();
+    let outcome = if leave.wait_idle(FINISH_LIMIT) {
+        "ended"
+    } else {
+        "still running"
+    };
+    let waited = start.elapsed().as_millis();
+    log::info!("destroy: Git work {outcome} after {waited} ms");
 }
 
 /// winit reports no system theme on Android, so this is what Follow system resolves to.
@@ -274,16 +342,16 @@ pub fn android_main(app: AndroidApp) {
         Box::new(move |cc| {
             *CONTEXT.lock().unwrap() = Some(cc.egui_ctx.clone());
             set_system_theme(&cc.egui_ctx, dark);
-            Ok(Box::new(
-                App::with_config(
-                    cc,
-                    dir.join("config.toml"),
-                    update::url(),
-                    LockDir::Supplied(dir.join("locks")),
-                    Some(Box::new(Phone)),
-                )
-                .with_platform(INSETS.clone(), PASTED.clone()),
-            ))
+            let app = App::with_config(
+                cc,
+                dir.join("config.toml"),
+                update::url(),
+                LockDir::Supplied(dir.join("locks")),
+                Some(Box::new(Phone)),
+            )
+            .with_platform(INSETS.clone(), PASTED.clone());
+            *LEAVE.lock().unwrap() = Some(app.leave());
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = result {

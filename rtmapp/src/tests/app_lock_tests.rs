@@ -40,7 +40,7 @@ fn the_app_locks_in_its_own_lock_directory() {
     let dir = temp_dir("lock supplied");
     let mut app = app_with(&dir, "Alpha\n");
     let locks = LockDir::Supplied(dir.join("locks"));
-    app.locks = locks.clone();
+    app.handles.locks = locks.clone();
 
     // The shared directory is not the app's: the write goes through at once.
     let held = hold(&dir);

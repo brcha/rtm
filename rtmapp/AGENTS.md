@@ -7,7 +7,7 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - `#[cfg(target_os = "android")]` goes only on items that name a crate or a system service the other platform lacks, and on items only those use (the Android clippy run names them as dead code); every UI difference goes through `App::mobile`, which tests switch on (`app_mobile_tests.rs`).
 - The Android library is built with `cargo ndk … rustc -p rtmapp --lib --crate-type cdylib`, never through a `[lib] crate-type`, which every desktop build would follow.
 - The Kotlin package `com.brcha.rtm` is part of the native function names (`Java_com_brcha_rtm_…`), and the application id never changes after a release.
-- `MainActivity.onDestroy` ends the process: winit never ends its event loop and cannot build a second one, so a process that outlives the activity fails the next start.
+- `MainActivity.onDestroy` ends the process, after `Leave.finish` has waited for running Git work: winit never ends its event loop and cannot build a second one, so a process that outlives the activity fails the next start.
 - The Android launcher icon's foreground (`drawable/ic_launcher_foreground.xml`) is written by hand from the SVG master and follows it.
 - The AppUserModelID `com.brcha.rtm` is set at startup and on the MSI shortcuts; the MSI's UpgradeCode never changes.
 - The config, `rtm/config.toml` under `dirs::config_dir()` (on Android `config.toml` in the app's directory), keeps the 0.1.x schema: never rename keys or change defaults; a new key gets its default in the manual `impl Default`.
@@ -17,7 +17,8 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - UI tests use `step` or `run_steps`, never `run()`, while a spinner shows or a dragged row is held at the list's edge: both repaint every frame.
 - UI tests click row text with `click_row`, not `.click()` (the centre may hit a tag), and feed file dialogs with `dialog_returned`; rows are dragged with `drag_row`, never with `drop_at` (it removes the pointer before the drop is seen).
 - Every text field is built with `theme::text_input` or calls `theme::field_menu`, which keeps its field focused while its menu is open; a paste is asked for only through `clipboard::request_paste`.
-- The app calls the activity only from `android.rs`; a native function called from Kotlin stores a value, asks for a repaint and returns.
+- The app calls the activity only from `android.rs`; a native function called from Kotlin stores a value, asks for a repaint and returns, except `Leave.pause` and `Leave.finish`, which wait within their limits, for the app and for its Git work.
+- Leaving the phone app is handled in the frames that `onPause` holds (`App::leave_step`); nothing may rely on a frame after `onPause` returns.
 - egui 0.37: `eframe::App::ui` (not `update`) and `egui::Panel`; a `Popup` inside a `Modal` must be its sublayer; popup hit areas use `Sense::CLICK`.
 - A popup closes itself only on a pointer click or Escape, so an entry picked in a popup calls `ui.close()`.
 - Exit runs in the frames: `exit_frame` cancels a close request until `exit_step` is done, and `on_exit` only finishes, blocking, what is left when no close request came.

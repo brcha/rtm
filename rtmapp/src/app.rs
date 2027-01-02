@@ -22,10 +22,12 @@ use crate::creds::{Secret, Token};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
+#[cfg(target_os = "android")]
+use crate::leave::Leave;
 use crate::list::{self, RowAction, same_tag};
 use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
-use crate::sync::{self, Done, Failure, Found, Place, Question, Repo, RepoKey, Worker};
+use crate::sync::{self, Done, Failure, Found, Handles, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
@@ -177,15 +179,16 @@ pub struct App {
     exit: Option<Exit>,
     /// In a narrow window: the sidebar is open over the list. Never saved.
     sidebar_open: bool,
-    ctx: egui::Context,
-    /// Where every write lock the app takes lives, handed to each repository's worker as well.
-    locks: LockDir,
+    /// The app's context, lock directory and `Leave`, handed to its Git threads as well.
+    handles: Handles,
     /// The platform has no file dialogs, no keyboard shortcuts and no Quit.
     mobile: bool,
     /// How much of the window lies under system bars or the keyboard; zero until reported.
     insets: Arc<Insets>,
     /// A paste the platform delivers itself, waiting for the next frame.
     pasted: Arc<Pasted>,
+    /// The repositories whose sync a leave under way has still to queue.
+    leaving: Option<Vec<RepoKey>>,
     /// The lock over the sign-in store, where the platform has one to keep it behind.
     access: Option<Access>,
     /// The host key the last sync of a repository met and the app does not trust, by the
@@ -204,7 +207,7 @@ enum Trigger {
     User,
     /// The check on open, the timer and the like.
     Automatic,
-    /// A closing tab and the exit, which never ask and do not wait.
+    /// A closing tab, the exit and leaving the phone app, which never ask and do not wait.
     Leaving,
 }
 
@@ -437,11 +440,15 @@ impl App {
             write_unlocked: false,
             exit: None,
             sidebar_open: false,
-            ctx: cc.egui_ctx.clone(),
-            locks,
+            handles: Handles {
+                ctx: cc.egui_ctx.clone(),
+                locks,
+                leave: Arc::default(),
+            },
             mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
             pasted: Arc::default(),
+            leaving: None,
             access,
             host_keys: HashMap::new(),
             locked_tasks: Vec::new(),
@@ -463,6 +470,12 @@ impl App {
             let _ = rtmsync::set_access(Box::new(access.clone()));
         }
         self
+    }
+
+    /// What the activity's thread asks and waits on.
+    #[cfg(target_os = "android")]
+    pub fn leave(&self) -> Arc<Leave> {
+        self.handles.leave.clone()
     }
 
     fn file(&self) -> Option<&OpenFile> {
@@ -489,13 +502,13 @@ impl App {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
-        file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
+        file.connect(&mut self.repos, &self.config, &self.handles);
         self.prune();
     }
 
     fn connect_all(&mut self) {
         for file in &mut self.files {
-            file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
+            file.connect(&mut self.repos, &self.config, &self.handles);
         }
         self.prune();
     }
@@ -1044,7 +1057,7 @@ impl App {
             .map(|at| (at + ARCHIVE_INTERVAL).saturating_duration_since(now))
             .min();
         if let Some(wait) = next {
-            self.ctx.request_repaint_after(wait);
+            self.handles.ctx.request_repaint_after(wait);
         }
     }
 
@@ -1095,7 +1108,7 @@ impl App {
                     &mut self.delivered,
                     self.editing.as_mut(),
                     unlocked,
-                    &self.locks,
+                    &self.handles.locks,
                 );
             }
             // Again when a pass wrote a move's arriving half (its source may come before its
@@ -1105,7 +1118,8 @@ impl App {
             }
         }
         if let Some(retry) = self.files.iter().filter_map(|file| file.locked_out).min() {
-            self.ctx
+            self.handles
+                .ctx
                 .request_repaint_after(retry.saturating_duration_since(Instant::now()));
         }
     }
@@ -1307,11 +1321,39 @@ impl App {
         }
     }
 
+    /// Once the app is left, writes the pending changes and queues one sync of each repository,
+    /// after its last commit. What has to wait is done in a later pass, and the leave is reported
+    /// as handled only with nothing left.
+    fn leave_step(&mut self, now: Instant) {
+        if self.handles.leave.take_asked() {
+            self.leaving = Some(self.repos.iter().map(|repo| repo.key.clone()).collect());
+        }
+        let Some(mut keys) = self.leaving.take() else {
+            return;
+        };
+        self.flush();
+        keys.retain(|key| {
+            let waiting = (self.files.iter())
+                .any(|file| file.repo.as_ref() == Some(key) && !file.pending.is_empty());
+            // A repository that is gone is left out by `queue_sync`.
+            if !waiting {
+                self.queue_sync(key, Trigger::Leaving, now);
+            }
+            waiting
+        });
+        if keys.is_empty() && self.files.iter().all(|file| file.pending.is_empty()) {
+            self.handles.leave.handled();
+        } else {
+            self.leaving = Some(keys);
+        }
+    }
+
     /// Syncs each repository when the interval has passed since its last sync, and asks for a
     /// repaint when the next one is due, so the timer runs in a hidden or minimized window too.
+    /// Not while the phone app is away: Android cuts its network.
     fn tick(&mut self, now: Instant) {
         let minutes = self.config.sync_interval_minutes;
-        if minutes == 0 {
+        if minutes == 0 || self.handles.leave.away() {
             return;
         }
         let interval = Duration::from_secs(minutes.saturating_mul(60));
@@ -1332,7 +1374,7 @@ impl App {
             self.sync_repo(&key, now);
         }
         if let Some(wait) = wait {
-            self.ctx.request_repaint_after(wait);
+            self.handles.ctx.request_repaint_after(wait);
         }
     }
 
@@ -1372,6 +1414,7 @@ impl App {
             Done::Committed => {}
             Done::ArchiveState { file, state } => self.archive_state(&file, state),
             Done::Synced { changed } => {
+                log::info!("sync: done");
                 repo.status = None;
                 if let Some(name) = self.repo_at(&key.root).map(|repo| repo.name.clone()) {
                     self.host_keys.remove(&name);
@@ -1379,6 +1422,8 @@ impl App {
                 self.reload(&changed);
             }
             Done::NotSynced { failure, changed } => {
+                // The failure's text can name the remote, so the log does not carry it.
+                log::info!("sync: failed");
                 let entry = self.repo_at(&key.root).cloned();
                 if let Some(entry) = &entry {
                     self.keep_host_key(&entry.name, &failure);
@@ -1407,6 +1452,7 @@ impl App {
                 }
             }
             Done::Conflict => {
+                log::info!("sync: conflict");
                 for file in self
                     .files
                     .iter_mut()
@@ -1437,7 +1483,9 @@ impl App {
             let Some(path) = file.loaded_path() else {
                 continue;
             };
-            if let Ok(Some(_lock)) = try_lock_briefly(&self.locks, &rtmsync::lock_target(&path)) {
+            if let Ok(Some(_lock)) =
+                try_lock_briefly(&self.handles.locks, &rtmsync::lock_target(&path))
+            {
                 file.reload(self.editing.as_mut());
             }
         }
@@ -1827,7 +1875,7 @@ impl App {
         then: OnPath,
     ) {
         let (send, receive) = mpsc::channel();
-        let ctx = self.ctx.clone();
+        let ctx = self.handles.ctx.clone();
         std::thread::spawn(move || {
             let path = pollster::block_on(dialog).map(|file| file.path().to_owned());
             let _ = send.send(path);
@@ -2093,9 +2141,8 @@ impl App {
 
     /// Queues a task for the thread of `repos`, started if this is the first.
     fn queue(&mut self, task: Task) {
-        let ctx = self.ctx.clone();
         self.background
-            .get_or_insert_with(|| Background::start(ctx, self.locks.clone()))
+            .get_or_insert_with(|| Background::start(self.handles.clone()))
             .queue(task);
     }
 
@@ -2317,7 +2364,7 @@ impl App {
                     file.seen = disk_state(&file.path);
                     file.library = Some(library);
                     file.error = None;
-                    file.connect(&mut self.repos, &self.config, &self.ctx, &self.locks);
+                    file.connect(&mut self.repos, &self.config, &self.handles);
                 }
                 Err(e) => file.error = Some(e),
             }
@@ -2468,7 +2515,7 @@ impl App {
             return Err(format!("{name} is open; close its tab first."));
         }
         todotxt::refuse_symlink(&path).map_err(|e| e.to_string())?;
-        let _lock = match try_lock_briefly(&self.locks, &rtmsync::lock_target(&path)) {
+        let _lock = match try_lock_briefly(&self.handles.locks, &rtmsync::lock_target(&path)) {
             Ok(Some(lock)) => lock,
             Ok(None) => return Err(format!("{name} is in use by another rtm program.")),
             Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
@@ -2518,7 +2565,7 @@ impl App {
         // Closing is refused while the edit dialog is open, so there is no form to keep. Changes
         // still pending (waiting for a check after an outside change, for a file that could not
         // be read, or after a failed write) would be lost with the tab, so it stays.
-        if !file.flush(repo, &mut self.delivered, None, false, &self.locks)
+        if !file.flush(repo, &mut self.delivered, None, false, &self.handles.locks)
             || file.checking
             || !file.pending.is_empty()
         {
@@ -4054,13 +4101,12 @@ fn find_repo<'a>(repos: &'a mut [RepoSync], key: Option<&RepoKey>) -> Option<&'a
 fn ensure_repo<'a>(
     repos: &'a mut Vec<RepoSync>,
     key: &RepoKey,
-    ctx: &egui::Context,
-    locks: &LockDir,
+    handles: &Handles,
 ) -> Option<&'a mut RepoSync> {
     if !repos.iter().any(|known| &known.key == key) {
         repos.push(RepoSync {
             key: key.clone(),
-            worker: Worker::start(key.vcs, ctx.clone(), locks.clone()),
+            worker: Worker::start(key.vcs, handles.clone()),
             status: None,
             last_sync: Instant::now(),
             waiting: false,
@@ -4151,13 +4197,7 @@ impl OpenFile {
     /// Finds where the file syncs and, in a repository, assigns it there and queues its check on
     /// open on the repository's worker, so syncs list it from now on. The file has left any
     /// repository it was in.
-    fn connect(
-        &mut self,
-        repos: &mut Vec<RepoSync>,
-        config: &AppConfig,
-        ctx: &egui::Context,
-        locks: &LockDir,
-    ) {
+    fn connect(&mut self, repos: &mut Vec<RepoSync>, config: &AppConfig, handles: &Handles) {
         self.repo = None;
         self.not_syncing = None;
         self.choose_vcs = None;
@@ -4170,7 +4210,7 @@ impl OpenFile {
             Place::NoSync => {}
             Place::Ambiguous(found) => self.choose_vcs = Some(found),
             Place::Repo(key) => {
-                if let Some(repo) = ensure_repo(repos, &key, ctx, locks) {
+                if let Some(repo) = ensure_repo(repos, &key, handles) {
                     repo.worker.check(key.root.clone(), path);
                     self.repo = Some(key);
                     self.checking = true;
@@ -4530,6 +4570,7 @@ impl eframe::App for App {
         self.sync_results();
         self.background_results();
         self.access_results();
+        self.leave_step(Instant::now());
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -4537,7 +4578,7 @@ impl eframe::App for App {
         self.archive_due(Instant::now());
         self.updates.results();
         self.updates
-            .tick(Instant::now(), self.config.beta(), &self.ctx);
+            .tick(Instant::now(), self.config.beta(), &self.handles.ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -6083,6 +6124,10 @@ mod repos_tests;
 #[cfg(test)]
 #[path = "tests/app_access_tests.rs"]
 mod access_tests;
+
+#[cfg(test)]
+#[path = "tests/app_leave_tests.rs"]
+mod leave_tests;
 
 #[cfg(all(test, feature = "linked"))]
 #[path = "tests/app_clone_tests.rs"]

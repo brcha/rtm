@@ -3,16 +3,17 @@
 //! does.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use eframe::egui;
 use rtmsync::{Change, HostKey, Identity, Vcs};
 use todotxt::LockDir;
 
 use crate::app::try_lock_briefly;
 use crate::creds::Secret;
 use crate::files;
-use crate::sync::Failure;
+use crate::leave::{Leave, Running};
+use crate::sync::{Failure, Handles};
 
 /// The setup form, from its opening until its clone succeeded or it is cancelled.
 #[derive(Debug, Default)]
@@ -191,27 +192,35 @@ pub enum Answer {
 
 /// The one thread that runs the tasks, in order, so the UI thread never waits for libgit2.
 pub struct Background {
-    tasks: Sender<Task>,
+    /// Each task is counted in `leave` until its answer is sent.
+    tasks: Sender<(Task, Running)>,
+    leave: Arc<Leave>,
     answers: Receiver<Answer>,
 }
 
 impl Background {
-    /// Starts the thread. It asks `ctx` to repaint after each task, so the app picks the answers
-    /// up without waiting for input.
-    pub fn start(ctx: egui::Context, locks: LockDir) -> Background {
-        let (tasks, task_rx) = mpsc::channel();
+    /// Starts the thread. It asks for a repaint after each task, so the app picks the answers up
+    /// without waiting for input.
+    pub fn start(handles: Handles) -> Background {
+        let Handles { ctx, locks, leave } = handles;
+        let (tasks, task_rx) = mpsc::channel::<(Task, Running)>();
         let (answer_tx, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            for task in task_rx {
+            // `_running` lasts until the end of its turn, after the answer is sent.
+            for (task, _running) in task_rx {
                 run(task, &locks, &answer_tx);
                 ctx.request_repaint();
             }
         });
-        Background { tasks, answers }
+        Background {
+            tasks,
+            leave,
+            answers,
+        }
     }
 
     pub fn queue(&self, task: Task) {
-        let _ = self.tasks.send(task);
+        let _ = self.tasks.send((task, self.leave.running()));
     }
 
     /// The answers that arrived since the last call.

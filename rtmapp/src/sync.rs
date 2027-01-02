@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui;
@@ -15,6 +16,7 @@ use rtmsync::{Change, Checked, HostKey, Refusal, State, Vcs};
 use todotxt::LockDir;
 
 use crate::config::AppConfig;
+use crate::leave::{Leave, Running};
 
 pub struct Repo {
     vcs: Vcs,
@@ -129,6 +131,17 @@ pub fn check(vcs: Vcs, root: PathBuf, file: &Path) -> Found {
     }
 }
 
+/// What the app shares with its Git threads, each of which gets a clone.
+#[derive(Clone)]
+pub struct Handles {
+    /// Asked to repaint, so the app picks a result up without waiting for input.
+    pub ctx: egui::Context,
+    /// Where every write lock lives.
+    pub locks: LockDir,
+    /// Counts the threads' jobs, and carries the request that the app is being left.
+    pub leave: Arc<Leave>,
+}
+
 enum Job {
     /// The check on open, run here so it never meets a pull of the same repository half-way.
     Check { root: PathBuf, file: PathBuf },
@@ -219,7 +232,9 @@ pub enum Done {
 
 /// The worker thread of one repository and its queues.
 pub struct Worker {
-    jobs: Sender<Job>,
+    /// Each job is counted in `leave` until its result is sent.
+    jobs: Sender<(Job, Running)>,
+    leave: Arc<Leave>,
     results: Receiver<(bool, Done)>,
     /// Jobs sent and not yet reported back through `poll` or `next`: a finished job whose result
     /// was not handled still counts, so the app never writes the file over an unhandled pull.
@@ -234,14 +249,15 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the worker for a repository of `vcs`. It asks `ctx` to repaint after each job, so
-    /// the app picks the result up without waiting for input. It has no remote until a check on
-    /// open finds one (`found_remote`).
-    pub fn start(vcs: Vcs, ctx: egui::Context, locks: LockDir) -> Worker {
-        let (jobs, job_rx) = mpsc::channel::<Job>();
+    /// Starts the worker for a repository of `vcs`. It asks for a repaint after each job. It has
+    /// no remote until a check on open finds one (`found_remote`).
+    pub fn start(vcs: Vcs, handles: Handles) -> Worker {
+        let Handles { ctx, locks, leave } = handles;
+        let (jobs, job_rx) = mpsc::channel::<(Job, Running)>();
         let (result_tx, results) = mpsc::channel();
         std::thread::spawn(move || {
-            for job in job_rx {
+            // `_running` lasts until the end of its turn, after the result is sent.
+            for (job, _running) in job_rx {
                 let sync = matches!(job, Job::Sync(_));
                 let done = match job {
                     Job::Check { root, file } => {
@@ -302,6 +318,7 @@ impl Worker {
         });
         Worker {
             jobs,
+            leave,
             results,
             pending: 0,
             syncs_pending: 0,
@@ -310,15 +327,20 @@ impl Worker {
         }
     }
 
+    /// False when the thread is gone.
+    fn send(&self, job: Job) -> bool {
+        self.jobs.send((job, self.leave.running())).is_ok()
+    }
+
     pub fn check(&mut self, root: PathBuf, file: PathBuf) {
-        if self.jobs.send(Job::Check { root, file }).is_ok() {
+        if self.send(Job::Check { root, file }) {
             self.pending += 1;
         }
     }
 
     /// Queues a check of the state of `archive`, the archive of the todo file `file`.
     pub fn archive_state(&mut self, file: PathBuf, archive: PathBuf) {
-        if self.jobs.send(Job::ArchiveState { file, archive }).is_ok() {
+        if self.send(Job::ArchiveState { file, archive }) {
             self.pending += 1;
         }
     }
@@ -338,16 +360,12 @@ impl Worker {
         lock: Option<todotxt::WriteLock>,
         unlocked: bool,
     ) {
-        if self
-            .jobs
-            .send(Job::Commit {
-                files,
-                change: Box::new(change),
-                lock,
-                unlocked,
-            })
-            .is_ok()
-        {
+        if self.send(Job::Commit {
+            files,
+            change: Box::new(change),
+            lock,
+            unlocked,
+        }) {
             self.pending += 1;
             self.commits_pending += 1;
         }
@@ -356,7 +374,7 @@ impl Worker {
     /// Queues a pull and push that reports which of `files` it changed, unless one is already
     /// waiting or there is no remote.
     pub fn sync(&mut self, files: Vec<PathBuf>) {
-        if self.remote && self.syncs_pending == 0 && self.jobs.send(Job::Sync(files)).is_ok() {
+        if self.remote && self.syncs_pending == 0 && self.send(Job::Sync(files)) {
             self.pending += 1;
             self.syncs_pending += 1;
         }
@@ -463,3 +481,7 @@ fn sync_files(vcs: Vcs, files: &[PathBuf], locks: &LockDir) -> Done {
 #[cfg(test)]
 #[path = "tests/sync_failure_tests.rs"]
 mod failure_tests;
+
+#[cfg(test)]
+#[path = "tests/sync_running_tests.rs"]
+mod running_tests;
