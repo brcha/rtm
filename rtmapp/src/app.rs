@@ -2335,15 +2335,41 @@ impl App {
         }
     }
 
-    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
-    fn has_tab_in(&self, name: &str) -> bool {
+    /// Whether `path` is in the clone of the repository `name`.
+    fn in_clone(&self, name: &str, path: &Path) -> bool {
         let repos = self.repos_dir();
         // The tabs hold resolved paths, and neither the clone nor `repos` need exist.
         let resolved = repos.parent().and_then(|dir| resolve(dir).ok());
         let resolved = resolved.map(|dir| dir.join("repos"));
-        [Some(repos), resolved].iter().flatten().any(|repos| {
-            let clone = repos.join(name);
-            self.files.iter().any(|file| file.path.starts_with(&clone))
+        [Some(repos), resolved]
+            .iter()
+            .flatten()
+            .any(|repos| path.starts_with(repos.join(name)))
+    }
+
+    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
+    fn has_tab_in(&self, name: &str) -> bool {
+        self.files
+            .iter()
+            .any(|file| self.in_clone(name, &file.path))
+    }
+
+    /// The file line on a phone for a file whose repository it does not have, as after a restore,
+    /// instead of the load error, which names a path the user cannot browse to.
+    fn not_on_phone(&self) -> Option<String> {
+        let file = self.file()?;
+        if !self.mobile || file.library.is_some() {
+            return None;
+        }
+        let mut repos = self.config.repos.iter();
+        let name = &repos
+            .find(|repo| self.in_clone(&repo.name, &file.path))?
+            .name;
+        (!self.listed_dir(Some(name)).is_dir()).then(|| {
+            format!(
+                "{name}:{} is not on this phone. Set up its repository again under Files.",
+                file_name_of(&file.path)
+            )
         })
     }
 
@@ -3859,7 +3885,8 @@ impl App {
     /// The app and file lines, the add row and the list, or New File and Load File when no file is
     /// open. Returns what was clicked there.
     fn content(&mut self, ui: &mut Ui, p: &Palette, files_enabled: bool) -> Option<Clicked> {
-        let file_error = self.file().and_then(|file| file.error.as_ref());
+        let missing = self.not_on_phone();
+        let file_error = missing.as_ref().or_else(|| self.file()?.error.as_ref());
         let errors = [self.config_error.as_ref(), self.error.as_ref(), file_error];
         for error in errors.into_iter().flatten() {
             ui.label(RichText::new(error).color(p.due));

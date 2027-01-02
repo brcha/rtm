@@ -244,7 +244,8 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   name, which the address suggests, and clones in the background; closing the dialog does not stop
   the clone. A failed clone leaves nothing behind, and the form says why. The entry is written
   only after the clone succeeded. A repository that `config.toml` names but the app does not have,
-  as after a restore, shows "Not on this phone" and "Set up again".
+  as after a restore, shows "Not on this phone" and "Set up again"; the file line of an open file
+  of it says the same, naming the file `repository:file`.
 - **Removing a repository:** "Remove repository" is offered while no file of the clone has a tab.
   The question says that the clone is deleted from this device and that the remote is not touched,
   and warns when the clone holds commits that were never pushed, or when that could not be checked.
