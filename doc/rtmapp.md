@@ -220,9 +220,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 
 - **App directory:** the one Android reports at start, `/data/user/0/<application id>/files`. It
   holds `config.toml` and `locks/`, `files/` for the local todo files and their archives,
-  `repos/` for the clones of the repositories and `.gitconfig` for the commit identity; the
-  credentials will add `creds/`. Nothing is created at start, and `files/` appears with the first
-  file: the first start shows "No file loaded." and a Files button.
+  `repos/` for the clones of the repositories, `.gitconfig` for the commit identity and `creds/`
+  for the sign-in store. Only `creds/` is made at start, on a phone with a screen lock, and
+  `files/` appears with the first file: the first start shows "No file loaded." and a Files button.
 - **Files:** the menu's "Files…", the tab strip's `+` (in a narrow window, the Files… button of the
   list of open files) and the start page's Files button open one dialog. It lists the `.txt` files
   of `files/`, opens one in a tab, and creates one by name:
@@ -264,6 +264,39 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   Settings changes them, from the next commit of every clone that uses the default. A later setup
   offers the default or another identity, and only the other one is written into the
   clone. A desktop build takes the default from Git's own configuration and never writes it.
+- **Signing in:** over SSH (`ssh://` or `user@host:path`) the app uses its own key, one per
+  installation, ECDSA on P-384. The setup form of such an address and the repository's "Access…"
+  show the public key and "Copy key"; add it to the Git host with write access. Over HTTPS the app
+  uses an access token with an optional user name, one per repository, entered in the setup form
+  or under "Access…". A public repository needs none. No other kind of address signs in.
+- **Host keys:** the first SSH connection to a host does not go through until its key is trusted.
+  The app shows the key's fingerprint, to be compared with the one the host publishes, under
+  "Trust and clone" in the setup form and "Trust this key" under "Access…". A host whose key has
+  changed gets a warning and "Trust the new key".
+- **Sign-in failures:** the setup form, "Access…" or the file's line, there after "Not synced:",
+  says what stopped a sync:
+  - "unlock needed": the lock is closed because the prompt was dismissed or could not be shown.
+    The files stay usable, and "Sync now" asks again.
+  - "set a screen lock on this phone": the app keeps no key or token on a phone without one.
+  - "the remote refused the app's key": the public key is not registered at the Git host.
+  - "the remote asks for a token" or "refused the token": none is saved, or the saved one is
+    wrong, expired or lacks the rights.
+  - "the host key of … is not trusted yet" or "has changed": see above.
+  - "the server's certificate could not be verified": the app has no way to accept it.
+  - "the phone's key failed": the Keystore or the prompt raised the error that follows.
+- **The lock:** what is secret in `creds/` is encrypted under a data key, and that key under an
+  RSA key in the Android Keystore which needs the phone's fingerprint, PIN or pattern. It can be
+  used for 5 minutes after any of them, the phone's own unlock included. The app first tries with
+  no prompt. Android's prompt appears only for the first sync of a run that needs the lock, for
+  "Sync now" and for a setup action. Once open, the lock stays open until the process ends. After
+  a dismissed prompt no timed sync asks again. On Android 15 and later the key is also refused
+  while the phone is locked. Removing the screen lock destroys the Keystore key: once there is a
+  screen lock again, the app says so and makes a new SSH key, which has to be added to the Git
+  host, and the tokens have to be entered again. The trusted host keys stay. The Keystore work is
+  in `Lock.kt`, which answers through the native function `Java_com_brcha_rtm_Lock_done`.
+- **Sign-in store:** `creds/` holds `key` (the data key as the Keystore wrapped it), `ssh_key`
+  (the private key, encrypted), `ssh_key.pub`, `known_hosts` (the trusted host keys) and
+  `tokens/`, one encrypted file per repository.
 - **Clipboard:** the text field menu reaches Android's clipboard through two methods of the
   activity, `clipboardText` and `setClipboardText`, because egui-winit's clipboard on Android is
   its own. Android shows its own notice when the app pastes.
@@ -289,17 +322,17 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   focus and not every 2 s as on the desktop, so the check draws no frames while the app idles.
 - **Update notice:** as on the desktop; Download opens the release's page in the browser.
 - **Backup:** `config.toml`, `files/` and `.gitconfig` only, for Android's backup and a device
-  transfer.
-- **Log:** `adb logcat -s rtm`. It shows the app's directory at start and the update check's
-  result a few seconds later.
+  transfer. No backup holds `creds/` or `repos/`.
+- **Log:** `adb logcat -s rtm`. It shows the app's directory at start, the update check's result a
+  few seconds later and the code of each answer of the lock.
 - **Not supported** (where the UI differs from the desktop's, it goes through `App::mobile`):
   - Typing non-ASCII characters: only ASCII comes from the keyboard on NativeActivity. A paste
     brings any text.
   - Word suggestions and autocorrect: the keyboard is not given the field's text, and is asked for
     no suggestions.
   - Selection handles: a double tap selects a word.
-  - Signing in: the app has no credentials yet, so it clones a public repository and cannot push
-    to one that asks for them.
+  - Accepting a server certificate that cannot be verified, sending a token over anything but
+    HTTPS, more than one SSH key per installation and importing a key.
   - Todo files outside the app's directory and the file dialogs: the Files dialog stands in.
   - The MCP server, the stderr logger, keyboard shortcuts, Quit and Pijul.
   - Staying open when Android recreates the activity, as after a change of the navigation mode:

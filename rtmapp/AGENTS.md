@@ -42,6 +42,8 @@ The egui/eframe desktop app; its look, icons, run-time libraries and file dialog
 - Failures of a sync, a clone and a removal sync travel as `sync::Failure`; only the line shown turns them into text.
 - `creds/` holds the sign-in store, written only by `creds.rs`; no secret type prints a secret in `Debug`, and a token is sent only to an `https://` address.
 - The sign-in screens show only where `App::access` is on; the only `Keystore` outside Android is the tests' stand-in (`access::support_tests`).
+- The lock's Keystore work runs on `Lock`'s executor and Android's prompt on the main thread; `Lock.done` is the only way an answer reaches the library from Kotlin.
+- `setUnlockedDeviceRequired` is set from Android 15 only, and the lock key's parameters never change without a plan for the installations that hold the old key.
 - Every sync of an open file's repository is queued through `App::queue_sync`, which applies the lock's rule; only "Sync now" and a setup action may show the phone's prompt.
 - The default commit identity is Git configuration, never `config.toml`; the app writes it only where `App::own_identity` is on, which Android sets.
 - The `linked` feature is for tests and trials only; tests that need the library are compiled only with it (`app_clone_tests.rs`), and each holds `config_home`, the one Git configuration of the test process.

@@ -9,12 +9,13 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use eframe::egui;
-use jni::objects::{JObject, JString, JValue};
-use jni::sys::{jboolean, jobject};
+use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jint, jobject};
 use jni::vm::JavaVM;
-use jni::{Env, jni_sig, jni_str};
+use jni::{Env, EnvUnowned, Outcome, jni_sig, jni_str};
 use todotxt::LockDir;
 
+use crate::access::{self, Keystore};
 use crate::clipboard::Pasted;
 use crate::insets::Insets;
 use crate::{app::App, update};
@@ -34,6 +35,9 @@ static APP: OnceLock<AndroidApp> = OnceLock::new();
 
 /// A text read from Android's clipboard, until the app takes it.
 static PASTED: LazyLock<Arc<Pasted>> = LazyLock::new(Arc::default);
+
+/// The lock's answer, until the app takes it: a code of `access` and its bytes.
+static ANSWER: Mutex<Option<(i32, Vec<u8>)>> = Mutex::new(None);
 
 /// `Insets.set` of the Kotlin package `com.brcha.rtm`: the window's insets in pixels. Called on
 /// Android's main thread, so it returns at once.
@@ -97,6 +101,93 @@ fn on_activity<T>(call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T
         })
         .inspect_err(|e| log::error!("a call to the activity failed: {e}"))
         .ok()
+}
+
+fn answer(code: i32, bytes: Vec<u8>) {
+    *ANSWER.lock().unwrap() = Some((code, bytes));
+    if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        ctx.request_repaint();
+    }
+}
+
+/// `Lock.done` of the Kotlin package: the answer to `wrap` or `unwrap`. Called on the lock's thread
+/// or on Android's main one, so it returns at once.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Lock_done<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    code: jint,
+    bytes: JByteArray<'local>,
+) {
+    log::info!("lock: answer {code}");
+    let read = env.with_env(|env| -> jni::errors::Result<Vec<u8>> {
+        if bytes.is_null() {
+            return Ok(Vec::new());
+        }
+        env.convert_byte_array(&bytes)
+    });
+    match read.into_outcome() {
+        Outcome::Ok(bytes) => answer(code, bytes),
+        // Never empty bytes under `code`: an empty data key would discard the store.
+        _ => answer(
+            access::FAILED,
+            b"the phone's answer could not be read.".to_vec(),
+        ),
+    }
+}
+
+/// The phone's side of the lock: the activity's methods, answered through `Lock.done`.
+struct Phone;
+
+impl Keystore for Phone {
+    fn secure(&self) -> bool {
+        on_activity(|env, activity| {
+            env.call_method(activity, jni_str!("lockSecure"), jni_sig!("()Z"), &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn wrap(&self, key: &[u8]) {
+        start_lock(|env, activity| {
+            let key = env.byte_array_from_slice(key)?;
+            env.call_method(
+                activity,
+                jni_str!("lockWrap"),
+                jni_sig!("([B)V"),
+                &[JValue::Object(&key)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn unwrap(&self, wrapped: &[u8], ask: bool) {
+        start_lock(|env, activity| {
+            let wrapped = env.byte_array_from_slice(wrapped)?;
+            env.call_method(
+                activity,
+                jni_str!("lockUnwrap"),
+                jni_sig!("([BZ)V"),
+                &[JValue::Object(&wrapped), JValue::Bool(ask)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn poll(&self) -> Option<(i32, Vec<u8>)> {
+        ANSWER.lock().unwrap().take()
+    }
+}
+
+/// A call that starts the lock's work; one that does not arrive is answered here.
+fn start_lock(call: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<()>) {
+    if on_activity(call).is_none() {
+        answer(
+            access::FAILED,
+            b"the phone's lock could not be reached.".to_vec(),
+        );
+    }
 }
 
 /// Reads Android's clipboard for the next frame to paste.
@@ -189,7 +280,7 @@ pub fn android_main(app: AndroidApp) {
                     dir.join("config.toml"),
                     update::url(),
                     LockDir::Supplied(dir.join("locks")),
-                    None,
+                    Some(Box::new(Phone)),
                 )
                 .with_platform(INSETS.clone(), PASTED.clone()),
             ))

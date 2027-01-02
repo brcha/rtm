@@ -451,12 +451,17 @@ impl App {
         app
     }
 
-    /// The app on what the platform writes to: `insets`, kept up to date, and `pasted`.
+    /// The app on what the platform writes to: `insets`, kept up to date, and `pasted`. Its lock
+    /// answers `rtmsync` from here on.
     #[cfg(target_os = "android")]
     pub fn with_platform(mut self, insets: Arc<Insets>, pasted: Arc<Pasted>) -> Self {
         self.insets = insets;
         self.pasted = pasted;
         self.own_identity = true;
+        if let Some(access) = &self.access {
+            // Only once per process, which ends with its activity.
+            let _ = rtmsync::set_access(Box::new(access.clone()));
+        }
         self
     }
 
