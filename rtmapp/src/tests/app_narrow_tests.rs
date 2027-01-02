@@ -61,11 +61,10 @@ fn the_title_bar_keeps_its_buttons_beside_the_file_name(mobile: bool) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[apply(each_interface)]
-fn a_long_sync_error_covers_neither_the_title_nor_a_button(mobile: bool) {
+#[test]
+fn a_long_sync_error_covers_neither_the_title_nor_a_button() {
     let dir = remote_and_clones("ui-narrow-error", "Alpha\n");
     let mut harness = with_error(&dir, NARROW);
-    set_mobile(&mut harness, mobile);
     let long = "a long tab name ".repeat(6);
     harness.state_mut().files[0].name = long.clone();
     harness.run();
@@ -80,6 +79,38 @@ fn a_long_sync_error_covers_neither_the_title_nor_a_button(mobile: bool) {
     assert!(status.max.x <= sync.min.x, "{status:?} {sync:?}");
     assert!(inside(&harness, "Sync now"));
     assert!(inside(&harness, "Open files: 1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_phone_shows_a_sync_error_whole_below_the_title_bar() {
+    let dir = remote_and_clones("ui-narrow-phone-error", "Alpha\n");
+    let mut harness = with_error(&dir, NARROW);
+    set_mobile(&mut harness, true);
+
+    let sync = harness.get_by_label("Sync now").rect();
+    let status = harness.get_by_label(ERROR).rect();
+    assert!(status.min.y >= sync.max.y, "{status:?} {sync:?}");
+    assert!(
+        status.min.x >= 0.0 && status.max.x <= NARROW.x,
+        "{status:?}"
+    );
+    // Wrapped, not cut to one line.
+    assert!(status.height() > 2.0 * 12.6, "{status:?}");
+
+    // A failure that arrives while an item is typed takes no focus away.
+    harness.state_mut().repos[0].status = None;
+    harness.run();
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run();
+    harness.state_mut().repos[0].status = Some(ERROR.to_owned());
+    harness.run();
+    assert!(
+        harness
+            .get_by_role(Role::TextInput)
+            .accesskit_node()
+            .is_focused()
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -391,6 +391,28 @@ fn a_repository_with_a_file_in_a_tab_cannot_be_removed(#[case] cloned: bool) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[rstest]
+#[case::on_a_phone(true)]
+#[case::on_a_desktop(false)]
+fn only_a_phone_names_a_missing_clones_file_by_its_repository(#[case] mobile: bool) {
+    let dir = temp_dir("ui-repos-missing-line");
+    let path = resolve(&dir).unwrap().join("repos/work/shared.txt");
+    let mut harness = harness(&dir, "Alpha\n", |config| {
+        config.repos = vec![entry_of("work")];
+        config.files.push(crate::config::FileEntry {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+    });
+    harness.state_mut().mobile = mobile;
+    harness.state_mut().switch(&path);
+    harness.run();
+
+    let line = "work:shared.txt is not on this phone. Set up its repository again under Files.";
+    assert_eq!(harness.query_by_label(line).is_some(), mobile);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn cancel_and_escape_keep_a_repository() {
     let dir = temp_dir("ui-repos-remove-cancel");

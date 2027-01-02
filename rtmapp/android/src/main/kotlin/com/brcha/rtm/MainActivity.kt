@@ -44,6 +44,15 @@ class MainActivity : NativeActivity() {
         Process.killProcess(Process.myPid())
     }
 
+    /** Whether the phone has a screen lock. Called by the library, as are the next two. */
+    fun lockSecure(): Boolean = Lock.secure(this)
+
+    /** Wraps the data key under a new key of the phone's; the answer goes to [Lock.done]. */
+    fun lockWrap(key: ByteArray) = Lock.wrap(key)
+
+    /** Unwraps the data key, with the phone's prompt if `ask` is set; answers as [lockWrap]. */
+    fun lockUnwrap(wrapped: ByteArray, ask: Boolean) = Lock.unwrap(this, wrapped, ask)
+
     /** The clipboard's first item as text, empty when there is none. Called by the library. */
     fun clipboardText(): String {
         val clip = getSystemService(ClipboardManager::class.java).primaryClip

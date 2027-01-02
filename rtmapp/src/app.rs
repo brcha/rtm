@@ -451,12 +451,17 @@ impl App {
         app
     }
 
-    /// The app on what the platform writes to: `insets`, kept up to date, and `pasted`.
+    /// The app on what the platform writes to: `insets`, kept up to date, and `pasted`. Its lock
+    /// answers `rtmsync` from here on.
     #[cfg(target_os = "android")]
     pub fn with_platform(mut self, insets: Arc<Insets>, pasted: Arc<Pasted>) -> Self {
         self.insets = insets;
         self.pasted = pasted;
         self.own_identity = true;
+        if let Some(access) = &self.access {
+            // Only once per process, which ends with its activity.
+            let _ = rtmsync::set_access(Box::new(access.clone()));
+        }
         self
     }
 
@@ -2330,15 +2335,41 @@ impl App {
         }
     }
 
-    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
-    fn has_tab_in(&self, name: &str) -> bool {
+    /// Whether `path` is in the clone of the repository `name`.
+    fn in_clone(&self, name: &str, path: &Path) -> bool {
         let repos = self.repos_dir();
         // The tabs hold resolved paths, and neither the clone nor `repos` need exist.
         let resolved = repos.parent().and_then(|dir| resolve(dir).ok());
         let resolved = resolved.map(|dir| dir.join("repos"));
-        [Some(repos), resolved].iter().flatten().any(|repos| {
-            let clone = repos.join(name);
-            self.files.iter().any(|file| file.path.starts_with(&clone))
+        [Some(repos), resolved]
+            .iter()
+            .flatten()
+            .any(|repos| path.starts_with(repos.join(name)))
+    }
+
+    /// Whether a file of the clone of the repository `name` has a tab, loaded or not.
+    fn has_tab_in(&self, name: &str) -> bool {
+        self.files
+            .iter()
+            .any(|file| self.in_clone(name, &file.path))
+    }
+
+    /// The file line on a phone for a file whose repository it does not have, as after a restore,
+    /// instead of the load error, which names a path the user cannot browse to.
+    fn not_on_phone(&self) -> Option<String> {
+        let file = self.file()?;
+        if !self.mobile || file.library.is_some() {
+            return None;
+        }
+        let mut repos = self.config.repos.iter();
+        let name = &repos
+            .find(|repo| self.in_clone(&repo.name, &file.path))?
+            .name;
+        (!self.listed_dir(Some(name)).is_dir()).then(|| {
+            format!(
+                "{name}:{} is not on this phone. Set up its repository again under Files.",
+                file_name_of(&file.path)
+            )
         })
     }
 
@@ -3854,7 +3885,8 @@ impl App {
     /// The app and file lines, the add row and the list, or New File and Load File when no file is
     /// open. Returns what was clicked there.
     fn content(&mut self, ui: &mut Ui, p: &Palette, files_enabled: bool) -> Option<Clicked> {
-        let file_error = self.file().and_then(|file| file.error.as_ref());
+        let missing = self.not_on_phone();
+        let file_error = missing.as_ref().or_else(|| self.file()?.error.as_ref());
         let errors = [self.config_error.as_ref(), self.error.as_ref(), file_error];
         for error in errors.into_iter().flatten() {
             ui.label(RichText::new(error).color(p.due));
@@ -4160,7 +4192,13 @@ impl OpenFile {
             1 => " One change made during the sync was not saved.".to_owned(),
             n => format!(" {n} changes made during the sync were not saved."),
         };
-        let file = file.unwrap_or_default();
+        let file = match &self.conflict {
+            // A phone cannot browse to its clones, so the path says nothing there.
+            Some(key) if mobile => {
+                format!("{}:{}", file_name_of(&key.root), file_name_of(&self.path))
+            }
+            _ => file.unwrap_or_default(),
+        };
         self.error = Some(if mobile {
             format!(
                 "The changes to {file} on this device conflict with the ones in its repository. \
@@ -4644,6 +4682,11 @@ impl App {
             Some(repo) => repo.status.clone().map(SyncStatus::Text),
             None => file.not_syncing.clone().map(SyncStatus::Text),
         });
+        // A phone has no hover, so a failure is not cut within the title bar but read below it.
+        let (status, failure) = match status {
+            Some(SyncStatus::Text(line)) if self.mobile => (None, Some(line)),
+            status => (status, None),
+        };
         // Sync now: shown when a repository has a remote, enabled unless all of those sync.
         let remotes: Vec<_> = self
             .repos
@@ -4693,6 +4736,20 @@ impl App {
             Some(HeaderAction::Chooser) => self.chooser = true,
             None => {}
         }
+        // Hidden, not left out, so the ids of the widgets after it stay.
+        egui::Panel::top("sync failure")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(p.header)
+                    .inner_margin(Margin::symmetric(20, 8)),
+            )
+            .show_collapsible(ui, &mut failure.is_some(), |ui| {
+                ui.set_width(ui.available_width());
+                let line = failure.as_deref().unwrap_or_default();
+                ui.label(RichText::new(line).size(12.6).color(Color32::WHITE));
+            });
         if let Some(notice) = self.updates.shown().cloned() {
             let clicked = egui::Panel::top("update notice")
                 .frame(Frame::NONE)
