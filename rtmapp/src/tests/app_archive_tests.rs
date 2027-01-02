@@ -166,7 +166,8 @@ fn a_file_that_cannot_archive_does_not_shorten_the_repaint_wait() {
     app.config.auto_archive = true;
     let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = delays.clone();
-    app.ctx
+    app.handles
+        .ctx
         .set_request_repaint_callback(move |info| recorded.lock().unwrap().push(info.delay));
     let start = Instant::now();
     app.files[0].archived_at = Some(start);

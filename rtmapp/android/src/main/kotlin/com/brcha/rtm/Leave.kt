@@ -4,4 +4,8 @@ object Leave {
     /** Implemented by the library: waits, briefly, for the app to write and queue its syncs. */
     @JvmStatic
     external fun pause()
+
+    /** Implemented by the library: waits, within a limit, for running Git work to end. */
+    @JvmStatic
+    external fun finish()
 }

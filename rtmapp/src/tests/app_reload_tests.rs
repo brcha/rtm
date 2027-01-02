@@ -40,7 +40,7 @@ fn the_list_shows_what_another_program_wrote() {
     // Not yet due: nothing is read.
     let now = Instant::now();
     app.next_disk_check = now + DISK_CHECK;
-    let ctx = app.ctx.clone();
+    let ctx = app.handles.ctx.clone();
     app.watch_files(&ctx, now);
     assert_eq!(descriptions(&app), ["Alpha"]);
 

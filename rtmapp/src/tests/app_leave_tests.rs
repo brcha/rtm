@@ -4,6 +4,7 @@ use super::support_tests::*;
 use super::*;
 use egui_kittest::Harness;
 
+const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(20);
 
 /// The app on `a/todo.txt` of `remote_and_clones`, once its check and first sync are done.
@@ -21,17 +22,19 @@ fn add(harness: &mut Harness<'_, App>, item: &str) {
 
 /// One pass after the request; whether it handled the leave.
 fn leave(harness: &mut Harness<'_, App>) -> bool {
-    harness.state().leave.ask();
+    harness.state().handles.leave.ask();
     harness.step();
     handled(harness)
 }
 
 fn handled(harness: &Harness<'_, App>) -> bool {
-    harness.state().leave.wait_handled(Duration::ZERO)
+    harness.state().handles.leave.wait_handled(Duration::ZERO)
 }
 
 fn step_until_handled(harness: &mut Harness<'_, App>) {
-    wait_until(harness, |app| app.leave.wait_handled(Duration::ZERO));
+    wait_until(harness, |app| {
+        app.handles.leave.wait_handled(Duration::ZERO)
+    });
 }
 
 fn syncing(harness: &Harness<'_, App>) -> bool {
@@ -63,6 +66,36 @@ fn an_edit_just_before_leaving_is_committed_and_pushed() {
     wait_idle(&mut harness);
     assert_eq!(subjects(&dir.join("a"), 1), "rtm: add Beta");
     assert_eq!(remote_subjects(&dir, 1), "rtm: add Beta");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn waiting_for_git_work_after_a_leave_covers_its_commit_and_push() {
+    let dir = remote_and_clones("ui-leave-destroy", "Alpha\n");
+    let mut harness = synced(&dir);
+
+    add(&mut harness, "Beta");
+    assert!(leave(&mut harness));
+    // No frame runs from here on, as when the activity is destroyed.
+    assert!(harness.state().handles.leave.wait_idle(LONG));
+    assert_eq!(remote_subjects(&dir, 1), "rtm: add Beta");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_task_of_the_repository_thread_is_waited_for() {
+    let dir = remote_and_clones("ui-leave-task", "Alpha\n");
+    let mut harness = synced(&dir);
+
+    let lock = hold_lock(&dir);
+    harness.state_mut().queue(Task::CheckUnpushed {
+        name: "a".to_owned(),
+        dir: dir.join("a").canonicalize().unwrap(),
+    });
+    assert!(!harness.state().handles.leave.wait_idle(SHORT));
+
+    drop(lock);
+    assert!(harness.state().handles.leave.wait_idle(LONG));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -109,7 +142,7 @@ fn changes_behind_a_running_sync_are_written_and_synced_after_it() {
     harness.state_mut().sync_now(Instant::now());
     add(&mut harness, "Beta");
     assert!(!leave(&mut harness));
-    assert!(!harness.state().leave.wait_handled(SHORT));
+    assert!(!harness.state().handles.leave.wait_handled(SHORT));
     let file = std::fs::read_to_string(dir.join("a/todo.txt")).unwrap();
     assert_eq!(file, "Alpha\n");
 

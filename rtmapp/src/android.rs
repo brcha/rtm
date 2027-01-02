@@ -1,7 +1,8 @@
 //! The Android entry and both ways between the activity and the app: `android_main`, which
 //! android-activity calls on its own thread once the activity is up, the reports the activity
 //! makes and the calls into it. The app's directory (`config.toml`, `locks/`) is the one Android
-//! reports. A report returns at once; `Leave.pause` alone waits for the app.
+//! reports. A report returns at once; only the two calls of `Leave` wait, `pause` for the app and
+//! `finish` for its Git work.
 
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -35,6 +36,10 @@ static LEAVE: Mutex<Option<Arc<Leave>>> = Mutex::new(None);
 /// How long `Leave.pause` holds Android's main thread: under the 500 ms Android waits for a pause
 /// before it shows the next screen.
 const PAUSE_LIMIT: Duration = Duration::from_millis(400);
+
+/// How long `Leave.finish` waits for Git work before the process ends: under the 10 s Android
+/// waits for a destroy.
+const FINISH_LIMIT: Duration = Duration::from_secs(5);
 
 /// The theme the activity was last told the app shows.
 static SHOWN: Mutex<Option<egui::Theme>> = Mutex::new(None);
@@ -87,6 +92,24 @@ pub extern "system" fn Java_com_brcha_rtm_Leave_pause(_env: *mut c_void, _class:
         "not handled"
     };
     log::info!("leave: {outcome} after {} ms", start.elapsed().as_millis());
+}
+
+/// `Leave.finish` of the Kotlin package: the activity is being destroyed. Called on Android's main
+/// thread, which it holds until the running and queued Git work has ended, at most `FINISH_LIMIT`.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Leave_finish(_env: *mut c_void, _class: *mut c_void) {
+    let Some(leave) = LEAVE.lock().unwrap().clone() else {
+        return;
+    };
+    let start = Instant::now();
+    let outcome = if leave.wait_idle(FINISH_LIMIT) {
+        "ended"
+    } else {
+        "still running"
+    };
+    let waited = start.elapsed().as_millis();
+    log::info!("destroy: Git work {outcome} after {waited} ms");
 }
 
 /// winit reports no system theme on Android, so this is what Follow system resolves to.

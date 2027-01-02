@@ -128,10 +128,10 @@ fn leaving_with_a_closed_lock_syncs_nothing_and_asks_nothing() {
     // The line of the first sync, which did ask.
     harness.state_mut().repos[0].status = None;
 
-    harness.state().leave.ask();
+    harness.state().handles.leave.ask();
     harness.step();
     let app = harness.state();
-    assert!(app.leave.wait_handled(Duration::ZERO));
+    assert!(app.handles.leave.wait_handled(Duration::ZERO));
     assert!(!app.repos[0].worker.syncing());
     assert!(!app.repos[0].waiting);
     assert_eq!(phone.switches().tries, [true]);

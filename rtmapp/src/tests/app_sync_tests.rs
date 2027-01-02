@@ -1567,7 +1567,7 @@ fn a_pull_waits_while_the_lock_is_held_in_the_apps_lock_directory() {
     let file = dir.join("a/todo.txt");
     let locks = todotxt::LockDir::Supplied(dir.join("locks"));
     let mut app = bare_app(&dir, Some(load_library(&file).unwrap()));
-    app.locks = locks.clone();
+    app.handles.locks = locks.clone();
     app.connect();
     wait(&mut app);
     push_from_b(&dir, "Alpha\nFrom b\n");

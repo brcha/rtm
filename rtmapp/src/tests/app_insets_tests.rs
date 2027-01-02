@@ -27,7 +27,7 @@ fn hooked(app: &mut App) -> Option<egui::SafeAreaInsets> {
         .entry(input.viewport_id)
         .or_default()
         .native_pixels_per_point = Some(2.0);
-    eframe::App::raw_input_hook(app, &app.ctx.clone(), &mut input);
+    eframe::App::raw_input_hook(app, &app.handles.ctx.clone(), &mut input);
     input.safe_area_insets
 }
 
