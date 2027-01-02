@@ -62,6 +62,22 @@ fn a_file_closed_by_a_conflict_offers_the_discard(mobile: bool) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[apply(each_interface)]
+fn the_line_names_the_file_by_its_repository_on_a_phone(mobile: bool) {
+    let dir = remote_and_clones("ui-conflict-name", "Alpha\n");
+    let harness = conflicted(&dir, mobile);
+
+    let path = &harness.state().file().unwrap().path;
+    let repo = path.parent().unwrap().file_name().unwrap();
+    let named = format!("{}:todo.txt", repo.to_str().unwrap());
+    assert_eq!(line(&harness).contains(&named), mobile);
+    assert_eq!(
+        line(&harness).contains(&path.display().to_string()),
+        !mobile
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[apply(each_way_to_close)]
 fn closing_the_question_changes_nothing(escape: bool) {
     let dir = remote_and_clones("ui-conflict-cancel", "Alpha\n");

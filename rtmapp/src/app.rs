@@ -4165,7 +4165,13 @@ impl OpenFile {
             1 => " One change made during the sync was not saved.".to_owned(),
             n => format!(" {n} changes made during the sync were not saved."),
         };
-        let file = file.unwrap_or_default();
+        let file = match &self.conflict {
+            // A phone cannot browse to its clones, so the path says nothing there.
+            Some(key) if mobile => {
+                format!("{}:{}", file_name_of(&key.root), file_name_of(&self.path))
+            }
+            _ => file.unwrap_or_default(),
+        };
         self.error = Some(if mobile {
             format!(
                 "The changes to {file} on this device conflict with the ones in its repository. \

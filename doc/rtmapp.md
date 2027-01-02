@@ -252,7 +252,8 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   `config.toml`.
 - **Conflicts:** a sync that conflicts, or a repository found conflicted when a file opens, closes
   the files of that repository. The phone has no way to resolve a conflict: the file's line says
-  that the changes on the device conflict with the ones in the repository, and "Discard local
+  that the changes on the device conflict with the ones in the repository, naming the file as
+  `repository:file` since the phone cannot browse to the clone, and "Discard local
   changes…" stands under it. The question says that everything in the repository that was not
   synced is lost. The discard resets the clone to its remote branch as last fetched, without the
   network, and opens its files again; the remote is not touched, and a discard that fails says why.
