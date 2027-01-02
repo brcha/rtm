@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "android"))]
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -14,21 +14,23 @@ use eframe::egui::{
 use todotxt::{LockDir, TodoContext, TodoItem, TodoLibrary, TodoProject, Uuid, WriteLock};
 
 use crate::about;
+use crate::access::{self, Access, Event, Keystore};
 use crate::archive::{self, ArchiveForm};
 use crate::clipboard::Pasted;
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, RepoEntry};
+use crate::creds::{Secret, Token};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
 use crate::list::{self, RowAction, same_tag};
 use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
-use crate::sync::{self, Done, Found, Place, Question, Repo, RepoKey, Worker};
+use crate::sync::{self, Done, Failure, Found, Place, Question, Repo, RepoKey, Worker};
 use crate::theme::{self, Palette};
 #[cfg(not(target_os = "android"))]
 use crate::update;
 use crate::update::{Notice, UpdateCheck};
-use rtmsync::{Identity, State};
+use rtmsync::{CredentialKind, HostKey, Identity, State};
 
 /// How long exit waits for a job that changes not yet in the file depend on: a sync's pull and
 /// push, 60 s each at most, and a little more.
@@ -46,6 +48,38 @@ const DISK_CHECK: Duration = Duration::from_secs(2);
 
 /// How often each open file is archived while automatic archiving is on.
 const ARCHIVE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The line of a lock the user did not open.
+const LOCKED: &str = "unlock needed. Sync now asks for it.";
+
+/// The same for a clone, which asks again itself.
+const NOT_UNLOCKED: &str = "The phone was not unlocked. Clone asks again.";
+
+/// The setup form's line on a phone without a screen lock.
+const SCREEN_LOCK_NEEDED: &str =
+    "Set a screen lock on this phone; the key and tokens are kept behind it.";
+
+const KEY_REFUSED: &str =
+    "the remote refused the app's key. Add the key shown under Files, Access….";
+
+/// The same for a clone, whose repository has no "Access…" yet.
+const CLONE_KEY_REFUSED: &str =
+    "the remote refused the app's key. Add it to the Git host with write access.";
+
+const NO_TOKEN: &str = "the remote asks for a token. Enter one under Files, Access….";
+const TOKEN_REFUSED: &str = "the remote refused the token. Check it under Files, Access….";
+
+/// The same for a clone, whose repository has no "Access…" yet.
+const CLONE_NO_TOKEN: &str = "the remote asks for a token.";
+const CLONE_TOKEN_REFUSED: &str = "the remote refused the token.";
+
+/// The line of a token that waited for a lock the user did not open.
+const TOKEN_NOT_UNLOCKED: &str = "The phone was not unlocked. The token was not saved.";
+
+/// The app line once the sign-in store was lost with the phone's key.
+const STORE_LOST: &str = "The phone's key for the app's secrets was lost, so the app's SSH key and \
+                          the saved tokens are gone. Add the new SSH key to the remote and enter \
+                          the tokens again.";
 
 /// What to do with the path a file dialog returned: `App::open_file` or `App::create_file`.
 type OnPath = fn(&mut App, &Path);
@@ -152,6 +186,26 @@ pub struct App {
     insets: Arc<Insets>,
     /// A paste the platform delivers itself, waiting for the next frame.
     pasted: Arc<Pasted>,
+    /// The lock over the sign-in store, where the platform has one to keep it behind.
+    access: Option<Access>,
+    /// The host key the last sync of a repository met and the app does not trust, by the
+    /// repository's name.
+    host_keys: HashMap<String, HostKey>,
+    /// The setup actions that wait for the lock to open.
+    locked_tasks: Vec<Task>,
+    /// The token that waits for it, with its repository's name.
+    locked_token: Option<(String, Token)>,
+}
+
+/// What asks for a sync, which decides what a closed lock does to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// "Sync now", which may show the phone's prompt again.
+    User,
+    /// The check on open, the timer and the like.
+    Automatic,
+    /// A closing tab and the exit, which never ask and do not wait.
+    Leaving,
 }
 
 /// The sub-item mode of the add row: whose sub-items it adds.
@@ -235,6 +289,8 @@ struct RepoSync {
     status: Option<String>,
     /// When the last sync was asked for; the next one is due `sync_interval_minutes` later.
     last_sync: Instant,
+    /// A sync waits for the lock to open.
+    waiting: bool,
 }
 
 /// What belongs to one open todo.txt.
@@ -304,17 +360,25 @@ struct OpenFile {
 impl App {
     #[cfg(not(target_os = "android"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        App::with_config(cc, config::config_path(), update::url(), LockDir::Shared)
+        App::with_config(
+            cc,
+            config::config_path(),
+            update::url(),
+            LockDir::Shared,
+            None,
+        )
     }
 
     /// `new` with the config at `config_path` and the release list at `update_url`: the UI tests
     /// start the app on a temp config, so they never read or write the user's, and on a local
-    /// server or a closed port, so they never reach the network.
+    /// server or a closed port, so they never reach the network. `keystore` is the phone's side of
+    /// the lock, where the platform has one.
     pub fn with_config(
         cc: &eframe::CreationContext<'_>,
         config_path: PathBuf,
         update_url: String,
         locks: LockDir,
+        keystore: Option<Box<dyn Keystore>>,
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let (mut config, config_error) = match AppConfig::load(&config_path) {
@@ -330,6 +394,10 @@ impl App {
         cc.egui_ctx.set_theme(theme::preference(&config.theme));
         let (files, active) = open_session(&mut config);
         let updates = UpdateCheck::new(update_url, config.check_for_updates, Instant::now());
+        let access = keystore.map(|phone| Access::new(config_path.with_file_name("creds"), phone));
+        if let Some(access) = &access {
+            access.prepare();
+        }
         let mut app = App {
             config,
             config_path,
@@ -374,6 +442,10 @@ impl App {
             mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
             pasted: Arc::default(),
+            access,
+            host_keys: HashMap::new(),
+            locked_tasks: Vec::new(),
+            locked_token: None,
         };
         app.connect_all();
         app
@@ -472,14 +544,355 @@ impl App {
     }
 
     fn sync_repo(&mut self, key: &RepoKey, now: Instant) {
-        if let Some(repo) = find_repo(&mut self.repos, Some(key)) {
+        self.queue_sync(key, Trigger::Automatic, now);
+    }
+
+    /// Queues every sync. A repository whose address needs the closed lock waits for it, except
+    /// where the app is leaving it.
+    fn queue_sync(&mut self, key: &RepoKey, trigger: Trigger, now: Instant) {
+        let closed =
+            (self.access.as_ref()).filter(|access| !access.is_open() && self.needs_lock(&key.root));
+        let Some(repo) = find_repo(&mut self.repos, Some(key)) else {
+            return;
+        };
+        let Some(access) = closed.filter(|_| repo.worker.has_remote()) else {
             repo.sync(&self.files, now);
+            return;
+        };
+        repo.last_sync = now;
+        if trigger == Trigger::Leaving {
+            return;
+        }
+        match access.open(trigger == Trigger::User) {
+            Ok(()) => repo.waiting = true,
+            Err(e) => repo.status = Some(format!("Not synced: {e}")),
+        }
+    }
+
+    /// Whether syncing the repository at `root` needs the lock: it is one of `repos/` that signs
+    /// in with something behind it.
+    fn needs_lock(&self, root: &Path) -> bool {
+        self.repo_at(root).is_some_and(|repo| self.uses_lock(repo))
+    }
+
+    /// Whether `repo` signs in with the SSH key or with a saved token.
+    fn uses_lock(&self, repo: &RepoEntry) -> bool {
+        match access::kind_of(&repo.url) {
+            Some(CredentialKind::SshKey) => true,
+            Some(CredentialKind::Token) => {
+                (self.access.as_ref()).is_some_and(|access| access.has_token(&repo.name))
+            }
+            None => false,
+        }
+    }
+
+    /// The entry of the repository of `repos/` at `root`.
+    fn repo_at(&self, root: &Path) -> Option<&RepoEntry> {
+        let repos = self.repos_dir();
+        (self.config.repos.iter())
+            .find(|repo| resolve(&repos.join(&repo.name)).is_ok_and(|dir| dir == root))
+    }
+
+    /// Keeps the host key a sync of the repository `name` met, for "Access…".
+    fn keep_host_key(&mut self, name: &str, failure: &Failure) {
+        if self.access.is_some()
+            && let Failure::HostKey(key) = failure
+        {
+            self.host_keys.insert(name.to_owned(), key.clone());
+        }
+    }
+
+    /// The line for a failed sync of the repository listed under the address `url`: what to do
+    /// about it where the app signs in itself, the error's text otherwise.
+    fn failure_line(&self, url: Option<&str>, failure: &Failure) -> String {
+        let Some(access) = &self.access else {
+            return failure.to_string();
+        };
+        let kind = url.and_then(access::kind_of);
+        let ssh = kind == Some(CredentialKind::SshKey);
+        let https = kind == Some(CredentialKind::Token);
+        match failure {
+            Failure::NoCredentials if https => NO_TOKEN.to_owned(),
+            Failure::Refused if https => TOKEN_REFUSED.to_owned(),
+            Failure::NoCredentials if ssh && access.secure() => LOCKED.to_owned(),
+            Failure::NoCredentials if ssh => access::NO_SCREEN_LOCK.to_owned(),
+            Failure::Refused if ssh => KEY_REFUSED.to_owned(),
+            Failure::HostKey(key) if ssh && access.changed(key) => {
+                format!(
+                    "the host key of {} has changed. See Files, Access….",
+                    key.host
+                )
+            }
+            Failure::HostKey(key) if ssh => format!(
+                "the host key of {} is not trusted yet. Check it under Files, Access….",
+                key.host
+            ),
+            Failure::Certificate(text) => {
+                format!("the server's certificate could not be verified: {text}")
+            }
+            _ => failure.to_string(),
+        }
+    }
+
+    /// Says in the setup form, and on the app line while the dialog is closed, why the clone of
+    /// `name` failed.
+    fn clone_failed(&mut self, name: &str, line: String) {
+        if self.file_list.is_none() {
+            self.error = Some(format!("Could not set up {name}: {line}"));
+        }
+        if let Some(form) = &mut self.setup {
+            form.cloning = false;
+            form.error = Some(line);
+        }
+    }
+
+    /// Queues a setup action that syncs over SSH once the lock is open, asking for it.
+    fn queue_unlocked(&mut self, task: Task) {
+        let closed = self.access.as_ref().filter(|access| !access.is_open());
+        let Some(access) = closed else {
+            self.queue(task);
+            return;
+        };
+        match access.open(true) {
+            Ok(()) => self.locked_tasks.push(task),
+            Err(why) => self.lock_refused(task, Some(why)),
+        }
+    }
+
+    /// What becomes of a setup action whose lock stays closed, for the reason `why`, or because
+    /// the user did not open it.
+    fn lock_refused(&mut self, task: Task, why: Option<String>) {
+        match task {
+            Task::Clone { name, .. } => {
+                if let Some(access) = &self.access {
+                    access.set_clone_token(None);
+                }
+                self.clone_failed(&name, why.unwrap_or_else(|| NOT_UNLOCKED.to_owned()));
+            }
+            // The file goes anyway; only the sync is left out.
+            Task::RemoveFile {
+                name, dir, file, ..
+            } => self.queue(Task::RemoveFile {
+                name,
+                dir,
+                file,
+                not_synced: Some(why.unwrap_or_else(|| LOCKED.to_owned())),
+            }),
+            _ => {}
+        }
+    }
+
+    /// The app's SSH key as the dialog shows it.
+    fn shown_key(&self) -> Option<files::PublicKey> {
+        let access = self.access.as_ref()?;
+        (access.public_key().map(files::PublicKey::Ready))
+            .or_else(|| access.is_making().then_some(files::PublicKey::Making))
+    }
+
+    /// The host key the dialog asks about, and whether another one is accepted for its host.
+    fn asked_host(&self) -> Option<(HostKey, bool)> {
+        let access = self.access.as_ref()?;
+        let key = match &self.setup {
+            Some(form) => form.host_key.as_ref(),
+            None => self
+                .host_keys
+                .get(self.file_list.as_ref()?.access.as_ref()?),
+        }?;
+        Some((key.clone(), access.changed(key)))
+    }
+
+    /// Makes the store if there is none, for a form that shows the key, and returns the form's line
+    /// where none can be made.
+    fn prepare_sign_in(&self) -> Option<String> {
+        let access = self.access.as_ref()?;
+        access.prepare();
+        (!access.secure()).then(|| SCREEN_LOCK_NEEDED.to_owned())
+    }
+
+    /// Accepts the host key the dialog asks about, then does what met it again: the clone, or the
+    /// sync of a repository with an open file.
+    fn trust_host(&mut self) {
+        let Some(access) = self.access.clone() else {
+            return;
+        };
+        let failed = |e: std::io::Error| format!("Could not save the host key: {e}");
+        if let Some(form) = &mut self.setup {
+            let Some(key) = form.host_key.clone() else {
+                return;
+            };
+            match access.trust(key) {
+                Ok(()) => self.start_clone(),
+                Err(e) => form.error = Some(failed(e)),
+            }
+            return;
+        }
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = list.access.clone() else {
+            return;
+        };
+        let Some(key) = self.host_keys.get(&name).cloned() else {
+            return;
+        };
+        if let Err(e) = access.trust(key) {
+            list.error = Some(failed(e));
+            return;
+        }
+        self.host_keys.remove(&name);
+        self.sync_listed(&name);
+    }
+
+    /// Syncs the repository `name` for the user, if a file of it is open.
+    fn sync_listed(&mut self, name: &str) {
+        let dir = resolve(&self.listed_dir(Some(name))).ok();
+        let open = (self.repos.iter()).find(|repo| Some(&repo.key.root) == dir.as_ref());
+        if let Some(key) = open.map(|repo| repo.key.clone()) {
+            self.queue_sync(&key, Trigger::User, Instant::now());
+        }
+    }
+
+    /// Saves what "Access…" holds as the token of its repository, then syncs that one.
+    fn save_token(&mut self) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = list.access.clone() else {
+            return;
+        };
+        let Some(repo) = self.config.repos.iter().find(|repo| repo.name == name) else {
+            return;
+        };
+        let secret = Secret(list.token.0.trim().to_owned());
+        list.error = if !access.secure() {
+            Some(SCREEN_LOCK_NEEDED.to_owned())
+        } else if secret.0.is_empty() {
+            Some("Enter a token.".to_owned())
+        } else {
+            None
+        };
+        if list.error.is_none() {
+            let token = Token {
+                url: repo.url.clone(),
+                user: list.user.trim().to_owned(),
+                secret,
+            };
+            self.save_when_open(name, token);
+        }
+    }
+
+    /// Saves `token` once the lock is open, asking for it.
+    fn save_when_open(&mut self, name: String, token: Token) {
+        let Some(access) = self.access.clone() else {
+            return;
+        };
+        let saved = match access.open(true) {
+            Ok(()) if !access.is_open() => {
+                self.locked_token = Some((name, token));
+                return;
+            }
+            opened => opened.and_then(|()| access.save_token(&name, token)),
+        };
+        let list = self.file_list.as_mut();
+        match (saved, list) {
+            (Ok(()), list) => {
+                if let Some(list) = list {
+                    list.user.clear();
+                    list.token = Secret::default();
+                    list.error = None;
+                }
+                self.sync_listed(&name);
+            }
+            (Err(e), Some(list)) => list.error = Some(e),
+            (Err(e), None) => self.error = Some(e),
+        }
+    }
+
+    fn remove_token(&mut self) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let Some(list) = &mut self.file_list else {
+            return;
+        };
+        let Some(name) = &list.access else {
+            return;
+        };
+        let removed = access.remove_token(name);
+        list.error = removed
+            .err()
+            .map(|e| format!("The token could not be removed: {e}"));
+    }
+
+    /// Acts on what the phone's answer changed: the syncs that waited for the lock run, or their
+    /// lines say why not.
+    fn access_results(&mut self) {
+        let Some(event) = self.access.as_ref().and_then(Access::poll) else {
+            return;
+        };
+        let waiting: Vec<RepoKey> = (self.repos.iter_mut())
+            .filter_map(|repo| std::mem::take(&mut repo.waiting).then(|| repo.key.clone()))
+            .collect();
+        let tasks = std::mem::take(&mut self.locked_tasks);
+        let token = self.locked_token.take();
+        // `Err` where the lock stays closed, with why unless the user did not open it.
+        let opened = match event {
+            Event::Opened => Ok(()),
+            Event::StartedOver => {
+                self.error = Some(STORE_LOST.to_owned());
+                Ok(())
+            }
+            Event::Refused => Err(None),
+            Event::Failed(reason) => {
+                log::warn!("{reason}");
+                // A form that waits for the key says why there is none.
+                if let Some(form) = &mut self.setup {
+                    form.error = Some(reason.clone());
+                } else if let Some(list) = &mut self.file_list
+                    && list.access.is_some()
+                {
+                    list.error = Some(reason.clone());
+                }
+                Err(Some(reason))
+            }
+        };
+        // Queued again once the lock is open, or while a new store is being made.
+        for task in tasks {
+            match &opened {
+                Ok(()) => self.queue_unlocked(task),
+                Err(why) => self.lock_refused(task, why.clone()),
+            }
+        }
+        if let Some((name, token)) = token {
+            match &opened {
+                // Waits again while a new store is being made.
+                Ok(()) => self.save_when_open(name, token),
+                Err(why) => {
+                    let line = why.clone();
+                    if let Some(list) = &mut self.file_list {
+                        list.error = Some(line.unwrap_or_else(|| TOKEN_NOT_UNLOCKED.to_owned()));
+                    }
+                }
+            }
+        }
+        for key in waiting {
+            let Err(why) = &opened else {
+                self.sync_repo(&key, Instant::now());
+                continue;
+            };
+            if let Some(repo) = find_repo(&mut self.repos, Some(&key)) {
+                let why = why.as_deref().unwrap_or(LOCKED);
+                repo.status = Some(format!("Not synced: {why}"));
+            }
         }
     }
 
     /// The answer to `asking`: yes commits the outside changes or adds the file, then syncs; no
     /// closes a modified file, and opens an untracked one without sync (asked again next time).
-    fn answer(&mut self, yes: bool) {
+    fn handle_sync_answer(&mut self, yes: bool) {
         let Some(file) = find_file(&mut self.files, self.active.as_deref()) else {
             return;
         };
@@ -879,8 +1292,13 @@ impl App {
     }
 
     fn sync_now(&mut self, now: Instant) {
-        for repo in &mut self.repos {
-            repo.sync(&self.files, now);
+        self.sync_all(Trigger::User, now);
+    }
+
+    fn sync_all(&mut self, trigger: Trigger, now: Instant) {
+        let keys: Vec<RepoKey> = self.repos.iter().map(|repo| repo.key.clone()).collect();
+        for key in keys {
+            self.queue_sync(&key, trigger, now);
         }
     }
 
@@ -893,20 +1311,20 @@ impl App {
         }
         let interval = Duration::from_secs(minutes.saturating_mul(60));
         let mut wait = None::<Duration>;
-        for repo in self
-            .repos
-            .iter_mut()
-            .filter(|repo| repo.worker.has_remote())
-        {
+        let mut overdue = Vec::new();
+        for repo in self.repos.iter().filter(|repo| repo.worker.has_remote()) {
             let next = match repo.last_sync.checked_add(interval) {
                 None => continue,
                 Some(due) if now < due => due - now,
                 Some(_) => {
-                    repo.sync(&self.files, now);
+                    overdue.push(repo.key.clone());
                     interval
                 }
             };
             wait = Some(wait.map_or(next, |wait| wait.min(next)));
+        }
+        for key in overdue {
+            self.sync_repo(&key, now);
         }
         if let Some(wait) = wait {
             self.ctx.request_repaint_after(wait);
@@ -950,10 +1368,21 @@ impl App {
             Done::ArchiveState { file, state } => self.archive_state(&file, state),
             Done::Synced { changed } => {
                 repo.status = None;
+                if let Some(name) = self.repo_at(&key.root).map(|repo| repo.name.clone()) {
+                    self.host_keys.remove(&name);
+                }
                 self.reload(&changed);
             }
-            Done::NotSynced { error, changed } => {
-                repo.status = Some(format!("Not synced: {error}"));
+            Done::NotSynced { failure, changed } => {
+                let entry = self.repo_at(&key.root).cloned();
+                if let Some(entry) = &entry {
+                    self.keep_host_key(&entry.name, &failure);
+                }
+                let url = entry.as_ref().map(|entry| entry.url.as_str());
+                let line = self.failure_line(url, &failure);
+                if let Some(repo) = find_repo(&mut self.repos, Some(key)) {
+                    repo.status = Some(format!("Not synced: {line}"));
+                }
                 // A pull that got through before the push failed.
                 self.reload(&changed);
             }
@@ -1134,7 +1563,7 @@ impl App {
                     ExitStep::Lock
                 }
                 ExitStep::Lock => {
-                    self.sync_now(now);
+                    self.sync_all(Trigger::Leaving, now);
                     ExitStep::LastSync
                 }
                 ExitStep::LastSync => ExitStep::Closed,
@@ -1317,7 +1746,7 @@ impl App {
             }
         });
         if let Some(yes) = answer {
-            self.answer(yes);
+            self.handle_sync_answer(yes);
         }
     }
 
@@ -1535,6 +1964,7 @@ impl App {
                     rows: dir.is_dir().then(|| self.rows_of(&dir)),
                     removing: self.removing_files.contains(&repo.name)
                         || self.removing_repo.as_ref() == Some(&repo.name),
+                    access: self.access.is_some() && access::kind_of(&repo.url).is_some(),
                 }
             })
             .collect();
@@ -1618,15 +2048,41 @@ impl App {
                     form.removing = None;
                 }
             }
-            files::Outcome::AddRepository => self.setup = Some(SetupForm::default()),
+            files::Outcome::AddRepository => {
+                self.setup = Some(SetupForm {
+                    error: self.prepare_sign_in(),
+                    ..SetupForm::default()
+                });
+            }
             files::Outcome::SetUpAgain(name) => {
                 let listed = self.config.repos.iter().find(|repo| repo.name == name);
                 if let Some(url) = listed.map(|repo| repo.url.clone()) {
-                    self.setup = Some(SetupForm::again(name, url));
+                    self.setup = Some(SetupForm {
+                        error: self.prepare_sign_in(),
+                        ..SetupForm::again(name, url)
+                    });
                 }
             }
             files::Outcome::Clone => self.start_clone(),
             files::Outcome::CancelSetup => self.setup = None,
+            files::Outcome::Access(name) => {
+                let error = self.prepare_sign_in();
+                if let Some(form) = &mut self.file_list {
+                    form.access = Some(name);
+                    form.error = error;
+                    form.user.clear();
+                    form.token = Secret::default();
+                }
+            }
+            files::Outcome::CloseAccess => {
+                if let Some(form) = &mut self.file_list {
+                    form.access = None;
+                    form.token = Secret::default();
+                }
+            }
+            files::Outcome::TrustHost => self.trust_host(),
+            files::Outcome::SaveToken => self.save_token(),
+            files::Outcome::RemoveToken => self.remove_token(),
         }
     }
 
@@ -1655,9 +2111,35 @@ impl App {
         };
         match task {
             Ok(task) => {
+                form.host_key = None;
+                if self.access.as_ref().is_some_and(|access| !access.secure()) {
+                    form.error = Some(SCREEN_LOCK_NEEDED.to_owned());
+                    return;
+                }
                 form.error = None;
                 form.cloning = true;
-                self.queue(task);
+                let mut locked = false;
+                if let Task::Clone { name, url, .. } = &task {
+                    let kind = access::kind_of(url);
+                    locked = kind == Some(CredentialKind::SshKey);
+                    if let Some(access) = &self.access {
+                        let secret = Secret(form.token.0.trim().to_owned());
+                        let https = kind == Some(CredentialKind::Token);
+                        let token = (https && !secret.0.is_empty()).then(|| Token {
+                            url: url.clone(),
+                            user: form.user.trim().to_owned(),
+                            secret,
+                        });
+                        // A repository set up again may have a token saved.
+                        locked |= token.is_some() || https && access.has_token(name);
+                        access.set_clone_token(token);
+                    }
+                }
+                if locked {
+                    self.queue_unlocked(task);
+                } else {
+                    self.queue(task);
+                }
             }
             Err(e) => form.error = Some(e),
         }
@@ -1682,80 +2164,134 @@ impl App {
     fn background_results(&mut self) {
         let answers = self.background.as_ref().map(Background::poll);
         for answer in answers.unwrap_or_default() {
-            match answer {
-                Answer::Identity(identity) => {
-                    self.identity = Some(identity);
-                    self.fill_settings_identity();
-                }
-                Answer::IdentityNotSaved(e) => {
-                    self.error = Some(format!("Could not save the name and email: {e}"));
-                }
-                Answer::Cloned {
-                    name,
-                    url,
-                    result: Ok(()),
-                } => {
-                    self.setup = None;
-                    self.config.add_repo(name, url);
-                    self.save_config();
-                    self.read_files();
-                    // Set only when the save failed; the dialog's backdrop covers the app line.
-                    if let Some(form) = &mut self.file_list {
-                        form.error = self.error.take();
-                    }
-                }
-                Answer::Cloned {
-                    name,
-                    result: Err(e),
-                    ..
-                } => {
-                    // With the dialog closed the app line says it; the form keeps it too.
-                    if self.file_list.is_none() {
-                        self.error = Some(format!("Could not set up {name}: {e}"));
-                    }
-                    if let Some(form) = &mut self.setup {
-                        form.cloning = false;
-                        form.error = Some(e);
-                    }
-                }
-                Answer::Unpushed { name, result } => {
-                    if let Some(files::Removal::Repository {
-                        name: asked,
-                        unpushed,
-                        ..
-                    }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
-                        && *asked == name
-                    {
-                        *unpushed = Some(result);
-                    }
-                }
-                Answer::Removed { name, result } => {
-                    self.removing_repo = None;
-                    let error = match result {
-                        Ok(()) => {
-                            self.config.remove_repo(&name);
-                            self.save_config();
-                            // Set only when the save failed.
-                            self.error.take()
-                        }
-                        Err(e) => Some(format!("Could not remove {name}: {e}")),
-                    };
-                    self.removal_done(error);
-                }
-                Answer::FileRemoved { name, file, result } => {
-                    self.removing_files.retain(|repo| *repo != name);
-                    self.removal_done(match result {
-                        Ok(None) => None,
-                        Ok(Some(e)) => Some(format!(
-                            "{file} was removed from {name}, but not synced: {e}"
-                        )),
-                        Err(e) => Some(e),
-                    });
-                    // The sync may have changed open files of the clone.
-                    self.reload_changed();
-                }
-                Answer::Discarded { dir, result } => self.discarded(&dir, result),
+            self.handle_repo_answer(answer);
+        }
+    }
+
+    fn handle_repo_answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Identity(identity) => {
+                self.identity = Some(identity);
+                self.fill_settings_identity();
             }
+            Answer::IdentityNotSaved(e) => {
+                self.error = Some(format!("Could not save the name and email: {e}"));
+            }
+            Answer::Cloned {
+                name,
+                url,
+                result: Ok(()),
+            } => {
+                self.setup = None;
+                self.host_keys.remove(&name);
+                self.config.add_repo(name.clone(), url);
+                self.save_config();
+                if let Some(access) = &self.access
+                    && let Err(e) = access.keep_clone_token(&name)
+                {
+                    self.error = Some(format!("{name} was set up, but {e}"));
+                }
+                self.read_files();
+                // Set only when a save failed; the dialog's backdrop covers the app line.
+                if let Some(form) = &mut self.file_list {
+                    form.error = self.error.take();
+                }
+            }
+            Answer::Cloned {
+                name,
+                url,
+                result: Err(failure),
+            } => {
+                if let Some(access) = &self.access {
+                    access.set_clone_token(None);
+                }
+                let kind = access::kind_of(&url);
+                let signs_in = self
+                    .access
+                    .as_ref()
+                    .filter(|_| kind == Some(CredentialKind::SshKey));
+                let token = self.access.is_some() && kind == Some(CredentialKind::Token);
+                let line = match (&failure, signs_in) {
+                    (Failure::NoCredentials, _) if token => CLONE_NO_TOKEN.to_owned(),
+                    (Failure::Refused, _) if token => CLONE_TOKEN_REFUSED.to_owned(),
+                    (Failure::Refused, Some(_)) => CLONE_KEY_REFUSED.to_owned(),
+                    (Failure::HostKey(key), Some(access)) => {
+                        let state = if access.changed(key) {
+                            "has changed"
+                        } else {
+                            "is not trusted yet"
+                        };
+                        format!(
+                            "the host key of {} {state}. Open Files to check it.",
+                            key.host
+                        )
+                    }
+                    _ => self.failure_line(Some(&url), &failure),
+                };
+                let signs_in = signs_in.is_some();
+                self.clone_failed(&name, line);
+                if let Failure::HostKey(key) = failure
+                    && signs_in
+                    && let Some(form) = &mut self.setup
+                {
+                    // The question stands in place of the line.
+                    form.error = None;
+                    form.host_key = Some(key);
+                }
+            }
+            Answer::Unpushed { name, result } => {
+                if let Some(files::Removal::Repository {
+                    name: asked,
+                    unpushed,
+                    ..
+                }) = (self.file_list.as_mut()).and_then(|form| form.removing.as_mut())
+                    && *asked == name
+                {
+                    *unpushed = Some(result);
+                }
+            }
+            Answer::Removed { name, result } => {
+                self.removing_repo = None;
+                let error = match result {
+                    Ok(()) => {
+                        self.host_keys.remove(&name);
+                        self.config.remove_repo(&name);
+                        self.save_config();
+                        if let Some(access) = &self.access
+                            && let Err(e) = access.remove_token(&name)
+                        {
+                            self.error =
+                                Some(format!("{name} was removed, but its token was not: {e}"));
+                        }
+                        // Set only when a save or the token's removal failed.
+                        self.error.take()
+                    }
+                    Err(e) => Some(format!("Could not remove {name}: {e}")),
+                };
+                self.removal_done(error);
+            }
+            Answer::FileRemoved { name, file, result } => {
+                self.removing_files.retain(|repo| *repo != name);
+                let error = match result {
+                    Ok(None) => {
+                        self.host_keys.remove(&name);
+                        None
+                    }
+                    Ok(Some(failure)) => {
+                        self.keep_host_key(&name, &failure);
+                        let listed = self.config.repos.iter().find(|repo| repo.name == name);
+                        let line = self.failure_line(listed.map(|repo| &*repo.url), &failure);
+                        Some(format!(
+                            "{file} was removed from {name}, but not synced: {line}"
+                        ))
+                    }
+                    Err(e) => Some(e),
+                };
+                self.removal_done(error);
+                // The sync may have changed open files of the clone.
+                self.reload_changed();
+            }
+            Answer::Discarded { dir, result } => self.discarded(&dir, result),
         }
     }
 
@@ -1862,7 +2398,19 @@ impl App {
             return;
         }
         self.removing_files.push(name.clone());
-        self.queue(Task::RemoveFile { name, dir, file });
+        let locked =
+            (self.config.repos.iter()).any(|repo| repo.name == name && self.uses_lock(repo));
+        let task = Task::RemoveFile {
+            name,
+            dir,
+            file,
+            not_synced: None,
+        };
+        if locked {
+            self.queue_unlocked(task);
+        } else {
+            self.queue(task);
+        }
         self.read_files();
     }
 
@@ -1935,31 +2483,25 @@ impl App {
         let Some(file) = self.files.iter_mut().find(|file| file.is(path)) else {
             return;
         };
-        let mut repo = find_repo(&mut self.repos, file.repo.as_ref());
+        let repo = find_repo(&mut self.repos, file.repo.as_ref());
         // Closing is refused while the edit dialog is open, so there is no form to keep. Changes
         // still pending (waiting for a check after an outside change, for a file that could not
         // be read, or after a failed write) would be lost with the tab, so it stays.
-        if !file.flush(
-            repo.as_deref_mut(),
-            &mut self.delivered,
-            None,
-            false,
-            &self.locks,
-        ) || file.checking
+        if !file.flush(repo, &mut self.delivered, None, false, &self.locks)
+            || file.checking
             || !file.pending.is_empty()
         {
             return;
         }
         let key = file.repo.clone();
-        let loaded = file.loaded_path();
+        let loaded = file.library.is_some();
         let others =
             |other: &OpenFile| !other.is(path) && other.repo.is_some() && other.repo == key;
-        if let Some(repo) = repo
-            && repo.worker.has_remote()
+        if let Some(key) = &key
+            && loaded
             && !self.files.iter().any(others)
-            && let Some(loaded) = loaded
         {
-            repo.worker.sync(vec![loaded]);
+            self.queue_sync(key, Trigger::Leaving, Instant::now());
         }
         let Some(index) = self.files.iter().position(|file| file.is(path)) else {
             return;
@@ -3489,6 +4031,7 @@ fn ensure_repo<'a>(
             worker: Worker::start(key.vcs, ctx.clone(), locks.clone()),
             status: None,
             last_sync: Instant::now(),
+            waiting: false,
         });
     }
     find_repo(repos, Some(key))
@@ -3948,6 +4491,7 @@ impl eframe::App for App {
         self.watch_files(ctx, Instant::now());
         self.sync_results();
         self.background_results();
+        self.access_results();
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -4095,6 +4639,7 @@ impl App {
         // The status of the shown file's repository, or why the file does not sync.
         let status = self.file().and_then(|file| match self.repo_of(file) {
             _ if file.checking => Some(SyncStatus::Busy("Checking…")),
+            Some(repo) if repo.waiting => Some(SyncStatus::Busy("Unlocking…")),
             Some(repo) if repo.worker.syncing() => Some(SyncStatus::Busy("Syncing…")),
             Some(repo) => repo.status.clone().map(SyncStatus::Text),
             None => file.not_syncing.clone().map(SyncStatus::Text),
@@ -4296,10 +4841,21 @@ impl App {
             .filter(|section| self.can_remove_repository(&section.name))
             .map(|section| section.name.clone())
             .collect();
+        let (key, host) = (self.shown_key(), self.asked_host());
+        let shown = self
+            .file_list
+            .as_ref()
+            .and_then(|list| list.access.as_ref());
+        let token_saved =
+            (self.access.as_ref().zip(shown)).is_some_and(|(access, name)| access.has_token(name));
         let setup = files::Setup {
             form: self.setup.as_mut(),
             default: self.identity.as_ref().map(Option::as_ref),
             own_identity: self.own_identity,
+            signs_in: self.access.is_some(),
+            token_saved,
+            key,
+            host,
         };
         if let Some(form) = &mut self.file_list
             && let Some(outcome) = files::show(ui.ctx(), p, form, &closable, &removable, setup)
@@ -5466,6 +6022,10 @@ mod clipboard_tests;
 #[cfg(test)]
 #[path = "tests/app_repos_tests.rs"]
 mod repos_tests;
+
+#[cfg(test)]
+#[path = "tests/app_access_tests.rs"]
+mod access_tests;
 
 #[cfg(all(test, feature = "linked"))]
 #[path = "tests/app_clone_tests.rs"]

@@ -64,7 +64,7 @@ fn settings_shows_the_commit_identity_only_where_the_app_keeps_it() {
 
     open_from_menu(&mut harness);
     harness.get_by_role_and_label(Role::Button, "Save");
-    assert!(harness.query_by_label("Commit name").is_none());
+    assert!(harness.query_by_label("User name").is_none());
     harness.state_mut().settings = None;
     harness.run();
 
@@ -76,8 +76,8 @@ fn settings_shows_the_commit_identity_only_where_the_app_keeps_it() {
             .as_ref()
             .is_some_and(|form| form.identity.is_some())
     });
-    harness.get_by_role_and_label(Role::TextInput, "Commit name");
-    harness.get_by_role_and_label(Role::TextInput, "Commit email");
+    harness.get_by_role_and_label(Role::TextInput, "User name");
+    harness.get_by_role_and_label(Role::TextInput, "User email");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -94,9 +94,9 @@ fn save_is_disabled_while_the_identity_is_half_filled() {
     };
     assert!(!disabled(&harness));
 
-    type_into(&mut harness, "Commit name", "Ann");
+    type_into(&mut harness, "User name", "Ann");
     assert!(disabled(&harness));
-    type_into(&mut harness, "Commit email", "ann@example.com");
+    type_into(&mut harness, "User email", "ann@example.com");
     assert!(!disabled(&harness));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -110,8 +110,8 @@ fn an_identity_that_cannot_be_written_says_so_on_the_app_line() {
     harness.state_mut().own_identity = true;
     harness.state_mut().identity = Some(None);
     open_from_menu(&mut harness);
-    type_into(&mut harness, "Commit name", "Ann");
-    type_into(&mut harness, "Commit email", "ann@example.com");
+    type_into(&mut harness, "User name", "Ann");
+    type_into(&mut harness, "User email", "ann@example.com");
 
     // With the identity fields the dialog is taller than the window, and scrolls.
     let save = harness.get_by_role_and_label(Role::Button, "Save");

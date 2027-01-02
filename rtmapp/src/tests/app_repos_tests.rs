@@ -297,8 +297,8 @@ fn a_clone_that_fails_stays_in_the_form_and_leaves_nothing_behind() {
         "Repository address",
         "https://example.com/todo",
     );
-    type_into(&mut harness, "Commit name", "Ann");
-    type_into(&mut harness, "Commit email", "ann@example.com");
+    type_into(&mut harness, "User name", "Ann");
+    type_into(&mut harness, "User email", "ann@example.com");
 
     click(&mut harness, "Clone");
     wait_until(&mut harness, |app| {
@@ -324,7 +324,7 @@ fn the_setup_forms_buttons_follow_its_fields(#[case] cloning: bool, #[case] butt
     // A spinner repaints every frame, so the dialog is given its frames to take its size.
     harness.run_steps(4);
 
-    let field = harness.get_by_role_and_label(Role::TextInput, "Commit email");
+    let field = harness.get_by_role_and_label(Role::TextInput, "User email");
     let gap = harness
         .get_by_role_and_label(Role::Button, button)
         .rect()

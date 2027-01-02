@@ -1,8 +1,8 @@
 //! The Files dialog of a platform without file dialogs: it lists the todo files on this phone and
 //! those of each repository's clone, opens one, creates one by name, closes the tab of an open one
 //! and removes one that is not open. It holds the form that sets a repository up and
-//! the questions before a file or a repository is removed. Also the rules for the names of the
-//! files.
+//! the questions before a file or a repository is removed, and shows what a repository signs in
+//! with. Also the rules for the names of the files.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -10,9 +10,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Key, Label, Layout, RichText, Ui};
-use rtmsync::Identity;
+use rtmsync::{CredentialKind, HostKey, Identity};
 use todotxt::TodoLibrary;
 
+use crate::access;
+use crate::creds::Secret;
 use crate::repos::{self, SetupForm};
 use crate::theme::{self, Palette};
 
@@ -50,6 +52,16 @@ pub enum Outcome {
     Clone,
     /// Drop the setup form.
     CancelSetup,
+    /// Show what the repository of this name signs in with.
+    Access(String),
+    /// Go back from it to the list.
+    CloseAccess,
+    /// Accept the host key the dialog asks about.
+    TrustHost,
+    /// Save the token typed under "Access…".
+    SaveToken,
+    /// Remove the saved token of the repository under "Access…".
+    RemoveToken,
     Cancel,
 }
 
@@ -61,6 +73,21 @@ pub struct Setup<'a> {
     pub default: Option<Option<&'a Identity>>,
     /// The app keeps the default identity.
     pub own_identity: bool,
+    /// The app signs in to remotes itself.
+    pub signs_in: bool,
+    /// The repository under "Access…" has a saved token.
+    pub token_saved: bool,
+    /// The app's SSH key, where it has one to show.
+    pub key: Option<PublicKey>,
+    /// The host key the dialog asks about, and whether another one is accepted for its host.
+    pub host: Option<(HostKey, bool)>,
+}
+
+/// The app's SSH key as a form shows it.
+pub enum PublicKey {
+    Making,
+    /// The line a Git host takes.
+    Ready(String),
 }
 
 /// A file of the list.
@@ -96,6 +123,8 @@ pub struct Section {
     pub rows: Option<Vec<Row>>,
     /// A removal of one of its files is under way.
     pub removing: bool,
+    /// The app signs in to it, so it has "Access…".
+    pub access: bool,
 }
 
 /// The dialog's state: the files as last listed, the names typed so far, the line that says why its
@@ -110,6 +139,11 @@ pub struct FilesForm {
     pub names: HashMap<String, String>,
     pub error: Option<String>,
     pub removing: Option<Removal>,
+    /// The repository whose sign-in is shown in place of the list.
+    pub access: Option<String>,
+    /// The user name and the token typed there.
+    pub user: String,
+    pub token: Secret,
 }
 
 /// Whether `name` is the name of an archive, as `TodoLibrary::archive_path` writes them:
@@ -227,6 +261,8 @@ pub fn show(
             Outcome::CancelRemove
         } else if cancellable {
             Outcome::CancelSetup
+        } else if form.access.is_some() {
+            Outcome::CloseAccess
         } else {
             Outcome::Cancel
         });
@@ -323,9 +359,15 @@ fn form_ui(
         return question_ui(ui, p, removal);
     }
     ui.spacing_mut().item_spacing = egui::vec2(8.0, 16.0);
-    let default = setup.default.flatten();
-    if let Some(form) = setup.form {
-        return setup_ui(ui, p, form, default, setup.own_identity);
+    let mut setup = setup;
+    if let Some(form) = setup.form.take() {
+        return setup_ui(ui, p, form, &setup);
+    }
+    let shown = (form.sections.iter()).find(|section| Some(&section.name) == form.access.as_ref());
+    if let Some(section) = shown {
+        let (user, token) = (&mut form.user, &mut form.token);
+        let error = form.error.as_deref();
+        return access_ui(ui, p, section, error, &setup, user, token);
     }
     // A setup offers the default identity, so it waits for it to be read.
     let can_set_up = setup.default.is_some();
@@ -388,6 +430,12 @@ fn form_ui(
                 outcome = rows_ui(ui, rows, Some(repo), closable, removable).or(outcome);
             }
         }
+        if section.access {
+            let name = format!("Access to {}", section.name);
+            if section_button(ui, "Access…", &name, true) {
+                outcome = Some(Outcome::Access(section.name.clone()));
+            }
+        }
         let name = format!("Remove repository {}", section.name);
         if section_button(
             ui,
@@ -412,15 +460,11 @@ fn form_ui(
     outcome
 }
 
-/// The form that sets a repository up, in place of the list. `default` is the identity its commits
-/// carry unless another one is typed.
-fn setup_ui(
-    ui: &mut Ui,
-    p: &Palette,
-    form: &mut SetupForm,
-    default: Option<&Identity>,
-    own_identity: bool,
-) -> Option<Outcome> {
+/// The form that sets a repository up, in place of the list.
+fn setup_ui(ui: &mut Ui, p: &Palette, form: &mut SetupForm, setup: &Setup) -> Option<Outcome> {
+    // The identity its commits carry unless another one is typed.
+    let default = setup.default.flatten();
+    let own_identity = setup.own_identity;
     let title = if form.again {
         "Set up repository again"
     } else {
@@ -430,13 +474,23 @@ fn setup_ui(
     ui.add_enabled_ui(!form.cloning, |ui| {
         let example = "https://example.com/you/todo.git";
         let address = theme::titled_input(ui, p, "Repository address", &mut form.address, example);
-        if address.changed() && !form.name_edited {
-            form.name = repos::name_from(&form.address);
+        if address.changed() {
+            // The question was about the address that is gone.
+            form.host_key = None;
+            if !form.name_edited {
+                form.name = repos::name_from(&form.address);
+            }
         }
         let name = ui.add_enabled_ui(!form.again, |ui| {
             theme::titled_input(ui, p, "Repository name", &mut form.name, "")
         });
         form.name_edited |= name.inner.changed();
+        if setup.signs_in && access::kind_of(form.address.trim()) == Some(CredentialKind::Token) {
+            theme::titled_input(ui, p, "User name (optional)", &mut form.user, "");
+            theme::titled_secret(ui, p, "Token (optional)", &mut form.token.0);
+            let hint = "A public repository needs none.";
+            ui.label(RichText::new(hint).size(12.6).color(p.muted));
+        }
         if let Some(default) = default {
             let mut commit_as = !form.other_identity;
             let text = format!("Commit as {} <{}>", default.name, default.email);
@@ -444,8 +498,8 @@ fn setup_ui(
             form.other_identity = !commit_as;
         }
         if default.is_none() || form.other_identity {
-            theme::titled_input(ui, p, "Commit name", &mut form.identity_name, "");
-            theme::titled_input(ui, p, "Commit email", &mut form.identity_email, "");
+            theme::titled_input(ui, p, "User name", &mut form.identity_name, "");
+            theme::titled_input(ui, p, "User email", &mut form.identity_email, "");
             if default.is_none() && own_identity {
                 let hint = "These are used for every repository that names no other identity. You \
                             can change them in Settings.";
@@ -453,10 +507,19 @@ fn setup_ui(
             }
         }
     });
+    let ssh = access::kind_of(form.address.trim()) == Some(CredentialKind::SshKey);
+    if let Some(key) = setup.key.as_ref().filter(|_| ssh) {
+        key_ui(ui, p, key);
+    }
+    let mut outcome = None;
+    if let Some((host, changed)) = &setup.host
+        && host_ui(ui, p, host, *changed, "Trust and clone")
+    {
+        outcome = Some(Outcome::TrustHost);
+    }
     if let Some(error) = &form.error {
         ui.label(RichText::new(error).color(p.due));
     }
-    let mut outcome = None;
     // The row first: a centred layout directly in the dialog takes all the height that is left.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -478,6 +541,134 @@ fn setup_ui(
         });
     });
     outcome
+}
+
+/// What the repository of `section` signs in with, in place of the list.
+fn access_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    section: &Section,
+    error: Option<&str>,
+    setup: &Setup,
+    user: &mut String,
+    token: &mut Secret,
+) -> Option<Outcome> {
+    let title = format!("Access to {}", section.name);
+    ui.add(Label::new(RichText::new(title).font(theme::bold(17.5)).color(p.text)).truncate());
+    let url = RichText::new(&section.url).size(13.3).color(p.muted);
+    ui.add(Label::new(url).truncate());
+    let mut outcome = None;
+    if access::kind_of(&section.url) == Some(CredentialKind::Token) {
+        outcome = token_ui(ui, p, setup.token_saved, user, token);
+    } else {
+        if let Some(key) = &setup.key {
+            key_ui(ui, p, key);
+        }
+        if let Some((host, changed)) = &setup.host
+            && host_ui(ui, p, host, *changed, "Trust this key")
+        {
+            outcome = Some(Outcome::TrustHost);
+        }
+    }
+    if let Some(error) = error {
+        ui.label(RichText::new(error).color(p.due));
+    }
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        if theme::secondary_button(ui, "Back").clicked() {
+            outcome = Some(Outcome::CloseAccess);
+        }
+    });
+    outcome
+}
+
+/// The token of an `https://` repository, under "Access…".
+fn token_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    saved: bool,
+    user: &mut String,
+    token: &mut Secret,
+) -> Option<Outcome> {
+    let state = if saved {
+        "A token is saved."
+    } else {
+        "No token is saved."
+    };
+    ui.label(RichText::new(state).color(p.text));
+    theme::titled_input(ui, p, "User name (optional)", user, "");
+    theme::titled_secret(ui, p, "Token", &mut token.0);
+    let mut outcome = None;
+    ui.horizontal_wrapped(|ui| {
+        if theme::success_button(ui, "Save").clicked() {
+            outcome = Some(Outcome::SaveToken);
+        }
+        if saved && theme::danger_button(ui, "Remove token").clicked() {
+            outcome = Some(Outcome::RemoveToken);
+        }
+    });
+    outcome
+}
+
+/// The app's public key, read-only, with the button that copies it.
+fn key_ui(ui: &mut Ui, p: &Palette, key: &PublicKey) {
+    let muted = |text: &str| RichText::new(text).size(12.6).color(p.muted);
+    let PublicKey::Ready(line) = key else {
+        ui.horizontal(|ui| {
+            theme::spinner(ui, 20.0, p.muted, "Making the key");
+            ui.label(muted("Making the key…"));
+        });
+        return;
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let title = "App's public key";
+        ui.label(RichText::new(title).size(12.6).color(p.text));
+        // A `&str` takes no edits.
+        let mut shown = line.as_str();
+        let field = egui::TextEdit::multiline(&mut shown)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY);
+        let field = ui.add(field);
+        theme::field_menu(ui, &field);
+        field.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(true, "", line.as_str(), "");
+            info.label = Some(title.to_owned());
+            info
+        });
+        ui.label(muted("Add it to the Git host with write access."));
+        if theme::secondary_button(ui, "Copy key").clicked() {
+            ui.ctx().copy_text(line.clone());
+        }
+    });
+}
+
+/// The question about a host key the app does not trust, and whether it was accepted.
+fn host_ui(ui: &mut Ui, p: &Palette, key: &HostKey, changed: bool, trust: &str) -> bool {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        if changed {
+            let warning = format!(
+                "The host key of {} has changed. Someone may be between this phone and the \
+                 server. Check the new fingerprint before you trust it.",
+                key.host
+            );
+            ui.label(RichText::new(warning).color(p.due));
+        } else {
+            let text = format!(
+                "The host key of {} is not trusted yet. Its fingerprint:",
+                key.host
+            );
+            ui.label(RichText::new(text).color(p.text));
+        }
+        ui.label(RichText::new(&key.fingerprint).monospace().color(p.text));
+        let button = if changed {
+            theme::danger_button(ui, "Trust the new key")
+        } else {
+            theme::success_button(ui, trust)
+        };
+        button.clicked()
+    })
+    .inner
 }
 
 /// A button of a repository's section, and whether it was clicked. `name` tells the sections apart

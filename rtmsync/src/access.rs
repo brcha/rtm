@@ -31,7 +31,7 @@ pub enum CredentialKind {
 pub enum Credentials {
     /// A user name with an access token.
     Token { user: String, token: String },
-    /// A private key in OpenSSH format.
+    /// A private key as PEM text with no passphrase.
     SshKey(String),
 }
 

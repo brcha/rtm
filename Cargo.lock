@@ -3588,6 +3588,7 @@ version = "27.1.0"
 dependencies = [
  "android-activity",
  "android_logger",
+ "base64",
  "chrono",
  "dirs",
  "eframe",
@@ -3599,6 +3600,7 @@ dependencies = [
  "log",
  "pollster",
  "rfd",
+ "ring",
  "rstest",
  "rstest_reuse",
  "rtmmcp",
