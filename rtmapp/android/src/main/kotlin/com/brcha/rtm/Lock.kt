@@ -16,6 +16,7 @@ import java.security.Key
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
@@ -43,6 +44,7 @@ object Lock {
     private const val TAG = "rtm"
     private const val STORE = "AndroidKeyStore"
     private const val ALIAS = "rtm.lock"
+    private const val INVALIDATED = "User changed or deleted their auth credentials"
 
     /** How long one authentication, the phone's own unlock included, keeps the key usable. */
     private const val WINDOW_SECONDS = 300
@@ -124,6 +126,12 @@ object Lock {
         } catch (e: KeyPermanentlyInvalidatedException) {
             done(DESTROYED, null)
         } catch (e: Exception) {
+            // `getKey` reports an invalidated key like this, with the cause dropped. Match nothing
+            // wider: `DESTROYED` discards the saved key and tokens.
+            if (e is UnrecoverableKeyException && e.message == INVALIDATED) {
+                done(DESTROYED, null)
+                return
+            }
             val locked = keyguard(activity).isDeviceLocked
             if (!locked && e !is UserNotAuthenticatedException) throw e
             if (!locked && ask) prompt(activity, wrapped) else done(CLOSED, null)
