@@ -22,6 +22,7 @@ use crate::creds::{Secret, Token};
 use crate::edit::{self, ConfirmMove, EditForm, MoveTarget, Outcome};
 use crate::files::{self, FilesForm};
 use crate::insets::Insets;
+use crate::leave::Leave;
 use crate::list::{self, RowAction, same_tag};
 use crate::repos::{Answer, Background, SetupForm, Task};
 use crate::settings::{self, SettingsForm};
@@ -186,6 +187,10 @@ pub struct App {
     insets: Arc<Insets>,
     /// A paste the platform delivers itself, waiting for the next frame.
     pasted: Arc<Pasted>,
+    /// Where the platform says that the app is being left.
+    leave: Arc<Leave>,
+    /// The repositories whose sync a leave under way has still to queue.
+    leaving: Option<Vec<RepoKey>>,
     /// The lock over the sign-in store, where the platform has one to keep it behind.
     access: Option<Access>,
     /// The host key the last sync of a repository met and the app does not trust, by the
@@ -204,7 +209,7 @@ enum Trigger {
     User,
     /// The check on open, the timer and the like.
     Automatic,
-    /// A closing tab and the exit, which never ask and do not wait.
+    /// A closing tab, the exit and leaving the phone app, which never ask and do not wait.
     Leaving,
 }
 
@@ -442,6 +447,8 @@ impl App {
             mobile: cfg!(any(target_os = "android", feature = "force-mobile")),
             insets: Arc::default(),
             pasted: Arc::default(),
+            leave: Arc::default(),
+            leaving: None,
             access,
             host_keys: HashMap::new(),
             locked_tasks: Vec::new(),
@@ -463,6 +470,12 @@ impl App {
             let _ = rtmsync::set_access(Box::new(access.clone()));
         }
         self
+    }
+
+    /// What the activity's thread asks and waits on.
+    #[cfg(target_os = "android")]
+    pub fn leave(&self) -> Arc<Leave> {
+        self.leave.clone()
     }
 
     fn file(&self) -> Option<&OpenFile> {
@@ -1307,6 +1320,33 @@ impl App {
         }
     }
 
+    /// Once the app is left, writes the pending changes and queues one sync of each repository,
+    /// after its last commit. What has to wait is done in a later pass, and the leave is reported
+    /// as handled only with nothing left.
+    fn leave_step(&mut self, now: Instant) {
+        if self.leave.take_asked() {
+            self.leaving = Some(self.repos.iter().map(|repo| repo.key.clone()).collect());
+        }
+        let Some(mut keys) = self.leaving.take() else {
+            return;
+        };
+        self.flush();
+        keys.retain(|key| {
+            let waiting = (self.files.iter())
+                .any(|file| file.repo.as_ref() == Some(key) && !file.pending.is_empty());
+            // A repository that is gone is left out by `queue_sync`.
+            if !waiting {
+                self.queue_sync(key, Trigger::Leaving, now);
+            }
+            waiting
+        });
+        if keys.is_empty() && self.files.iter().all(|file| file.pending.is_empty()) {
+            self.leave.handled();
+        } else {
+            self.leaving = Some(keys);
+        }
+    }
+
     /// Syncs each repository when the interval has passed since its last sync, and asks for a
     /// repaint when the next one is due, so the timer runs in a hidden or minimized window too.
     fn tick(&mut self, now: Instant) {
@@ -1372,6 +1412,7 @@ impl App {
             Done::Committed => {}
             Done::ArchiveState { file, state } => self.archive_state(&file, state),
             Done::Synced { changed } => {
+                log::info!("sync: done");
                 repo.status = None;
                 if let Some(name) = self.repo_at(&key.root).map(|repo| repo.name.clone()) {
                     self.host_keys.remove(&name);
@@ -1379,6 +1420,8 @@ impl App {
                 self.reload(&changed);
             }
             Done::NotSynced { failure, changed } => {
+                // The failure's text can name the remote, so the log does not carry it.
+                log::info!("sync: failed");
                 let entry = self.repo_at(&key.root).cloned();
                 if let Some(entry) = &entry {
                     self.keep_host_key(&entry.name, &failure);
@@ -1407,6 +1450,7 @@ impl App {
                 }
             }
             Done::Conflict => {
+                log::info!("sync: conflict");
                 for file in self
                     .files
                     .iter_mut()
@@ -4530,6 +4574,7 @@ impl eframe::App for App {
         self.sync_results();
         self.background_results();
         self.access_results();
+        self.leave_step(Instant::now());
         self.reconnect_when_idle();
         self.show_question();
         self.dialog_result();
@@ -6083,6 +6128,10 @@ mod repos_tests;
 #[cfg(test)]
 #[path = "tests/app_access_tests.rs"]
 mod access_tests;
+
+#[cfg(test)]
+#[path = "tests/app_leave_tests.rs"]
+mod leave_tests;
 
 #[cfg(all(test, feature = "linked"))]
 #[path = "tests/app_clone_tests.rs"]

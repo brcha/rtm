@@ -13,6 +13,7 @@ mod desktop;
 mod edit;
 mod files;
 mod insets;
+mod leave;
 mod list;
 #[cfg(not(target_os = "android"))]
 mod mcp;

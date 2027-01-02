@@ -75,6 +75,8 @@ pub(super) fn bare_app(dir: &Path, library: Option<TodoLibrary>) -> App {
         mobile: false,
         insets: Arc::default(),
         pasted: Arc::default(),
+        leave: Arc::default(),
+        leaving: None,
         access: None,
         host_keys: HashMap::new(),
         locked_tasks: Vec::new(),
@@ -186,6 +188,11 @@ pub(super) fn remote_and_clones(name: &str, lines: &str) -> PathBuf {
     }
     git(&dir.join("b"), &["pull", "--quiet"]);
     dir
+}
+
+/// The subjects of the last `count` commits of `repo`, the latest first.
+pub(super) fn subjects(repo: &Path, count: usize) -> String {
+    git(repo, &["log", &format!("-{count}"), "--format=%s"])
 }
 
 /// Commits `lines` as `todo.txt` in the clone `b` of `remote_and_clones` and pushes them.

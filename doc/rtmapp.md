@@ -307,6 +307,14 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   keeps for unknown input, such as a number row. `KeyboardTarget` holds the focus and declares a
   text field. It hands what the keyboard composes or commits on as key events, one character at a
   time, and `MainActivity` keeps the keyboard closed at start.
+- **Leaving the app:** Home, the app switcher, the screen lock and another app in front pause the
+  activity. The app then writes and commits the changes still pending and queues one sync of each
+  repository with a remote. `onPause` holds Android for that, through the native function
+  `Java_com_brcha_rtm_Leave_pause`, for at most 400 ms, because the app's frames may stop once it
+  returns. Changes that still wait then, behind a running sync for example, are written when the
+  app's logic next runs, and are lost if the process ends first. A sync on leaving never asks for
+  the lock: a repository that needs it while it is closed is not synced. The timed sync goes on for
+  as long as Android lets the app run.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends
@@ -327,7 +335,8 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
 - **Backup:** `config.toml`, `files/` and `.gitconfig` only, for Android's backup and a device
   transfer. No backup holds `creds/` or `repos/`.
 - **Log:** `adb logcat -s rtm`. It shows the app's directory at start, the update check's result a
-  few seconds later and the code of each answer of the lock.
+  few seconds later, the code of each answer of the lock, how each sync ended (done, failed or
+  conflict) and, on leaving, whether the app handled it and after how many milliseconds.
 - **Not supported** (where the UI differs from the desktop's, it goes through `App::mobile`):
   - Typing non-ASCII characters: only ASCII comes from the keyboard on NativeActivity. A paste
     brings any text.

@@ -119,6 +119,28 @@ fn the_first_automatic_sync_asks_a_later_one_does_not_and_sync_now_does() {
 }
 
 #[test]
+fn leaving_with_a_closed_lock_syncs_nothing_and_asks_nothing() {
+    let dir = phone_dir("ui-access-leave");
+    let phone = locked_phone(&dir);
+    let mut harness = start(&dir, SSH, Some(&phone));
+    rest(&mut harness);
+    add(&mut harness, "Beta");
+    // The line of the first sync, which did ask.
+    harness.state_mut().repos[0].status = None;
+
+    harness.state().leave.ask();
+    harness.step();
+    let app = harness.state();
+    assert!(app.leave.wait_handled(Duration::ZERO));
+    assert!(!app.repos[0].worker.syncing());
+    assert!(!app.repos[0].waiting);
+    assert_eq!(phone.switches().tries, [true]);
+    assert_eq!(status(&harness), None);
+    assert!(!pushed(&dir).contains("Beta"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_repository_whose_address_needs_no_key_syncs_without_the_lock() {
     let dir = phone_dir("ui-access-https");
     let phone = locked_phone(&dir);

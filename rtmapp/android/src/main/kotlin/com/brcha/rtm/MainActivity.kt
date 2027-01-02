@@ -36,6 +36,13 @@ class MainActivity : NativeActivity() {
         SystemTheme.set(night == Configuration.UI_MODE_NIGHT_YES)
     }
 
+    // Before `super`: the app writes its changes and queues its syncs in a frame, and may draw none
+    // once the library learns of the pause.
+    override fun onPause() {
+        Leave.pause()
+        super.onPause()
+    }
+
     // winit never ends its event loop and cannot build a second one, so a process that outlives the
     // activity fails the next start. Ending the process here makes every start a new one; it dies
     // before this returns, so `super.onDestroy()` is not called.

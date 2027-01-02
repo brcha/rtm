@@ -128,10 +128,6 @@ fn sync(app: &mut App) {
     app.sync_now(Instant::now());
 }
 
-fn subjects(repo: &Path, count: usize) -> String {
-    git(repo, &["log", &format!("-{count}"), "--format=%s"])
-}
-
 fn descriptions(app: &App) -> Vec<String> {
     let library = app.file().unwrap().library.as_ref().unwrap();
     library
