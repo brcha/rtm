@@ -1,8 +1,8 @@
 //! The Android entry and both ways between the activity and the app: `android_main`, which
 //! android-activity calls on its own thread once the activity is up, the reports the activity
 //! makes and the calls into it. The app's directory (`config.toml`, `locks/`) is the one Android
-//! reports. A report returns at once; only the two calls of `Leave` wait, `pause` for the app and
-//! `finish` for its Git work.
+//! reports. A report returns at once; only `Leave.pause` and `Leave.finish` wait, for the app and
+//! for its Git work.
 
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -92,6 +92,19 @@ pub extern "system" fn Java_com_brcha_rtm_Leave_pause(_env: *mut c_void, _class:
         "not handled"
     };
     log::info!("leave: {outcome} after {} ms", start.elapsed().as_millis());
+}
+
+/// `Leave.resume` of the Kotlin package: the activity is in front again.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_com_brcha_rtm_Leave_resume(_env: *mut c_void, _class: *mut c_void) {
+    if let Some(leave) = &*LEAVE.lock().unwrap() {
+        leave.resumed();
+    }
+    // A sync that came due while away runs now.
+    if let Some(ctx) = &*CONTEXT.lock().unwrap() {
+        ctx.request_repaint();
+    }
 }
 
 /// `Leave.finish` of the Kotlin package: the activity is being destroyed. Called on Android's main

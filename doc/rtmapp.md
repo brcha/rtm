@@ -313,8 +313,9 @@ named "rtm debug"; the release keeps `com.brcha.rtm` and "rtm".
   `Java_com_brcha_rtm_Leave_pause`, for at most 400 ms, because the app's frames may stop once it
   returns. Changes that still wait then, behind a running sync for example, are written when the
   app's logic next runs, and are lost if the process ends first. A sync on leaving never asks for
-  the lock: a repository that needs it while it is closed is not synced. The timed sync goes on for
-  as long as Android lets the app run.
+  the lock: a repository that needs it while it is closed is not synced. No timed sync runs while
+  the app is paused, because Android cuts a background app's network: one that came due runs when
+  the activity resumes, which the app learns from `Java_com_brcha_rtm_Leave_resume`.
 - **The process ends when the activity is destroyed.** winit never ends its event loop and cannot
   build a second one: when the process outlives the activity, the next start fails with "EventLoop
   can't be recreated" and the app runs on the first loop. `MainActivity.onDestroy` therefore ends

@@ -43,6 +43,11 @@ class MainActivity : NativeActivity() {
         super.onPause()
     }
 
+    override fun onResume() {
+        super.onResume()
+        Leave.resume()
+    }
+
     // winit never ends its event loop and cannot build a second one, so a process that outlives the
     // activity fails the next start. Ending the process here, once the running Git work has ended or
     // its limit has passed, makes every start a new one; it dies before this returns, so

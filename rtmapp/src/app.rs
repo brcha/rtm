@@ -1350,9 +1350,10 @@ impl App {
 
     /// Syncs each repository when the interval has passed since its last sync, and asks for a
     /// repaint when the next one is due, so the timer runs in a hidden or minimized window too.
+    /// Not while the phone app is away: Android cuts its network.
     fn tick(&mut self, now: Instant) {
         let minutes = self.config.sync_interval_minutes;
-        if minutes == 0 {
+        if minutes == 0 || self.handles.leave.away() {
             return;
         }
         let interval = Duration::from_secs(minutes.saturating_mul(60));

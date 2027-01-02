@@ -10,6 +10,8 @@ use std::time::Duration;
 pub struct Leave {
     /// A request the app has not taken yet.
     asked: AtomicBool,
+    /// Whether the app is not in front: from a request until the activity resumes.
+    away: AtomicBool,
     /// Whether the last request is handled; a request is made under this lock too.
     handled: Mutex<bool>,
     changed: Condvar,
@@ -33,7 +35,17 @@ impl Leave {
     pub fn ask(&self) {
         let mut handled = self.handled.lock().unwrap();
         *handled = false;
+        self.away.store(true, Ordering::SeqCst);
         self.asked.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub fn resumed(&self) {
+        self.away.store(false, Ordering::SeqCst);
+    }
+
+    pub fn away(&self) -> bool {
+        self.away.load(Ordering::SeqCst)
     }
 
     /// Whether the app is being left, once per request.

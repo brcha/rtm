@@ -168,6 +168,27 @@ fn a_leave_with_a_file_outside_a_repository_is_handled_at_once() {
 }
 
 #[test]
+fn the_timed_sync_waits_until_the_app_is_back() {
+    let dir = remote_and_clones("ui-leave-timer", "Alpha\n");
+    let mut harness = synced(&dir);
+    assert!(leave(&mut harness));
+    wait_idle(&mut harness);
+
+    let app = harness.state_mut();
+    let minutes = app.config.sync_interval_minutes;
+    let due = app.repos[0].last_sync + Duration::from_secs(minutes * 60);
+    app.tick(due);
+    assert!(!syncing(&harness));
+
+    let app = harness.state_mut();
+    app.handles.leave.resumed();
+    app.tick(due);
+    assert!(syncing(&harness));
+    wait_idle(&mut harness);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_second_leave_syncs_again() {
     let dir = remote_and_clones("ui-leave-twice", "Alpha\n");
     let mut harness = synced(&dir);
