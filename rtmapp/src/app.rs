@@ -4649,6 +4649,11 @@ impl App {
             Some(repo) => repo.status.clone().map(SyncStatus::Text),
             None => file.not_syncing.clone().map(SyncStatus::Text),
         });
+        // A phone has no hover, so a failure is not cut within the title bar but read below it.
+        let (status, failure) = match status {
+            Some(SyncStatus::Text(line)) if self.mobile => (None, Some(line)),
+            status => (status, None),
+        };
         // Sync now: shown when a repository has a remote, enabled unless all of those sync.
         let remotes: Vec<_> = self
             .repos
@@ -4698,6 +4703,20 @@ impl App {
             Some(HeaderAction::Chooser) => self.chooser = true,
             None => {}
         }
+        // Hidden, not left out, so the ids of the widgets after it stay.
+        egui::Panel::top("sync failure")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(p.header)
+                    .inner_margin(Margin::symmetric(20, 8)),
+            )
+            .show_collapsible(ui, &mut failure.is_some(), |ui| {
+                ui.set_width(ui.available_width());
+                let line = failure.as_deref().unwrap_or_default();
+                ui.label(RichText::new(line).size(12.6).color(Color32::WHITE));
+            });
         if let Some(notice) = self.updates.shown().cloned() {
             let clicked = egui::Panel::top("update notice")
                 .frame(Frame::NONE)

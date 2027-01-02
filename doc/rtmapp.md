@@ -35,7 +35,8 @@ system's setting is read at start and followed while the app runs.
 - **Sync spinner:** while a file is checked on open or synced, the title bar shows `theme::spinner`
   (16 px, white, on the header's dark fill in both themes) in place of a label; it is named
   "Checking…" or "Syncing…" for assistive technology, and the name shows on hover. A failed sync and
-  "Not syncing: …" stay text.
+  "Not syncing: …" stay text: on the desktop in the title bar, cut to the room left and whole on
+  hover; on a phone, which has no hover, whole on lines of their own below the title bar.
 - **Exit overlay:** a close request with work outstanding (a pending save or commit, the last
   sync) is held back, and the window is shaded (black at 50 % opacity) with a 48 px spinner named
   "Exiting", "Saving and syncing…" in the dialog title font and, smaller, a hint that closing the
