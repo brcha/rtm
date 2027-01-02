@@ -151,8 +151,8 @@ fn form_ui(ui: &mut Ui, p: &Palette, form: &mut SettingsForm) -> Option<Outcome>
 fn identity_ui(ui: &mut Ui, p: &Palette, identity: &mut Identity) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        theme::titled_input(ui, p, "Commit name", &mut identity.name, "");
-        theme::titled_input(ui, p, "Commit email", &mut identity.email, "");
+        theme::titled_input(ui, p, "User name", &mut identity.name, "");
+        theme::titled_input(ui, p, "User email", &mut identity.email, "");
         hint(
             ui,
             p,

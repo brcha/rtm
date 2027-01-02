@@ -516,7 +516,7 @@ fn the_setup_form_fits_a_narrow_window(#[case] default: Option<&str>) {
     for label in ["Add repository", "Clone", "Cancel"] {
         assert!(inside(&harness, label), "{label}");
     }
-    let typed = harness.query_by_role_and_label(Role::TextInput, "Commit email");
+    let typed = harness.query_by_role_and_label(Role::TextInput, "User email");
     assert_eq!(typed.is_some(), default.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }

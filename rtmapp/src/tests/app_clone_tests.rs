@@ -50,8 +50,8 @@ fn fill_form(harness: &mut Harness<'_, App>, address: &Path, identity: Option<(&
     click(harness, "Add repository…");
     type_into(harness, "Repository address", address.to_str().unwrap());
     if let Some((name, email)) = identity {
-        type_into(harness, "Commit name", name);
-        type_into(harness, "Commit email", email);
+        type_into(harness, "User name", name);
+        type_into(harness, "User email", email);
     }
 }
 
@@ -249,8 +249,8 @@ fn the_commits_of_a_new_clone_carry_the_chosen_identity(
             .get_by_label("Commit as Dee <dee@example.com>")
             .click();
         harness.run_steps(2);
-        type_into(&mut harness, "Commit name", name);
-        type_into(&mut harness, "Commit email", email);
+        type_into(&mut harness, "User name", name);
+        type_into(&mut harness, "User email", email);
     }
     click(&mut harness, "Clone");
     wait_for_clone(&mut harness);
@@ -483,8 +483,8 @@ fn a_restored_tab_reads_its_file_once_the_repository_is_set_up_again() {
     });
 
     click(&mut harness, "Set up remote again");
-    type_into(&mut harness, "Commit name", ANN.0);
-    type_into(&mut harness, "Commit email", ANN.1);
+    type_into(&mut harness, "User name", ANN.0);
+    type_into(&mut harness, "User email", ANN.1);
     click(&mut harness, "Clone");
     wait_for_clone(&mut harness);
     open(&mut harness, "todo.txt");

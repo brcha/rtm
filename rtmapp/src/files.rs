@@ -498,8 +498,8 @@ fn setup_ui(ui: &mut Ui, p: &Palette, form: &mut SetupForm, setup: &Setup) -> Op
             form.other_identity = !commit_as;
         }
         if default.is_none() || form.other_identity {
-            theme::titled_input(ui, p, "Commit name", &mut form.identity_name, "");
-            theme::titled_input(ui, p, "Commit email", &mut form.identity_email, "");
+            theme::titled_input(ui, p, "User name", &mut form.identity_name, "");
+            theme::titled_input(ui, p, "User email", &mut form.identity_email, "");
             if default.is_none() && own_identity {
                 let hint = "These are used for every repository that names no other identity. You \
                             can change them in Settings.";
